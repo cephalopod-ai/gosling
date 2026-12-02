@@ -160,15 +160,26 @@ impl Agent {
         Ok(())
     }
 
-    #[instrument(
-        skip(self, user_message, session_config, cancel_token),
-        fields(user_message, trace_input, session.id = %session_config.id)
-    )]
     pub async fn reply(
         &self,
         user_message: Message,
         session_config: SessionConfig,
         cancel_token: Option<CancellationToken>,
+    ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
+        self.reply_with_turn_lease(user_message, session_config, cancel_token, None)
+            .await
+    }
+
+    #[instrument(
+        skip(self, user_message, session_config, cancel_token, turn_lease),
+        fields(user_message, trace_input, session.id = %session_config.id)
+    )]
+    pub(crate) async fn reply_with_turn_lease(
+        &self,
+        user_message: Message,
+        session_config: SessionConfig,
+        cancel_token: Option<CancellationToken>,
+        turn_lease: Option<Arc<crate::session::session_manager::SessionTurnLease>>,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         if is_token_cancelled(&cancel_token) {
             return Ok(Box::pin(futures::stream::empty()));
@@ -221,15 +232,42 @@ impl Agent {
             }
         }
 
-        let turn_lease = session_manager
-            .acquire_session_turn_lease(&session_config.id, cancel_token.as_ref())
+        let turn_lease = match turn_lease {
+            Some(lease) => lease,
+            None => Arc::new(
+                session_manager
+                    .acquire_session_turn_lease(&session_config.id, cancel_token.as_ref())
+                    .await?,
+            ),
+        };
+        let mut stream = turn_lease
+            .scope(Box::pin(self.reply_under_lease(
+                user_message,
+                session_config,
+                cancel_token,
+                turn_lease.turn_cancel_token(),
+            )))
             .await?;
+        Ok(Box::pin(async_stream::try_stream! {
+            while let Some(event) = turn_lease.scope(stream.next()).await {
+                yield event?;
+            }
+        }))
+    }
+
+    async fn reply_under_lease(
+        &self,
+        user_message: Message,
+        session_config: SessionConfig,
+        caller_cancel_token: Option<CancellationToken>,
+        turn_cancel_token: CancellationToken,
+    ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         // Everything below runs under the lease's token, not the caller's: it
         // is a child of the caller's, so an explicit cancel still propagates,
         // and it additionally fires if another process takes this session's
         // turn lease over (REL-GSL-005).
-        let caller_cancel_token = cancel_token;
-        let cancel_token = Some(turn_lease.turn_cancel_token());
+        let cancel_token = Some(turn_cancel_token);
+        let session_manager = self.config.session_manager.clone();
 
         let message_text = user_message.as_concat_text();
 
@@ -376,7 +414,6 @@ impl Agent {
                         || message_text.trim() == "/clear");
 
                 return Ok(Box::pin(async_stream::try_stream! {
-                    let _turn_lease = turn_lease;
                     yield AgentEvent::Message(user_message);
                     yield AgentEvent::Message(response);
 
@@ -466,7 +503,6 @@ impl Agent {
         .await?;
 
         Ok(Box::pin(async_stream::try_stream! {
-            let _turn_lease = turn_lease;
             for event in command_preamble {
                 yield event;
             }

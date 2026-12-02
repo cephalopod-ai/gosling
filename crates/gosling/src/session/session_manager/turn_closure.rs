@@ -106,6 +106,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
         let owned_elsewhere = match trigger {
             TurnClosureTrigger::Reopen => {

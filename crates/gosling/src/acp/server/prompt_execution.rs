@@ -359,11 +359,6 @@ impl GoslingAcpAgent {
                 .data("prompt must contain at least one supported content block"));
         }
         self.reject_archived_session(&session_id).await?;
-        let sid = sid_short(&session_id);
-        let t_start = std::time::Instant::now();
-        let turn_started_at = chrono::Utc::now();
-        let research_run_started_at = turn_started_at - chrono::Duration::seconds(1);
-
         let run_id = format!("run_{}", Uuid::new_v4());
         let cancel_token = self.prompt_run_shutdown.run_token();
         let _in_flight = self.prompt_run_shutdown.track();
@@ -371,46 +366,48 @@ impl GoslingAcpAgent {
             .start_active_run(&session_id, run_id.clone(), cancel_token.clone())
             .await?;
 
-        let agent = match self.get_session_agent(&session_id).await {
-            Ok(agent) => agent,
-            Err(error) => {
-                let _ = self.clear_active_run(&session_id, &run_id).await;
-                return Err(error);
-            }
-        };
+        let result = self
+            .run_registered_prompt(cx, &args, user_message, &run_id, &cancel_token)
+            .await;
+        if let Some(_guard) = self.clear_active_run(&session_id, &run_id).await {
+            let _ = Self::send_active_run_update(cx, &args.session_id, None);
+        }
+        result
+    }
+
+    async fn run_registered_prompt(
+        &self,
+        cx: &ConnectionTo<Client>,
+        args: &PromptRequest,
+        user_message: Message,
+        run_id: &str,
+        cancel_token: &CancellationToken,
+    ) -> Result<PromptResponse, agent_client_protocol::Error> {
+        let session_id = args.session_id.0.to_string();
+        let sid = sid_short(&session_id);
+        let t_start = std::time::Instant::now();
+        let turn_started_at = chrono::Utc::now();
+        let research_run_started_at = turn_started_at - chrono::Duration::seconds(1);
+        let agent = self.get_session_agent(&session_id).await?;
 
         if cancel_token.is_cancelled() {
-            let _ = self.clear_active_run(&session_id, &run_id).await;
-            Self::send_active_run_update(cx, &args.session_id, None)?;
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
+        Self::send_active_run_update(cx, &args.session_id, Some(run_id))?;
 
-        if let Err(error) = Self::send_active_run_update(cx, &args.session_id, Some(&run_id)) {
-            let _ = self.clear_active_run(&session_id, &run_id).await;
-            return Err(error);
-        }
-
-        let in_progress = tokio::select! {
+        // A refusal by another store must leave that store's active run intact.
+        let turn_lease = tokio::select! {
             biased;
-            _ = cancel_token.cancelled() => None,
-            recorded = self.record_acp_prompt_state(&session_id, AcpPromptRunState::InProgress) => {
-                Some(recorded)
+            _ = cancel_token.cancelled() => return Ok(PromptResponse::new(StopReason::Cancelled)),
+            acquired = self.session_manager.acquire_session_turn_lease(&session_id, Some(cancel_token)) => {
+                Arc::new(acquired.map_err(|error| agent_client_protocol::Error::internal_error()
+                    .data(format!("Error getting agent reply: {error}")))?)
             }
         };
-        match in_progress {
-            // Cancelled while waiting on the session store: nothing of this
-            // turn has been written, so there is nothing to close.
-            None => {
-                let _ = self.clear_active_run(&session_id, &run_id).await;
-                Self::send_active_run_update(cx, &args.session_id, None)?;
-                return Ok(PromptResponse::new(StopReason::Cancelled));
-            }
-            Some(Err(error)) => {
-                let _ = self.clear_active_run(&session_id, &run_id).await;
-                let _ = Self::send_active_run_update(cx, &args.session_id, None);
-                return Err(error);
-            }
-            Some(Ok(())) => {}
+        tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Ok(PromptResponse::new(StopReason::Cancelled)),
+            recorded = turn_lease.scope(self.record_acp_prompt_state(&session_id, AcpPromptRunState::InProgress)) => recorded?,
         }
 
         let (compacted_context, tail_limit) = {
@@ -433,17 +430,16 @@ impl GoslingAcpAgent {
         let reply = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => Ok(stream::empty().boxed()),
-            reply = agent.reply(user_message, session_config, Some(cancel_token.clone())) => reply,
+            reply = turn_lease.scope(Box::pin(agent.reply_with_turn_lease(
+                user_message, session_config, Some(cancel_token.clone()), Some(Arc::clone(&turn_lease)),
+            ))) => reply,
         };
         let mut stream = match reply {
             Ok(stream) => stream,
             Err(error) => {
-                let persisted = self
-                    .record_acp_prompt_state(&session_id, AcpPromptRunState::Failed)
-                    .await;
-                let _ = self.clear_active_run(&session_id, &run_id).await;
-                let _ = Self::send_active_run_update(cx, &args.session_id, None);
-                persisted?;
+                turn_lease
+                    .scope(self.record_acp_prompt_state(&session_id, AcpPromptRunState::Failed))
+                    .await?;
                 return Err(agent_client_protocol::Error::internal_error()
                     .data(format!("Error getting agent reply: {error}")));
             }
@@ -596,10 +592,13 @@ impl GoslingAcpAgent {
                     if let Some(update) =
                         tool_notifications::tool_notification_update(request_id, notification)
                     {
-                        cx.send_notification(SessionNotification::new(
+                        if let Err(error) = cx.send_notification(SessionNotification::new(
                             args.session_id.clone(),
                             update,
-                        ))?;
+                        )) {
+                            stream_error = Some(error);
+                            break;
+                        }
                     }
                 }
                 Ok(crate::agents::AgentEvent::Usage(usage)) => {
@@ -609,21 +608,30 @@ impl GoslingAcpAgent {
                 Ok(crate::agents::AgentEvent::ContextUsage(context_usage)) => {
                     latest_context_usage = Some(context_usage);
                     provider_usage_after_context = false;
-                    let session = self
-                        .session_manager
-                        .get_session(&session_id, false)
-                        .await
-                        .internal_err_ctx("Failed to load live context usage")?;
-                    if let Some(updates) =
-                        build_usage_updates_with_context(&session, latest_context_usage.as_ref())
-                    {
-                        if self.supports_gosling_custom_notifications() {
-                            cx.send_notification(updates.custom)?;
+                    let projected = async {
+                        let session = self
+                            .session_manager
+                            .get_session(&session_id, false)
+                            .await
+                            .internal_err_ctx("Failed to load live context usage")?;
+                        if let Some(updates) = build_usage_updates_with_context(
+                            &session,
+                            latest_context_usage.as_ref(),
+                        ) {
+                            if self.supports_gosling_custom_notifications() {
+                                cx.send_notification(updates.custom)?;
+                            }
+                            cx.send_notification(SessionNotification::new(
+                                args.session_id.clone(),
+                                SessionUpdate::UsageUpdate(updates.standard),
+                            ))?;
                         }
-                        cx.send_notification(SessionNotification::new(
-                            args.session_id.clone(),
-                            SessionUpdate::UsageUpdate(updates.standard),
-                        ))?;
+                        Ok(())
+                    }
+                    .await;
+                    if let Err(error) = projected {
+                        stream_error = Some(error);
+                        break;
                     }
                 }
                 Ok(crate::agents::AgentEvent::HistoryReplaced(conversation)) => {
@@ -631,13 +639,23 @@ impl GoslingAcpAgent {
                         .session_manager
                         .retracted_message_ids(&session_id, &conversation, &shown_message_ids)
                         .await
-                        .internal_err_ctx("Failed to load the session history")?;
+                        .internal_err_ctx("Failed to load the session history");
+                    let retracted = match retracted {
+                        Ok(retracted) => retracted,
+                        Err(error) => {
+                            stream_error = Some(error);
+                            break;
+                        }
+                    };
                     if !retracted.is_empty() {
                         shown_message_ids.retain(|id| !retracted.contains(id));
-                        cx.send_notification(retracted_messages_update(
+                        if let Err(error) = cx.send_notification(retracted_messages_update(
                             &args.session_id,
                             &retracted,
-                        ))?;
+                        )) {
+                            stream_error = Some(error);
+                            break;
+                        }
                     }
                 }
                 Err(e) => {
@@ -664,8 +682,8 @@ impl GoslingAcpAgent {
                 extend_chain_membership(&chain_buffer, &mut session.chain_membership);
             }
         }
-        let completed_run = self.clear_active_run(&session_id, &run_id).await;
-        Self::send_active_run_update(cx, &args.session_id, None)?;
+        let completed_run = self.clear_active_run(&session_id, run_id).await;
+        let active_run_update = Self::send_active_run_update(cx, &args.session_id, None);
         was_cancelled |= cancel_token.is_cancelled();
         if was_cancelled {
             // Stopped by the server shutting down, not by the user: recorded
@@ -678,7 +696,8 @@ impl GoslingAcpAgent {
             } else {
                 AcpPromptRunState::Cancelled
             };
-            self.record_cancelled_turn(&session_id, terminal_state, stopped_by_shutdown)
+            turn_lease
+                .scope(self.record_cancelled_turn(&session_id, terminal_state, stopped_by_shutdown))
                 .await?;
         }
         if stream_error.is_none() && !was_cancelled {
@@ -698,8 +717,8 @@ impl GoslingAcpAgent {
                         .unwrap_or(RESEARCH_AWAITING_REPLY_NOTICE);
                     let message = Message::assistant()
                         .with_system_notification(SystemNotificationType::InlineMessage, notice);
-                    self.session_manager
-                        .add_message(&session_id, &message)
+                    turn_lease
+                        .scope(self.session_manager.add_message(&session_id, &message))
                         .await
                         .internal_err_ctx("Failed to record the research status")?;
                     for content in &message.content {
@@ -730,8 +749,8 @@ impl GoslingAcpAgent {
                     for note in notes {
                         let message = Message::assistant()
                             .with_system_notification(SystemNotificationType::InlineMessage, note);
-                        self.session_manager
-                            .add_message(&session_id, &message)
+                        turn_lease
+                            .scope(self.session_manager.add_message(&session_id, &message))
                             .await
                             .internal_err_ctx("Failed to record the research closeout")?;
                         for content in &message.content {
@@ -760,12 +779,14 @@ impl GoslingAcpAgent {
             } else {
                 AcpPromptRunState::Completed
             };
-            self.record_acp_prompt_state(&session_id, terminal_state)
+            turn_lease
+                .scope(self.record_acp_prompt_state(&session_id, terminal_state))
                 .await?;
         }
         if let Some(error) = stream_error {
             return Err(error);
         }
+        active_run_update?;
 
         let session = self
             .session_manager

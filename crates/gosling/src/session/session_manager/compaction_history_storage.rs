@@ -785,6 +785,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         Self::ensure_compaction_allowed_in_tx(&mut tx, session_id).await?;
         let source_binding = if conversation.is_some() {
             Self::open_plan_source_binding_in_tx(&mut tx, session_id).await?

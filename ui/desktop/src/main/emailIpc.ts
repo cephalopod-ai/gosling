@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { BrowserWindow, dialog, type IpcMain, type WebContents } from 'electron';
 import { findGoslingBinaryPath } from '../goslingServe';
 import { desktopCommandChannels } from '../ipc/channels';
@@ -88,7 +88,7 @@ export class DesktopEmailWorker {
   private readonly renderers = new WeakSet<WebContents>();
   private pending: Promise<unknown> = Promise.resolve();
   private timer?: NodeJS.Timeout;
-  private child?: ChildProcess;
+  private cancelChild?: () => void;
   private childOperation?: EmailRequest['op'];
   private stopped = false;
   private activePoll = false;
@@ -136,7 +136,7 @@ export class DesktopEmailWorker {
   async stop(): Promise<void> {
     this.stopped = true;
     clearInterval(this.timer);
-    this.child?.kill();
+    this.cancelChild?.();
     await this.pending;
   }
 
@@ -160,7 +160,7 @@ export class DesktopEmailWorker {
     }
     if (['save', 'pause', 'disconnect', 'forget'].includes(request.op)) {
       this.pollGeneration += 1;
-      if (this.childOperation === 'poll') this.child?.kill();
+      if (this.childOperation === 'poll') this.cancelChild?.();
     }
     return await this.enqueue(request);
   }
@@ -195,26 +195,44 @@ export class DesktopEmailWorker {
       if (request.op === 'poll' || request.op === 'status')
         env.GOSLING_KEYRING_NONINTERACTIVE = 'true';
       const child = spawn(binary, ['desktop-email', '--supervised'], {
+        detached: process.platform !== 'win32',
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'ignore'],
         env,
       });
-      this.child = child;
+      const group = process.platform === 'win32' ? undefined : child.pid;
+      let groupReaped = false;
+      const reapGroup = (): boolean => {
+        if (group === undefined) return false;
+        if (!groupReaped) {
+          try {
+            process.kill(-group, 'SIGKILL');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+          }
+          groupReaped = true;
+        }
+        return true;
+      };
+      const cancel = () => {
+        if (!reapGroup()) child.kill();
+      };
+      this.cancelChild = cancel;
       this.childOperation = request.op;
       const chunks: Buffer[] = [];
       let size = 0;
-      const timer = setTimeout(() => child.kill(), WORKER_TIMEOUT);
+      const timer = setTimeout(cancel, WORKER_TIMEOUT);
       const release = () => {
         clearTimeout(timer);
-        if (this.child === child) {
-          this.child = undefined;
+        if (this.cancelChild === cancel) {
+          this.cancelChild = undefined;
           this.childOperation = undefined;
         }
       };
       child.stdout.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size > MAX_RESPONSE) {
-          child.kill();
+          cancel();
           return;
         }
         chunks.push(chunk);
@@ -226,6 +244,7 @@ export class DesktopEmailWorker {
         release();
         reject(new Error('Could not start the local Gosling email worker'));
       });
+      child.once('exit', reapGroup);
       child.once('close', (code) => {
         release();
         child.stdin.destroy();

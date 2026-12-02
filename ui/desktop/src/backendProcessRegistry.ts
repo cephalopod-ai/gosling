@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -12,6 +12,7 @@ export interface BackendProcessRecord {
   args: string[];
   workingDir: string;
   startedAt: string;
+  windowsCreationTime?: string;
 }
 
 interface BackendProcessRegistryFile {
@@ -22,6 +23,44 @@ interface BackendProcessRegistryFile {
 const TERMINATE_GRACE_MS = 3000;
 const POLL_INTERVAL_MS = 100;
 const registryUpdateQueues = new Map<string, Promise<void>>();
+
+const runWindowsProcessQuery = (script: string): Promise<string | null> =>
+  new Promise((resolve) => {
+    const powershell = path.win32.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe'
+    );
+    execFile(
+      powershell,
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 5_000, maxBuffer: 4_096 },
+      (error, stdout) => resolve(error ? null : stdout.trim())
+    );
+  });
+
+const withWindowsBackendProcess = (record: BackendProcessRecord, operation: string): string => {
+  const image = Buffer.from(path.win32.normalize(record.binaryPath), 'utf8').toString('base64');
+  return `
+    $ErrorActionPreference = 'Stop'
+    $backend = Get-Process -Id ${record.pid} -ErrorAction SilentlyContinue
+    if ($null -eq $backend) { 'different'; exit }
+    try {
+      # Keep a process handle open through taskkill so the PID cannot be recycled.
+      $null = $backend.Handle
+      $expectedImage = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${image}'))
+      if (![string]::Equals($backend.Path, $expectedImage, [StringComparison]::OrdinalIgnoreCase)) {
+        'different'; exit
+      }
+      $creationTime = $backend.StartTime.ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture)
+      ${operation}
+    } finally {
+      $backend.Dispose()
+    }
+  `;
+};
 
 const isBackendProcessRecord = (value: unknown): value is BackendProcessRecord => {
   if (!value || typeof value !== 'object') {
@@ -130,6 +169,14 @@ export const registerBackendProcess = async (
   registryPath: string,
   record: BackendProcessRecord
 ): Promise<void> => {
+  if (process.platform === 'win32' && isBackendProcessRecord(record)) {
+    const creationTime = await runWindowsProcessQuery(
+      withWindowsBackendProcess(record, '$creationTime')
+    );
+    if (creationTime && /^\d+$/.test(creationTime)) {
+      record = { ...record, windowsCreationTime: creationTime };
+    }
+  }
   await updateRecords(registryPath, (records) => {
     const remaining = records.filter((existing) => existing.pid !== record.pid);
     return [...remaining, record];
@@ -153,10 +200,6 @@ const isProcessRunning = (pid: number): boolean => {
 };
 
 const commandLineForPid = (pid: number): Promise<string | null> => {
-  if (process.platform === 'win32') {
-    return Promise.resolve(null);
-  }
-
   return new Promise((resolve) => {
     const child = spawn('ps', ['-p', String(pid), '-o', 'command='], {
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -208,19 +251,8 @@ const waitForProcessExit = async (pid: number, timeoutMs: number): Promise<boole
 };
 
 const terminateProcess = async (pid: number): Promise<void> => {
-  const target = process.platform === 'win32' ? pid : -pid;
+  const target = -pid;
   if (!isProcessRunning(target)) {
-    return;
-  }
-
-  if (process.platform === 'win32') {
-    await new Promise<void>((resolve) => {
-      const taskkill = spawn('taskkill', ['/pid', String(pid), '/f', '/t'], {
-        stdio: 'ignore',
-      });
-      taskkill.on('error', () => resolve());
-      taskkill.on('close', () => resolve());
-    });
     return;
   }
 
@@ -240,6 +272,21 @@ const terminateProcess = async (pid: number): Promise<void> => {
     return;
   }
   await waitForProcessExit(target, TERMINATE_GRACE_MS);
+};
+
+const terminateRecordedWindowsProcess = async (record: BackendProcessRecord) => {
+  if (typeof record.windowsCreationTime !== 'string' || !/^\d+$/.test(record.windowsCreationTime)) {
+    // Older records provide no proof that the live Windows PID still belongs to Gosling.
+    return 'different';
+  }
+  return runWindowsProcessQuery(
+    withWindowsBackendProcess(
+      record,
+      `if ($creationTime -ne '${record.windowsCreationTime}') { 'different'; exit }
+       & "$env:SystemRoot\\System32\\taskkill.exe" /pid ${record.pid} /f /t | Out-Null
+       if ($LASTEXITCODE -eq 0) { 'terminated' }`
+    )
+  );
 };
 
 export const cleanupRecordedBackendProcesses = async (
@@ -271,9 +318,20 @@ export const cleanupRecordedBackendProcesses = async (
       continue;
     }
 
+    if (process.platform === 'win32') {
+      const outcome = await terminateRecordedWindowsProcess(record);
+      if (outcome === 'terminated') {
+        logger.info(`Cleaned up stale gosling serve process ${record.pid}`);
+      } else if (outcome !== 'different') {
+        logger.error(`Could not verify cleanup of stale gosling serve process ${record.pid}`);
+        stillRunning.push(record);
+      }
+      continue;
+    }
+
     logger.info(`Cleaning up stale gosling serve process ${record.pid}`);
     await terminateProcess(record.pid);
-    if (isProcessRunning(process.platform === 'win32' ? record.pid : -record.pid)) {
+    if (isProcessRunning(-record.pid)) {
       logger.error(`Stale gosling serve process ${record.pid} is still running after cleanup`);
       stillRunning.push(record);
     }

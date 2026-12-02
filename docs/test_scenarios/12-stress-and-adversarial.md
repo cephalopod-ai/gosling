@@ -1,4 +1,4 @@
-# 12 — Stress, Load, and Adversarial-but-Safe Seams
+# 12 — Impatient User Actions and Engineering Stress
 
 These cards push gosling the way an impatient developer will: many sessions,
 flapping settings, fat histories, racing UIs, and recovery under load. They
@@ -6,9 +6,8 @@ intentionally overlap surfaces from files 01–11 but change *intensity* and
 *combination*. Prefer a disposable home; cap spend with local/cheap models;
 stop if the host itself is unsafe (thermal, disk &lt; 1 GiB free).
 
-None of these scenarios are exploits. "Adversarial" means wrong order,
-duplicate clicks, hostile scheduling, and environmental pain — not
-vulnerability research.
+The [playtest selection](README.md#user-facing-playtest-selection) covers
+the ordinary user scenarios. Load and process faults are engineering coverage.
 
 Run only after a green smoke (01 → 02 → 09).
 

@@ -521,6 +521,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
         let metadata_json = serde_json::to_string(&message.metadata)?;
 
@@ -565,6 +566,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
         let plan_staled = self
             .upsert_message_in_tx(&mut tx, session_id, message)
@@ -719,6 +721,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let affected = match Self::open_plan_source_boundary_in_tx(&mut tx, session_id).await? {
             Some(boundary) => {
                 sqlx::query_scalar::<_, bool>(
@@ -765,6 +768,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         Self::ensure_compaction_allowed_in_tx(&mut tx, session_id).await?;
         let source_binding = Self::open_plan_source_binding_in_tx(&mut tx, session_id).await?;
         Self::replace_conversation_in_tx(&mut tx, session_id, conversation).await?;
@@ -805,6 +809,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let affected = match Self::open_plan_source_boundary_in_tx(&mut tx, session_id).await? {
             Some(boundary) => sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ? AND created_timestamp >= ? AND id <= ?)",
@@ -851,6 +856,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
         let boundary = sqlx::query_scalar::<_, i64>(
             "SELECT id FROM messages WHERE session_id = ? AND message_id = ? ORDER BY id LIMIT 1",
@@ -911,6 +917,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
         let boundary = sqlx::query_scalar::<_, i64>(
             "SELECT id FROM messages WHERE session_id = ? AND message_id = ? ORDER BY id LIMIT 1",
@@ -977,6 +984,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let source_binding = Self::open_plan_source_binding_in_tx(&mut tx, session_id).await?;
 
         // No-op when the row is gone: another writer (session truncation or
@@ -1041,6 +1049,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let source_binding = Self::open_plan_source_binding_in_tx(&mut tx, session_id).await?;
 
         let rows = sqlx::query_as::<_, (i64, String)>(

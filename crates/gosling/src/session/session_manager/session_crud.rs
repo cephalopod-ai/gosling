@@ -195,6 +195,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, &session_id).await?;
         let plan_staled = Self::apply_update_in_tx(&mut tx, builder).await?;
         tx.commit().await?;
         if plan_staled {
@@ -475,6 +476,8 @@ impl SessionStorage {
         last_request_usage: Option<Usage>,
     ) -> Result<()> {
         let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let result = sqlx::query(
             r#"
             UPDATE sessions
@@ -516,12 +519,13 @@ impl SessionStorage {
         .bind(cost_delta)
         .bind(cost_delta)
         .bind(session_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
 
         if result.rows_affected() == 0 {
             anyhow::bail!("Session not found: {session_id}");
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -774,6 +778,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
         let row: Option<(String,)> =
             sqlx::query_as("SELECT extension_data FROM sessions WHERE id = ?")

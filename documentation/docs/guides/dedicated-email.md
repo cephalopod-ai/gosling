@@ -70,6 +70,10 @@ It uses a tool-free session by default. Explicit built-ins run through Gosling's
 tool policies in Auto mode, with other profile extensions disabled. Unsigned requests remain
 editable drafts.
 
+If the mail worker stops mid-task, Gosling checks the linked session for an already saved
+answer when mail activity reloads. An interrupted task without a saved answer stays available
+for review without running again automatically.
+
 Add an `email-workflows.json` file to the Gosling config directory. Its `task_signers` map
 binds each enrolled email address to a Gosling secret holding a base64-encoded 32-byte key.
 Install the same key on the sender's system as an owner-readable file. Use

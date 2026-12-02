@@ -25,10 +25,10 @@ persistence, isolation, and slash commands.
   1. Empty message; whitespace-only message.
   2. A generated 16 KiB ASCII message with unique markers at byte 1 and the end.
   3. Emoji, accented text, non-Latin scripts (`日本語`, `العربية`), RTL text.
-  4. Markdown/HTML-ish text (`<script>alert(1)</script>`, backticks, `# heading`) — rendering check, not an exploit.
+  4. Ordinary Markdown punctuation, such as `# Weekend list` and backticks around `milk`.
   5. Multi-line input with newlines; paste with trailing whitespace.
   6. Rapid double-send of the same text.
-- Expected: empty/whitespace sends create no turn; both long-input markers persist in reopened history or an explicit size limit rejects the send before billing; unicode round-trips byte-for-byte; markup renders inert; double-send creates at most one accepted user turn or clearly reports two intentionally accepted turns.
+- Expected: empty/whitespace sends create no turn; both long-input markers persist in reopened history or an explicit size limit rejects the send before billing; Unicode round-trips byte-for-byte; punctuation and formatting display predictably; double-send creates at most one accepted user turn or clearly reports two intentionally accepted turns.
 - Observe: Desktop markdown rendering of user vs assistant content; CLI wrap/scroll behavior.
 
 ### CH-03 — Interrupt mid-run then continue

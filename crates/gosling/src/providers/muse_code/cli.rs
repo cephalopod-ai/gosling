@@ -276,15 +276,7 @@ impl MuseCli {
 
 #[cfg(windows)]
 pub(super) fn spawn(command: Command) -> std::io::Result<Box<dyn ChildWrapper>> {
-    use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
-
-    let mut command = CommandWrap::from(command);
-    let CreationFlags(mut flags) = CreationFlags(Default::default());
-    flags.0 = crate::subprocess::CREATE_NO_WINDOW_FLAG;
-    command.wrap(CreationFlags(flags));
-    command.wrap(KillOnDrop);
-    command.wrap(JobObject);
-    command.spawn()
+    crate::subprocess::spawn_job_owned_subprocess(command)
 }
 
 #[cfg(not(windows))]

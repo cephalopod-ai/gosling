@@ -1,5 +1,7 @@
 # 17 — ACP Server and Protocol Boundaries
 
+> **Engineering verification.** This file is outside the user-facing playtest.
+
 Use a small version-pinned ACP fixture client that records raw frames,
 timestamps, close codes, HTTP status, and process state. Never expose the test
 shared secret in reports.

@@ -160,9 +160,8 @@ fn openai_text_chunk(text: &str) -> String {
     format!("data: {chunk}\n\n")
 }
 
-/// An OpenAI-compatible endpoint whose reply streams one chunk, a second one
-/// when released, and then stalls.
-async fn staged_openai_endpoint(release_second_chunk: Arc<Notify>) -> String {
+/// An OpenAI-compatible endpoint that can truncate or stall after its first chunk.
+async fn staged_openai_endpoint(release_second_chunk: Arc<Notify>, truncate: bool) -> String {
     use axum::http::header::CONTENT_TYPE;
     let app = axum::Router::new()
         .route(
@@ -182,6 +181,9 @@ async fn staged_openai_endpoint(release_second_chunk: Arc<Notify>) -> String {
                     let body = async_stream::stream! {
                         yield Ok::<_, std::io::Error>(bytes::Bytes::from(openai_text_chunk("partial ")));
                         release_second_chunk.notified().await;
+                        if truncate {
+                            return;
+                        }
                         yield Ok(bytes::Bytes::from(openai_text_chunk("more")));
                         std::future::pending::<()>().await;
                     };
@@ -227,7 +229,7 @@ fn a_cancel_while_the_reply_waits_on_the_session_store_still_closes_the_turn() {
             openai,
         )
         .await;
-        let staged = staged_openai_endpoint(Arc::clone(&release_second_chunk)).await;
+        let staged = staged_openai_endpoint(Arc::clone(&release_second_chunk), false).await;
         point_openai_host_at(data_root.path(), &staged);
         let SessionData { session, .. } = conn.new_session().await.unwrap();
         let session_id = session.session_id().clone();
@@ -263,6 +265,70 @@ fn a_cancel_while_the_reply_waits_on_the_session_store_still_closes_the_turn() {
             stored_run_state(data_root.path(), &session_id).await,
             Some(AcpPromptRunState::Cancelled)
         );
+    });
+}
+
+#[test]
+fn a_history_projection_error_releases_the_active_prompt() {
+    run_test(async {
+        let data_root = tempfile::tempdir().unwrap();
+        let mut conn = connect(data_root.path(), None).await;
+        let release = Arc::new(Notify::new());
+        let host = staged_openai_endpoint(Arc::clone(&release), true).await;
+        point_openai_host_at(data_root.path(), &host);
+        let SessionData { session, .. } = conn.new_session().await.unwrap();
+        let session_id = session.session_id().clone();
+        let prompt = spawn_prompt(conn.cx(), &session_id, "Reply to this prompt");
+        wait_for_agent_text(&session).await;
+
+        let mut database = SqliteConnectOptions::new()
+            .filename(data_root.path().join("sessions/sessions.db"))
+            .connect()
+            .await
+            .unwrap();
+        let (row, content): (i64, String) = sqlx::query_as(
+            "SELECT id, content_json FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id LIMIT 1",
+        ).bind(session_id.0.as_ref()).fetch_one(&mut database).await.unwrap();
+        sqlx::query("UPDATE messages SET content_json = '{}' WHERE id = ?")
+            .bind(row)
+            .execute(&mut database)
+            .await
+            .unwrap();
+        release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(5), prompt)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(error
+            .data
+            .unwrap()
+            .to_string()
+            .contains("Failed to load the session history"));
+        assert_eq!(
+            stored_run_state(data_root.path(), &session_id).await,
+            Some(AcpPromptRunState::Failed)
+        );
+
+        sqlx::query("UPDATE messages SET content_json = ? WHERE id = ?")
+            .bind(content)
+            .bind(row)
+            .execute(&mut database)
+            .await
+            .unwrap();
+        let next = spawn_prompt(conn.cx(), &session_id, "Follow-up after recovery");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !stored_texts(data_root.path(), &session_id)
+                .await
+                .iter()
+                .any(|text| text == "Follow-up after recovery")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("another prompt can start on the same ACP connection");
+        cancel_and_wait(conn.cx(), &session_id, next).await;
     });
 }
 
@@ -336,7 +402,7 @@ fn a_prompt_on_a_session_busy_on_another_connection_is_refused_before_it_starts(
         let store = Arc::new(SessionManager::new(data_root.path().to_path_buf()));
         let mut owner = connect(data_root.path(), Some(Arc::clone(&store))).await;
         let mut other = connect(data_root.path(), Some(Arc::clone(&store))).await;
-        let staged = staged_openai_endpoint(Arc::new(Notify::new())).await;
+        let staged = staged_openai_endpoint(Arc::new(Notify::new()), false).await;
         point_openai_host_at(data_root.path(), &staged);
         let SessionData {
             session: owner_session,
@@ -395,7 +461,7 @@ fn a_prompt_on_a_session_running_on_another_store_keeps_the_turn_lease_refusal()
         let data_root = tempfile::tempdir().unwrap();
         let mut owner = connect(data_root.path(), None).await;
         let mut other = connect(data_root.path(), None).await;
-        let staged = staged_openai_endpoint(Arc::new(Notify::new())).await;
+        let staged = staged_openai_endpoint(Arc::new(Notify::new()), false).await;
         point_openai_host_at(data_root.path(), &staged);
         let SessionData {
             session: owner_session,
@@ -425,6 +491,11 @@ fn a_prompt_on_a_session_running_on_another_store_keeps_the_turn_lease_refusal()
                 "Error getting agent reply: session {} already has an active turn in another Gosling process or window",
                 session_id.0
             )))
+        );
+        assert_eq!(
+            stored_run_state(data_root.path(), &session_id).await,
+            Some(AcpPromptRunState::InProgress),
+            "a separate store's refusal must preserve the running turn's state"
         );
 
         cancel_and_wait(other.cx(), &session_id, running).await;

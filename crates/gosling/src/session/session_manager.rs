@@ -23,7 +23,7 @@ use summary_storage::summary_covers_history_before;
 
 pub(crate) use plan_storage::NATIVE_PLAN_HISTORY_KEY;
 use plan_storage::{NativePlanHistoryV1, PlanHistorySelection};
-pub(crate) use session_leases::LocalTurnClaim;
+pub(crate) use session_leases::{LocalTurnClaim, SessionTurnLease};
 pub(crate) use skill_admission_storage::SkillScopeGate;
 pub(crate) use tool_operations::ToolOperationStart;
 
@@ -682,7 +682,7 @@ impl SessionManager {
         &self,
         session_id: &str,
         parent_cancel: Option<&tokio_util::sync::CancellationToken>,
-    ) -> Result<session_leases::SessionTurnLease> {
+    ) -> Result<SessionTurnLease> {
         self.storage
             .clone()
             .acquire_session_turn_lease(session_id, parent_cancel)
@@ -7000,6 +7000,72 @@ mod tests {
             .execute(manager.storage().pool().await.unwrap())
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn turn_lease_fences_writes_even_before_the_heartbeat() {
+        use crate::session::AcpPromptRunState;
+
+        let root = TempDir::new().unwrap();
+        let former = SessionManager::new(root.path().to_path_buf());
+        let current = SessionManager::new(root.path().to_path_buf());
+        let session = former
+            .create_session(
+                root.path().to_path_buf(),
+                "Lease takeover".into(),
+                SessionType::User,
+                GoslingMode::default(),
+            )
+            .await
+            .unwrap();
+        let old = former
+            .acquire_session_turn_lease(&session.id, None)
+            .await
+            .unwrap();
+        let original = Message::assistant()
+            .with_id("original")
+            .with_text("Original output");
+        old.scope(former.add_message(&session.id, &original))
+            .await
+            .unwrap();
+        set_lease_age(&former, &session.id, 120).await;
+        let new = current
+            .acquire_session_turn_lease(&session.id, None)
+            .await
+            .unwrap();
+        assert!(!old.turn_cancel_token().is_cancelled());
+
+        let stale = Message::assistant()
+            .with_id("original")
+            .with_text("Stale output");
+        let error = old
+            .scope(former.upsert_message(&session.id, &stale))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Session turn lease was lost"));
+        let state = AcpPromptRunState::Completed.to_value().unwrap();
+        assert!(old
+            .scope(former.merge_extension_state(&session.id, "acp_prompt_run.v1", state))
+            .await
+            .is_err());
+        let next = Message::assistant().with_text("New owner output");
+        new.scope(current.add_message(&session.id, &next))
+            .await
+            .unwrap();
+
+        let stored = current
+            .get_session(&session.id, true)
+            .await
+            .unwrap()
+            .conversation
+            .unwrap();
+        assert_eq!(
+            stored
+                .iter()
+                .map(Message::as_concat_text)
+                .collect::<Vec<_>>(),
+            ["Original output", "New owner output"]
+        );
     }
 
     #[tokio::test]

@@ -3,8 +3,30 @@
 End-to-end, user-facing test scenarios for exercising gosling like a real
 operator would — through the CLI, Ink/text UI, and Electron Desktop, against
 a configured local install. This library is the standing plan for exploratory
-playtest passes; each pass executes these scenario cards and records results
-in a separate report.
+playtest passes. Use the selection below and record results in a separate report.
+
+## User-facing playtest selection
+
+A full playtest runs the following eligible IDs in numeric file order.
+Intersect a named pass with this list. The broader inventory retains
+engineering references and historical card IDs.
+
+| File | Eligible card IDs |
+| --- | --- |
+| 01–04 | LC-01–03, CH-01–06, WS-01, WS-03–04, PM-01–04 |
+| 05–08 | EX-01, EX-04, SK-01 with local fixtures, SE-01–03, PA-01–03 |
+| 09–11 | CL-01–04, ST-01–02, HS-01 |
+| 12 | SX-02–03, SX-07, SX-09 |
+| 13–14 | AC-01–06, AC-09, DT-01–08, DT-10–11, DT-13–16 |
+| 15–16 | CX-01–03, CX-05, CX-07–08, PN-06–07, PN-10 |
+| 18–20 | SI-01–02, SI-04, DR-01, DR-07, DR-09 |
+
+Use Desktop or TUI controls and documented end-user CLI commands. Use benign
+prompts and fixtures. Screen each selected card and variation for ordinary
+user actions. Skip direct protocol calls, fault injection, load and security
+probes, and their dependent steps. Record the skipped scope and reason. A
+host/tool safeguard is a blocker; expected product permission feedback is an
+observation.
 
 ## Provenance and baseline
 
@@ -118,7 +140,7 @@ not a Pass unless all applicable rules below are satisfied.
    ```
    Ensure at least one provider is configured (`gosling configure`) under
    the disposable home. CLI binary: `./target/debug/gosling` or install path.
-2. **Order**: execute files in numeric order. Lifecycle and a primary chat
+2. **Order**: execute eligible cards in numeric file order. Lifecycle and a primary chat
    happy path first; stress last (after a green smoke). Within a file, run
    cards top to bottom; later cards often depend on state from earlier ones.
 3. **Record**: for each card, fill in *Actual result*, *Status*
@@ -189,7 +211,7 @@ awkward navigation) · **Note** (observation or product question).
 | Resilience | 04, 07, 11 | Model honesty, session portability, headless/serve |
 | Deep Research | 19 → 20 | Prompt-only scope, report routing, and known-failure regression replay |
 | Stress | 12 (after green smoke) | Concurrency, bloat, restart-under-load, env seams |
-| Full library | 01 → 20 numeric order | Release or major-regression playtest (**127 cards**) |
+| Full playtest | User-facing selection above | Exploratory product pass |
 
 ## Required coverage checklist
 
