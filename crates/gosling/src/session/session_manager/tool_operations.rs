@@ -82,6 +82,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         if let Some((turn_policy, planning_capability_allowed)) = policy_check {
             Self::validate_tool_operation_policy_in_tx(
                 &mut tx,
@@ -307,6 +308,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let state = sqlx::query_scalar::<_, String>(
             "SELECT state FROM tool_operations WHERE session_id = ? AND tool_request_id = ?",
         )
@@ -341,6 +343,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let operations = sqlx::query_as::<
             _,
             (
@@ -529,6 +532,7 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
         let operation_request_ids = sqlx::query_scalar::<_, String>(
             "SELECT tool_request_id FROM tool_operations WHERE session_id = ? AND conversation_bound = TRUE",
         )

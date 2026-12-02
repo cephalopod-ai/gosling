@@ -152,4 +152,56 @@ describe('Desktop email IPC', () => {
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(process.platform === 'win32')('cancels the Unix worker group on pause', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      pid: 4242,
+      kill: vi.fn(),
+    });
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    spawn.mockImplementationOnce(() => child);
+    spawn.mockImplementationOnce(() => {
+      const next = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        kill: vi.fn(),
+      });
+      process.nextTick(() => {
+        next.stdout.write(JSON.stringify({ data: unconfigured }));
+        next.emit('close', 0);
+      });
+      return next;
+    });
+    try {
+      type Handle = (event: IpcMainInvokeEvent, request: EmailRequest) => Promise<EmailSnapshot>;
+      const register = vi.fn<(_channel: string, handler: Handle) => void>();
+      const worker = new DesktopEmailWorker({ isPackaged: false, resourcesPath: '' });
+      worker.register({ handle: register } as unknown as IpcMain);
+      const handle = register.mock.calls[0][1];
+      const frame = {};
+      const sender = { mainFrame: frame } as unknown as WebContents;
+      const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+      worker.trustRenderer(sender);
+      const pollStarted = new Promise((resolve) => child.stdin.once('data', resolve));
+      const poll = expect(handle(event, { op: 'poll' })).rejects.toThrow('could not complete');
+      await pollStarted;
+      const pause = handle(event, { op: 'pause', revision: 0 });
+      expect(spawn).toHaveBeenCalledWith(
+        '/test/gosling',
+        ['desktop-email', '--supervised'],
+        expect.objectContaining({ detached: true })
+      );
+      expect(kill).toHaveBeenCalledExactlyOnceWith(-child.pid, 'SIGKILL');
+      expect(child.kill).not.toHaveBeenCalled();
+      child.emit('exit', null, 'SIGKILL');
+      child.emit('close', null);
+      await poll;
+      await expect(pause).resolves.toEqual(unconfigured);
+      await worker.stop();
+    } finally {
+      kill.mockRestore();
+    }
+  });
 });

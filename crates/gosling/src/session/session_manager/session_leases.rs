@@ -18,20 +18,17 @@
 //! the window: a lease whose owner is *gone* is free immediately, because
 //! nothing can still be executing and there is nothing to wait for.
 //!
-//! What makes taking a live owner's lease safe is that expiry is **fenced**.
-//! Takeover deletes the old lease row, so the old owner's next heartbeat
-//! updates zero rows. That signal is unambiguous -- only a takeover or an
-//! explicit release removes the row -- and the old owner responds by cancelling
-//! its own turn. A session that changes hands therefore never has two turns
-//! writing to it at once, which is what the lease exists to prevent. If the
-//! eviction was premature, the cost is one abandoned turn, not a corrupted
-//! session.
+//! Turn-owned writes check the lease inside their write transaction. The
+//! heartbeat separately cancels provider and tool waits after a takeover.
 //!
 //! A renewal that *fails* is not revocation. An unreachable database says
 //! nothing about who owns the lease, so the heartbeat keeps trying.
 
 use super::SessionStorage;
 use anyhow::Result;
+use sqlx::{Sqlite, Transaction};
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
@@ -39,16 +36,31 @@ use tokio_util::sync::CancellationToken;
 const LEASE_TTL: Duration = Duration::from_secs(90);
 const LEASE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
-pub(crate) struct SessionTurnLease {
-    storage: Arc<SessionStorage>,
+tokio::task_local! {
+    static TURN_WRITE_OWNER: Arc<TurnWriteOwner>;
+}
+
+struct TurnWriteOwner {
+    session_dir: PathBuf,
     session_id: String,
     lease_id: String,
+}
+
+pub(crate) struct SessionTurnLease {
+    storage: Arc<SessionStorage>,
+    owner: Arc<TurnWriteOwner>,
     heartbeat_cancel: CancellationToken,
     turn_cancel: CancellationToken,
     released: bool,
 }
 
 impl SessionTurnLease {
+    pub(crate) async fn scope<T>(&self, operation: impl Future<Output = T>) -> T {
+        TURN_WRITE_OWNER
+            .scope(Arc::clone(&self.owner), operation)
+            .await
+    }
+
     /// The token the turn holding this lease must run under.
     ///
     /// It is cancelled when the caller's own token is cancelled (it is that
@@ -65,8 +77,8 @@ impl SessionTurnLease {
     pub(crate) async fn heartbeat_once(&self) -> bool {
         heartbeat_tick(
             &self.storage,
-            &self.session_id,
-            &self.lease_id,
+            &self.owner.session_id,
+            &self.owner.lease_id,
             &self.turn_cancel,
         )
         .await
@@ -76,7 +88,7 @@ impl SessionTurnLease {
     pub(crate) async fn release(mut self) -> Result<()> {
         self.heartbeat_cancel.cancel();
         self.storage
-            .release_session_turn_lease(&self.session_id, &self.lease_id)
+            .release_session_turn_lease(&self.owner.session_id, &self.owner.lease_id)
             .await?;
         self.released = true;
         Ok(())
@@ -95,14 +107,13 @@ impl Drop for SessionTurnLease {
         if self.released {
             return;
         }
-        let session_id = self.session_id.clone();
-        let lease_id = self.lease_id.clone();
+        let owner = Arc::clone(&self.owner);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let release = InFlightLeaseRelease::start(Arc::clone(&self.storage));
             runtime.spawn(async move {
                 let _ = release
                     .0
-                    .release_session_turn_lease(&session_id, &lease_id)
+                    .release_session_turn_lease(&owner.session_id, &owner.lease_id)
                     .await;
             });
         }
@@ -197,6 +208,28 @@ fn unix_timestamp() -> i64 {
 }
 
 impl SessionStorage {
+    pub(super) async fn ensure_turn_write_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: &str,
+    ) -> Result<()> {
+        let Ok(Some(owner)) = TURN_WRITE_OWNER.try_with(|owner| {
+            (owner.session_dir == self.session_dir && owner.session_id == session_id)
+                .then(|| Arc::clone(owner))
+        }) else {
+            return Ok(());
+        };
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM session_turn_leases WHERE session_id = ? AND lease_id = ?)",
+        )
+        .bind(session_id)
+        .bind(&owner.lease_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        anyhow::ensure!(held, "Session turn lease was lost; this turn stopped before completion. Reload the session before retrying.");
+        Ok(())
+    }
+
     pub(super) fn claim_local_turn(self: Arc<Self>, session_id: &str) -> Option<LocalTurnClaim> {
         let claimed = self
             .local_turn_claims
@@ -255,9 +288,8 @@ impl SessionStorage {
                 );
             }
             if let Some((existing_lease_id, _, _)) = current {
-                // Taking the session from an owner that never released it. The
-                // previous owner is fenced off by this DELETE: its next
-                // heartbeat finds no row and cancels its turn.
+                // The old lease ID will fail subsequent writes and its next
+                // heartbeat will cancel the turn.
                 tracing::warn!(
                     session.id = session_id,
                     lease.id = existing_lease_id.as_str(),
@@ -328,10 +360,14 @@ impl SessionStorage {
             }
         });
 
-        Ok(SessionTurnLease {
-            storage: self,
+        let owner = Arc::new(TurnWriteOwner {
+            session_dir: self.session_dir.clone(),
             session_id: session_id.to_string(),
             lease_id,
+        });
+        Ok(SessionTurnLease {
+            storage: self,
+            owner,
             heartbeat_cancel,
             turn_cancel,
             released: false,

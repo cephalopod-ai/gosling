@@ -376,6 +376,8 @@ impl SessionStorage {
         .fetch_one(&mut *tx)
         .await?;
         let mut snapshot: SessionHandoffSnapshotV1Dto = serde_json::from_str(&snapshot_json)?;
+        self.ensure_turn_write_in_tx(&mut tx, &snapshot.session_id)
+            .await?;
         if snapshot.acknowledged_at.is_none() {
             snapshot.acknowledged_at = Some(Utc::now().to_rfc3339());
         }

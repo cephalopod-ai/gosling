@@ -78,6 +78,76 @@ fn retained_pdf_digest_tracks_bytes_on_disk_after_a_retry() {
 }
 
 #[tokio::test]
+async fn signed_task_recovery_publishes_the_durable_answer_without_requeuing() {
+    use crate::session::{SessionManager, SessionType};
+
+    let root = tempfile::tempdir().unwrap();
+    let mail_dir = root.path().join("email");
+    let sessions = SessionManager::new(root.path().to_path_buf());
+    let (store, mut state) = MailStore::open(mail_dir.clone()).unwrap();
+    for (subject, receipt) in [
+        ("New receipt", Some(true)),
+        ("Legacy receipt", Some(false)),
+        ("Interrupted", None),
+    ] {
+        let mut item = Activity::new(subject.into(), TASK_OUTCOME_PENDING);
+        item.task_request = true;
+        item.local_body = Some("Original prompt".into());
+        let session = sessions
+            .create_session(
+                root.path().to_path_buf(),
+                "Email task".into(),
+                SessionType::User,
+                crate::config::GoslingMode::Chat,
+            )
+            .await
+            .unwrap();
+        item.task_session_id = Some(session.id.clone());
+        sessions
+            .add_message(
+                &session.id,
+                &Message::user().with_text(format!("{subject}\n\nOriginal prompt")),
+            )
+            .await
+            .unwrap();
+        if let Some(current_format) = receipt {
+            let mut answer = Message::assistant().with_text(format!("Answer for {subject}"));
+            if current_format {
+                answer = answer.with_id(task_answer_id(&item.id));
+            }
+            sessions.add_message(&session.id, &answer).await.unwrap();
+        } else {
+            let unrelated = Message::assistant()
+                .with_text("Unrelated chat answer")
+                .with_generated_id();
+            sessions.add_message(&session.id, &unrelated).await.unwrap();
+        }
+        state.add(item);
+    }
+    store.write(&state).unwrap();
+    drop(store);
+
+    let (store, mut state) = MailStore::open(mail_dir).unwrap();
+    reconcile_signed_tasks(&store, &mut state, &sessions)
+        .await
+        .unwrap();
+    let restored = store.read().unwrap();
+    for item in restored.activity {
+        assert!(!item.signed_task);
+        if item.subject == "Interrupted" {
+            assert!(item.task_result.is_none());
+            assert!(item.status.starts_with("Task interrupted"));
+        } else {
+            assert_eq!(item.status, TASK_ANSWERED);
+            assert_eq!(
+                item.task_result,
+                Some(format!("Answer for {}", item.subject))
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn capture_mode_retains_notes_and_reviewable_tasks_across_restart() {
     let root = tempfile::tempdir().unwrap();
     let (store, mut state) = MailStore::open(root.path().to_path_buf()).unwrap();

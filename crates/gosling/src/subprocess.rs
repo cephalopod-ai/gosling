@@ -77,6 +77,21 @@ pub fn configure_shell_owned_subprocess(command: &mut Command) {
     configure_subprocess_with_process_group(command, false);
 }
 
+#[cfg(windows)]
+pub(crate) fn spawn_job_owned_subprocess(
+    command: Command,
+) -> std::io::Result<Box<dyn process_wrap::tokio::ChildWrapper>> {
+    use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+
+    let mut command = CommandWrap::from(command);
+    let CreationFlags(mut flags) = CreationFlags(Default::default());
+    flags.0 = CREATE_NO_WINDOW_FLAG;
+    command.wrap(CreationFlags(flags));
+    command.wrap(KillOnDrop);
+    command.wrap(JobObject);
+    command.spawn()
+}
+
 #[cfg(unix)]
 pub async fn process_is_alive(pid: u32) -> bool {
     process_is_running(pid)

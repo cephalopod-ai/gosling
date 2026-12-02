@@ -1415,74 +1415,66 @@ where
                     }
                 }
 
-                let is_complete = chunk.choices[0].finish_reason == Some("tool_calls".to_string());
+                let mut finish_reason = chunk.choices[0].finish_reason.clone();
+                while finish_reason.is_none() {
+                    let response_str = stream.next().await.ok_or_else(|| {
+                        ProviderError::NetworkError("Provider stream ended before completing its tool calls".into())
+                    })??;
+                    if let Some(line) = strip_data_prefix(&response_str) {
+                        if line == "[DONE]" {
+                            Err(ProviderError::NetworkError("Provider stream ended before completing its tool calls".into()))?;
+                        }
 
-                if !is_complete {
-                    let mut done = false;
-                    while !done {
-                        if let Some(response_chunk) = stream.next().await {
-                            let response_str = response_chunk?;
-                            if let Some(line) = strip_data_prefix(&response_str) {
-                                if line == "[DONE]" {
-                                    saw_done = true;
-                                    break 'outer;
-                                }
+                        let tool_chunk: StreamingChunk = parse_streaming_chunk(line)?;
+                        if let Some(model) = &tool_chunk.model {
+                            last_seen_model = Some(model.clone());
+                        }
 
-                                let tool_chunk: StreamingChunk = parse_streaming_chunk(line)?;
-                                if let Some(model) = &tool_chunk.model {
-                                    last_seen_model = Some(model.clone());
-                                }
+                        if let Some(chunk_usage) = extract_usage_with_output_tokens(&tool_chunk, last_seen_model.as_deref()) {
+                            usage = Some(chunk_usage);
+                        }
 
-                                if let Some(chunk_usage) = extract_usage_with_output_tokens(&tool_chunk, last_seen_model.as_deref()) {
-                                    usage = Some(chunk_usage);
-                                }
-
-                                if !tool_chunk.choices.is_empty() {
-                                    if let Some(details) = &tool_chunk.choices[0].delta.reasoning_details {
-                                        accumulated_reasoning.extend(details.iter().cloned());
-                                    }
-                                    if let Some(rc) = tool_chunk.choices[0].delta.reasoning_text() {
-                                        accumulated_reasoning_content.push_str(&rc);
-                                        if !rc.is_empty() {
-                                            saw_structured_reasoning = true;
-                                            pending_inline_thinking.clear();
-                                        }
-                                    }
-                                    filter_delta_text_into(tool_chunk.choices[0].delta.content.as_ref(), &mut think_filter, &mut last_signature, &mut tool_turn_text);
-                                    if let Some(delta_tool_calls) = &tool_chunk.choices[0].delta.tool_calls {
-                                        for delta_call in delta_tool_calls {
-                                            if let Some(index) = delta_call.index {
-                                                if let Some((_, name, args, extra)) = tool_call_data.get_mut(&index) {
-                                                    if name.is_empty() {
-                                                        if let Some(delta_name) = &delta_call.function.name {
-                                                            *name = delta_name.clone();
-                                                        }
-                                                    }
-                                                    args.push_str(&delta_call.function.arguments);
-                                                    if extra.is_none() && delta_call.extra.is_some() {
-                                                        *extra = delta_call.extra.clone();
-                                                    } else if let (Some(existing), Some(new_extra)) = (extra.as_mut(), &delta_call.extra) {
-                                                        for (key, value) in new_extra {
-                                                            existing.entry(key.clone()).or_insert(value.clone());
-                                                        }
-                                                    }
-                                                } else if let Some(id) = &delta_call.id {
-                                                    tool_call_data.insert(index, (id.clone(), delta_call.function.name.clone().unwrap_or_default(), delta_call.function.arguments.clone(), delta_call.extra.clone()));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if tool_chunk.choices[0].finish_reason.is_some() {
-                                        done = true;
-                                    }
-                                } else {
-                                    done = true;
+                        if !tool_chunk.choices.is_empty() {
+                            if let Some(details) = &tool_chunk.choices[0].delta.reasoning_details {
+                                accumulated_reasoning.extend(details.iter().cloned());
+                            }
+                            if let Some(rc) = tool_chunk.choices[0].delta.reasoning_text() {
+                                accumulated_reasoning_content.push_str(&rc);
+                                if !rc.is_empty() {
+                                    saw_structured_reasoning = true;
+                                    pending_inline_thinking.clear();
                                 }
                             }
-                        } else {
-                            break;
+                            filter_delta_text_into(tool_chunk.choices[0].delta.content.as_ref(), &mut think_filter, &mut last_signature, &mut tool_turn_text);
+                            if let Some(delta_tool_calls) = &tool_chunk.choices[0].delta.tool_calls {
+                                for delta_call in delta_tool_calls {
+                                    if let Some(index) = delta_call.index {
+                                        if let Some((_, name, args, extra)) = tool_call_data.get_mut(&index) {
+                                            if name.is_empty() {
+                                                if let Some(delta_name) = &delta_call.function.name {
+                                                    *name = delta_name.clone();
+                                                }
+                                            }
+                                            args.push_str(&delta_call.function.arguments);
+                                            if extra.is_none() && delta_call.extra.is_some() {
+                                                *extra = delta_call.extra.clone();
+                                            } else if let (Some(existing), Some(new_extra)) = (extra.as_mut(), &delta_call.extra) {
+                                                for (key, value) in new_extra {
+                                                    existing.entry(key.clone()).or_insert(value.clone());
+                                                }
+                                            }
+                                        } else if let Some(id) = &delta_call.id {
+                                            tool_call_data.insert(index, (id.clone(), delta_call.function.name.clone().unwrap_or_default(), delta_call.function.arguments.clone(), delta_call.extra.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                            finish_reason = tool_chunk.choices[0].finish_reason.clone();
                         }
                     }
+                }
+                if !matches!(finish_reason.as_deref(), Some("tool_calls" | "function_call" | "stop")) {
+                    Err(ProviderError::RequestFailed("Provider stopped before completing its tool calls".into()))?;
                 }
 
                 let _metadata: Option<ProviderMetadata> = if !accumulated_reasoning.is_empty() {
@@ -4566,6 +4558,33 @@ data: [DONE]"#;
             saw_error,
             "a connection drop mid-stream (no [DONE]) must surface as an error"
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_does_not_yield_tool_requests_before_the_tool_call_finishes() {
+        let request = r#"data: {"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"test_tool","arguments":"{}"}}]},"finish_reason":null}]}"#;
+        let usage_only = r#"data: {"model":"m","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+        let length_limited =
+            r#"data: {"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"#;
+        for tail in [
+            vec![],
+            vec![usage_only],
+            vec!["data: [DONE]"],
+            vec![length_limited, "data: [DONE]"],
+        ] {
+            let lines: Vec<_> = std::iter::once(request)
+                .chain(tail)
+                .map(str::to_owned)
+                .map(Ok)
+                .collect();
+            let messages = response_to_streaming_message(tokio_stream::iter(lines));
+            let mut messages = std::pin::pin!(messages);
+            let error = messages.next().await.unwrap().unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("before completing its tool calls"));
+            assert!(messages.next().await.is_none());
+        }
     }
 
     #[tokio::test]

@@ -6,6 +6,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanupRecordedBackendProcesses, registerBackendProcess } from './backendProcessRegistry';
 
+const { windowsExec } = vi.hoisted(() => ({ windowsExec: vi.fn() }));
+vi.mock('child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('child_process')>();
+  windowsExec.mockImplementation(actual.execFile);
+  return { ...actual, execFile: windowsExec };
+});
+
 const temporaryDirectories: string[] = [];
 const spawnedProcesses: ChildProcess[] = [];
 
@@ -42,6 +49,50 @@ const processRecord = {
   workingDir: '/tmp',
   startedAt: '2026-08-27T00:00:00.000Z',
 };
+
+describe('Windows backend identity', () => {
+  it('records a live identity and guards stale cleanup with its creation time', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-process-registry-'));
+    temporaryDirectories.push(directory);
+    const registryPath = path.join(directory, 'backend-processes.json');
+    const record = { ...processRecord, binaryPath: 'C:\\Gosling\\gosling.exe', parentPid: 4242 };
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+        if (pid === record.pid) return true;
+        throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+      });
+      windowsExec.mockClear();
+      windowsExec.mockImplementationOnce((_shell, _args, _options, callback) =>
+        callback(null, '134000000000000001\n')
+      );
+      await registerBackendProcess(registryPath, record);
+      expect(JSON.parse(await fs.readFile(registryPath, 'utf8')).processes).toEqual([
+        { ...record, windowsCreationTime: '134000000000000001' },
+      ]);
+
+      windowsExec.mockImplementationOnce((_shell, args: string[], _options, callback) => {
+        const script = args[args.length - 1];
+        expect(script).toContain('$backend.Handle');
+        expect(script).toContain('$backend.Path');
+        expect(script).toContain("if ($creationTime -ne '134000000000000001')");
+        expect(script.indexOf('$creationTime -ne')).toBeLessThan(script.indexOf('taskkill.exe'));
+        callback(null, 'different');
+      });
+      const logger = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+      await cleanupRecordedBackendProcesses(registryPath, logger);
+      expect(JSON.parse(await fs.readFile(registryPath, 'utf8')).processes).toEqual([]);
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+
+      await fs.writeFile(registryPath, JSON.stringify({ version: 1, processes: [record] }));
+      await cleanupRecordedBackendProcesses(registryPath, logger);
+      expect(windowsExec).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});
 
 describe('backend process registry persistence', () => {
   it('publishes a complete registry through a same-directory rename', async () => {

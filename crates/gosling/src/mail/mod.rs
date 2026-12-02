@@ -16,6 +16,11 @@ const MAX_MESSAGE: usize = 256 * 1024;
 const MAX_REPLY: usize = 8_000;
 const MAX_INSTRUCTIONS: usize = 8_000;
 const MAX_BATCH: usize = 3;
+const TASK_OUTCOME_PENDING: &str = "Task outcome unknown until the model returns";
+const TASK_ANSWERED: &str = "Signed task answered";
+
+#[cfg(unix)]
+static SUPERVISED_WORKER_GROUP: std::sync::OnceLock<libc::pid_t> = std::sync::OnceLock::new();
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -410,6 +415,14 @@ async fn classify(
 
 pub async fn run(supervised: bool) -> Result<()> {
     use std::io::{BufRead, Read};
+    #[cfg(unix)]
+    if supervised {
+        // Electron gives the worker its own group. A standalone invocation may share one.
+        let (pid, group) = unsafe { (libc::getpid(), libc::getpgrp()) };
+        if pid == group {
+            let _ = SUPERVISED_WORKER_GROUP.set(group);
+        }
+    }
     let (input, received) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -420,6 +433,11 @@ pub async fn run(supervised: bool) -> Result<()> {
         if input.send(read.map(|_| bytes)).is_ok() && supervised {
             let mut unexpected_input = [0];
             let _ = stdin.read(&mut unexpected_input);
+            #[cfg(unix)]
+            if let Some(&group) = SUPERVISED_WORKER_GROUP.get() {
+                // The parent cannot sweep this group if it just crashed.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
             std::process::exit(1);
         }
     });
@@ -451,6 +469,14 @@ async fn dispatch(request: Request) -> Result<serde_json::Value> {
         return Ledger::default().snapshot();
     }
     let (store, mut state) = MailStore::open(Paths::in_data_dir("email"))?;
+    if matches!(request, Request::Status | Request::Poll) {
+        reconcile_signed_tasks(
+            &store,
+            &mut state,
+            &crate::session::SessionManager::instance(),
+        )
+        .await?;
+    }
     match request {
         Request::Status => {}
         Request::Save {
@@ -1040,7 +1066,7 @@ async fn process_workflows(
             );
             item.signed_task = false;
             item.status = if sender.is_some() {
-                "Task outcome unknown until the model returns".into()
+                TASK_OUTCOME_PENDING.into()
             } else {
                 "Task signer no longer enrolled. Open as a chat draft to review".into()
             };
@@ -1053,7 +1079,7 @@ async fn process_workflows(
                 match result {
                     Ok(text) => {
                         item.task_result = Some(text);
-                        item.status = "Signed task answered".into();
+                        item.status = TASK_ANSWERED.into();
                     }
                     Err(_) => {
                         item.status = "Signed task failed. Open as a chat draft to try again".into()
@@ -1119,6 +1145,83 @@ async fn process_workflows(
     Ok(())
 }
 
+fn task_answer_id(id: &str) -> String {
+    format!("email-task-answer-{id}")
+}
+
+async fn reconcile_signed_tasks(
+    store: &MailStore,
+    state: &mut Ledger,
+    sessions: &crate::session::SessionManager,
+) -> Result<()> {
+    use rmcp::model::Role;
+
+    let mut changed = false;
+    for item in &mut state.activity {
+        if item.status != TASK_OUTCOME_PENDING {
+            continue;
+        }
+        let Some(body) = &item.local_body else {
+            continue;
+        };
+        let answer = if let Some(session_id) = &item.task_session_id {
+            let answer_id = task_answer_id(&item.id);
+            let mut saved = sessions
+                .get_session_message_window(session_id, &answer_id, 0, 0)
+                .await?;
+            if saved.is_empty() {
+                // Older workers wrote the original two rows without app-level IDs.
+                // A later chat reply has its own ID and is not a task receipt.
+                let original = sessions
+                    .get_session_message_rows_between(session_id, 0, i64::MAX, 2)
+                    .await?;
+                if let [(_, prompt), (_, reply)] = original.as_slice() {
+                    let legacy_prefix = format!("msg_{session_id}_");
+                    let expected = format!("{}\n\n{body}", item.subject);
+                    if prompt.role == Role::User
+                        && prompt.as_concat_text() == expected
+                        && prompt
+                            .id
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with(&legacy_prefix))
+                        && reply
+                            .id
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with(&legacy_prefix))
+                        && reply.metadata.inference.is_none()
+                    {
+                        saved.push(reply.clone());
+                    }
+                }
+            }
+            saved
+                .into_iter()
+                .next()
+                .and_then(|message| match message.content.as_slice() {
+                    [MessageContent::Text(text)]
+                        if message.role == Role::Assistant && !message.metadata.incomplete =>
+                    {
+                        Some(text.text.clone())
+                    }
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        item.status = if answer.is_some() {
+            TASK_ANSWERED.into()
+        } else {
+            "Task interrupted. Review the saved activity before trying again".into()
+        };
+        item.task_result = answer;
+        changed = true;
+    }
+    if changed {
+        store.write(state)?;
+    }
+    Ok(())
+}
+
 async fn run_signed_task(
     store: &MailStore,
     state: &mut Ledger,
@@ -1147,7 +1250,12 @@ async fn run_signed_task(
         .await?;
     let answer = workflows.run_task(sender, settings, id, prompt).await?;
     sessions
-        .add_message(&session.id, &Message::assistant().with_text(answer.clone()))
+        .add_message(
+            &session.id,
+            &Message::assistant()
+                .with_text(answer.clone())
+                .with_id(task_answer_id(id)),
+        )
         .await?;
     Ok(answer)
 }

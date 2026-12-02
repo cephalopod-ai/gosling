@@ -233,20 +233,33 @@ impl Connector {
             "Email workflow executable must be an absolute path"
         );
         let mut command = tokio::process::Command::new(&self.executable);
-        crate::subprocess::configure_subprocess(&mut command);
-        let mut child = command
+        #[cfg(unix)]
+        let worker_owns_group = super::SUPERVISED_WORKER_GROUP.get().is_some();
+        #[cfg(not(unix))]
+        let worker_owns_group = false;
+        if worker_owns_group {
+            crate::subprocess::configure_shell_owned_subprocess(&mut command);
+        } else {
+            crate::subprocess::configure_subprocess(&mut command);
+        }
+        command
             .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let _group = crate::agents::mcp_client::ExtensionProcessGroup::new(child.id());
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        let mut child = crate::subprocess::spawn_job_owned_subprocess(command)?;
+        #[cfg(not(windows))]
+        let mut child: Box<dyn process_wrap::tokio::ChildWrapper> = Box::new(command.spawn()?);
+        #[cfg(unix)]
+        let _group = (!worker_owns_group)
+            .then(|| crate::agents::mcp_client::ExtensionProcessGroup::new(child.id()));
         let mut stdin = child
-            .stdin
+            .stdin()
             .take()
             .context("Research adapter has no stdin")?;
         let stdout = child
-            .stdout
+            .stdout()
             .take()
             .context("Research adapter has no stdout")?;
         let ((), bytes) = tokio::try_join!(
