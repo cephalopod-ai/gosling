@@ -1,3 +1,4 @@
+import { v7 as uuidv7 } from 'uuid';
 import type { TokenState } from './chat';
 
 type JsonObject = Record<string, unknown>;
@@ -283,7 +284,7 @@ export function createUserMessage(
   }
 
   return {
-    id: generateMessageId(),
+    id: `client_${uuidv7()}`,
     role: 'user',
     created: Math.floor(Date.now() / 1000),
     content,

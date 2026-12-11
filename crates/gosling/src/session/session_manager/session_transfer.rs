@@ -255,7 +255,7 @@ impl SessionStorage {
         session_manager: &SessionManager,
         session_id: &str,
         new_name: String,
-        conversation_before: Option<i64>,
+        conversation_before: Option<gosling_sdk_types::custom_requests::ConversationBoundary>,
     ) -> Result<Session> {
         // Session creation, metadata updates, conversation replacement,
         // and input/artifact metadata copies run in one transaction so a process
@@ -315,12 +315,24 @@ impl SessionStorage {
         if let Some(conversation) = original_session.conversation {
             Self::replace_conversation_in_tx(&mut tx, &new_session.id, &conversation).await?;
         }
-        if let Some(conversation_before) = conversation_before {
-            sqlx::query("DELETE FROM messages WHERE session_id = ? AND created_timestamp >= ?")
-                .bind(&new_session.id)
-                .bind(conversation_before)
-                .execute(&mut *tx)
-                .await?;
+        use gosling_sdk_types::custom_requests::ConversationBoundary;
+        match conversation_before {
+            Some(ConversationBoundary::MessageId(id)) => {
+                let boundary = Self::message_boundary_in_tx(&mut tx, &new_session.id, &id).await?;
+                sqlx::query("DELETE FROM messages WHERE session_id = ? AND id >= ?")
+                    .bind(&new_session.id)
+                    .bind(boundary)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Some(ConversationBoundary::Timestamp(timestamp)) => {
+                sqlx::query("DELETE FROM messages WHERE session_id = ? AND created_timestamp >= ?")
+                    .bind(&new_session.id)
+                    .bind(timestamp)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            None => {}
         }
 
         let library_item_ids = sqlx::query_scalar::<_, String>(

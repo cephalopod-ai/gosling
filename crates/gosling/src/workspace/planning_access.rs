@@ -1360,6 +1360,35 @@ fn char_index(line: &str, byte_index: usize) -> usize {
         .count()
 }
 
+pub fn read_bounded_regular_file(
+    root: &Path,
+    path: &Path,
+    max_bytes: usize,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        let std::path::Component::Normal(name) = component else {
+            anyhow::bail!(
+                "Expected a path relative to the workspace: {}",
+                path.display()
+            );
+        };
+        let metadata = dir.symlink_metadata(name)?;
+        if metadata.file_type().is_symlink() {
+            return Ok(None);
+        }
+        if components.peek().is_some() {
+            dir = dir.open_dir_nofollow(name)?;
+        } else if metadata.is_file() {
+            return Ok(Some(read_named_regular_file(&dir, name, max_bytes)?));
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
 fn read_named_regular_file(
     dir: &Dir,
     name: impl AsRef<OsStr>,

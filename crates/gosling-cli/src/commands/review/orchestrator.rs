@@ -1,44 +1,14 @@
-//! Deterministic, Rust-driven orchestration for `gosling review`.
-//!
-//! The default in-process review path lets the LLM decide whether to
-//! dispatch each check as a real subagent (`delegate(... async: true)`)
-//! or to inline the work itself. That decision is non-deterministic and
-//! is the dominant source of variance we see between runs (16s in the
-//! best case, 60s+ when the model dispatches everything as a separate
-//! subagent).
-//!
-//! This module sidesteps that variance by orchestrating checks
-//! deterministically from Rust:
-//!
-//! - One subprocess per check (`gosling run -q -t <prompt>`)
-//! - Concurrency capped at [`MAX_WORKERS`] via a Tokio semaphore
-//! - Per-subprocess turn limit via `--max-turns` (see
-//!   [`resolve_main_turn_limit`] and [`Check::resolved_turn_limit`])
-//! - Each check is given a strict, tool-free prompt and is required to
-//!   return only `{"findings": [...]}` JSON
-//! - Findings are tagged with the originating `check` name in Rust, not
-//!   by the model
-//!
-//! Wall-clock for the orchestrated phase is therefore
-//! `max(check_latency)` — bounded by the slowest single check — rather
-//! than the sum of model-driven dispatch overhead.
-//!
-//! The main correctness pass still runs in-process via the existing
-//! `session.headless()` path; the two phases are awaited concurrently
-//! so the user sees both their findings as soon as the slower of the
-//! two completes.
+//! Runs review jobs with bounded concurrency and reports failures independently of findings.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use futures::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::task::JoinSet;
+use std::fmt::Write;
 
-use super::handler::ReviewOptions;
+use super::handler::{ReviewFile, ReviewOptions};
 use super::worker::ReviewWorkerPool;
 use gosling::checks::{Check, DEFAULT_CHECK_TURN_LIMIT};
 
-/// Maximum number of review subprocesses we run concurrently. 4 is
-/// empirically the sweet spot before LLM-side rate limits and local
-/// resource contention start hurting wall-clock.
 pub(super) const MAX_WORKERS: usize = 4;
 
 /// One review finding emitted by a check or by the main correctness
@@ -67,7 +37,6 @@ pub(super) fn check_failure_finding(check: &str, error: &str) -> Finding {
     }
 }
 
-/// Schema the check subprocess is required to emit.
 #[derive(Debug, Deserialize)]
 struct FindingsResponse {
     findings: Vec<RawFinding>,
@@ -75,93 +44,233 @@ struct FindingsResponse {
 
 #[derive(Debug, Deserialize)]
 struct RawFinding {
-    #[serde(default)]
     severity: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    line_start: Option<i64>,
-    #[serde(default)]
-    line_end: Option<i64>,
-    #[serde(default)]
-    summary: Option<String>,
+    path: String,
+    line_start: i64,
+    line_end: i64,
+    summary: String,
 }
 
-/// Run all discovered checks concurrently as `gosling run` subprocesses.
-///
-/// Returns one `Vec<Finding>` per check, in the same order as `checks`.
-/// A failed check (subprocess error, turn-limit exhaustion, malformed JSON) yields an
-/// empty findings list and a warning on stderr; a single broken check
-/// must never block the rest of the review.
-pub(super) async fn run_checks_in_parallel(
-    checks: &[Check],
-    diff: &str,
-    opts: &ReviewOptions,
-    workers: &ReviewWorkerPool,
-) -> Vec<Vec<Finding>> {
-    let mut set = JoinSet::new();
+pub(super) enum ReviewJob<'a> {
+    File(&'a ReviewFile),
+    Integration,
+    Check(&'a Check),
+}
 
-    for (idx, check) in checks.iter().enumerate() {
-        let workers = workers.clone();
-        let check = check.clone();
-        let diff = diff.to_string();
-        let provider = opts.provider.clone();
-        let model = resolve_check_model(&check, opts);
-        let max_turns = check.resolved_turn_limit(opts.default_turn_limit);
-        let quiet = opts.quiet;
-        let instructions = opts.instructions.clone();
-
-        set.spawn(async move {
-            let result = run_single_check_subprocess(
-                &workers,
-                &check,
-                &diff,
-                provider.as_deref(),
-                model.as_deref(),
-                instructions.as_deref(),
-                Some(max_turns),
-            )
-            .await;
-            (idx, check, result, quiet)
-        });
+impl ReviewJob<'_> {
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::File(file) => file.path.clone(),
+            Self::Integration => "cross-file changes".into(),
+            Self::Check(check) if check.scope_dir.is_empty() => check.name.clone(),
+            Self::Check(check) => format!("{} ({})", check.name, check.scope_dir),
+        }
     }
 
-    // Pre-allocate so we can write results in source order.
-    let mut results: Vec<Vec<Finding>> = vec![Vec::new(); checks.len()];
+    pub(super) fn heading(&self) -> &'static str {
+        match self {
+            Self::Check(_) => "check",
+            Self::File(_) | Self::Integration => "main pass",
+        }
+    }
 
-    while let Some(joined) = set.join_next().await {
-        let (idx, check, result, quiet) = match joined {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("gosling review: check task panicked: {e}");
-                continue;
+    fn includes(&self, file: &ReviewFile, checks: &[Check]) -> bool {
+        file.selected
+            && match self {
+                Self::File(selected) => std::ptr::eq(*selected, file),
+                Self::Integration => true,
+                Self::Check(check) => file
+                    .scoped_path
+                    .as_deref()
+                    .is_some_and(|path| check.applies_to(path, checks)),
             }
-        };
+    }
 
-        match result {
-            Ok(findings) => {
-                if !quiet {
-                    eprintln!(
-                        "gosling review: check '{}' completed: {} finding(s)",
-                        check.name,
-                        findings.len()
-                    );
+    pub(super) fn prompt(
+        &self,
+        files: &[ReviewFile],
+        checks: &[Check],
+        base_prompt: &str,
+        opts: &ReviewOptions,
+    ) -> String {
+        let turns = self.turn_limit(opts);
+        let diff = files
+            .iter()
+            .filter(|file| matches!(self, Self::Integration) || self.includes(file, checks))
+            .map(|file| file.patch.as_str())
+            .collect::<String>();
+        match self {
+            Self::File(file) => build_main_pass_prompt(
+                Some(&file.path),
+                &diff,
+                base_prompt,
+                opts.instructions.as_deref(),
+                turns,
+            ),
+            Self::Integration => {
+                let mut context = String::from("Look for regressions that depend on interactions between files. Report issues attributable to these selected paths:\n");
+                for file in files.iter().filter(|file| file.selected) {
+                    let _ = writeln!(context, "- {:?}", file.path);
                 }
-                results[idx] = findings;
+                build_main_pass_prompt(
+                    None,
+                    &diff,
+                    base_prompt,
+                    Some(&format!(
+                        "{}\n{context}",
+                        opts.instructions.as_deref().unwrap_or("")
+                    )),
+                    turns,
+                )
             }
-            Err(e) => {
-                // Per-check failure must never abort the review, but it must
-                // also never read as "clean": an empty result on stdout is
-                // indistinguishable from "this check found nothing". Emit the
-                // failure into the same findings stream every consumer already
-                // parses. (AOC-GOS-003)
-                eprintln!("gosling review: check '{}' failed: {e}", check.name);
-                results[idx] = vec![check_failure_finding(&check.name, &e.to_string())];
+            Self::Check(check) => {
+                build_check_prompt(check, &diff, opts.instructions.as_deref(), turns)
             }
         }
     }
 
-    results
+    fn turn_limit(&self, opts: &ReviewOptions) -> usize {
+        match self {
+            Self::Check(check) => check.resolved_turn_limit(opts.default_turn_limit),
+            _ => resolve_main_turn_limit(opts.default_turn_limit),
+        }
+    }
+
+    async fn run(
+        &self,
+        workers: &ReviewWorkerPool,
+        files: &[ReviewFile],
+        checks: &[Check],
+        base_prompt: &str,
+        opts: &ReviewOptions,
+    ) -> Result<Vec<Finding>> {
+        let (model, default_severity, name) = match self {
+            Self::Check(check) => (
+                resolve_check_model(check, opts),
+                check.severity_default.as_deref().unwrap_or("medium"),
+                check.name.clone(),
+            ),
+            _ => (opts.default_model.clone(), "medium", "main".into()),
+        };
+        let label = self.label();
+        let prompt = self.prompt(files, checks, base_prompt, opts);
+        let output = workers
+            .run(
+                &prompt,
+                &label,
+                opts.provider.as_deref(),
+                model.as_deref(),
+                self.turn_limit(opts),
+            )
+            .await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "{label} exited with {}: {}",
+                output.status,
+                truncate(&stderr, 500)
+            );
+        }
+        let output = String::from_utf8_lossy(&output.stdout);
+        parse_findings(&output)?
+            .into_iter()
+            .map(|finding| {
+                if !files
+                    .iter()
+                    .any(|file| file.path == finding.path && self.includes(file, checks))
+                {
+                    bail!(
+                        "finding references a path outside this review job: {:?}",
+                        finding.path
+                    );
+                }
+                Ok(Finding {
+                    severity: finding
+                        .severity
+                        .unwrap_or_else(|| default_severity.to_string()),
+                    path: finding.path,
+                    line_start: finding.line_start,
+                    line_end: finding.line_end,
+                    summary: finding.summary,
+                    check: name.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+pub(super) fn plan<'a>(
+    files: &'a [ReviewFile],
+    checks: &'a [Check],
+    checks_only: bool,
+) -> Vec<ReviewJob<'a>> {
+    let mut jobs = Vec::new();
+    if !checks_only {
+        jobs.extend(
+            files
+                .iter()
+                .filter(|file| file.selected)
+                .map(ReviewJob::File),
+        );
+        if files.len() > 1 {
+            jobs.push(ReviewJob::Integration);
+        }
+    }
+    jobs.extend(
+        checks
+            .iter()
+            .map(ReviewJob::Check)
+            .filter(|job| files.iter().any(|file| job.includes(file, checks))),
+    );
+    jobs
+}
+
+pub(super) async fn run_review_jobs(
+    jobs: Vec<ReviewJob<'_>>,
+    files: &[ReviewFile],
+    checks: &[Check],
+    base_prompt: &str,
+    opts: &ReviewOptions,
+    workers: &ReviewWorkerPool,
+    min_severity: Severity,
+) -> Result<()> {
+    let count = jobs.len();
+    let mut results = stream::iter(jobs)
+        .map(|job| async move {
+            let result = job.run(workers, files, checks, base_prompt, opts).await;
+            (job, result)
+        })
+        .buffer_unordered(MAX_WORKERS);
+    let mut failed = 0;
+    let mut emitted = 0;
+    while let Some((job, result)) = results.next().await {
+        match result {
+            Ok(findings) => emitted += emit_findings(&findings, min_severity),
+            Err(error) => {
+                failed += 1;
+                let label = format!("{} {}", job.heading(), job.label());
+                eprintln!("gosling review: {label} failed: {error:#}");
+                let check = match &job {
+                    ReviewJob::Check(check) => check.name.clone(),
+                    _ => format!("main:{}", job.label()),
+                };
+                emit_findings(
+                    &[check_failure_finding(
+                        &check,
+                        &format!("{label}: {error:#}"),
+                    )],
+                    Severity::Low,
+                );
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("Incomplete review: {failed} of {count} review jobs failed");
+    }
+    if !opts.quiet {
+        eprintln!("gosling review: emitted {emitted} finding(s) from {count} review jobs");
+    }
+    Ok(())
 }
 
 /// Resolve which model a check should run on.
@@ -190,383 +299,12 @@ fn resolve_check_model(check: &Check, opts: &ReviewOptions) -> Option<String> {
     opts.default_model.clone()
 }
 
-/// The prompt [`run_checks_in_parallel`] sends for `check`.
-pub(super) fn check_prompt(check: &Check, diff: &str, opts: &ReviewOptions) -> String {
-    build_check_prompt(
-        check,
-        diff,
-        opts.instructions.as_deref(),
-        check.resolved_turn_limit(opts.default_turn_limit),
-    )
-}
-
-/// The `(path, prompt)` pairs [`run_main_pass_in_parallel`] sends, one per touched file.
-pub(super) fn main_pass_prompts(
-    diff: &str,
-    base_prompt: &str,
-    opts: &ReviewOptions,
-) -> Vec<(String, String)> {
-    let max_turns = resolve_main_turn_limit(opts.default_turn_limit);
-    split_diff_by_file(diff)
-        .into_iter()
-        .map(|(path, file_diff)| {
-            let prompt = build_main_pass_prompt(
-                &path,
-                &file_diff,
-                base_prompt,
-                opts.instructions.as_deref(),
-                max_turns,
-            );
-            (path, prompt)
-        })
-        .collect()
-}
-
 /// Resolve the turn limit for a main-pass subprocess.
 ///
 /// Uses `gosling review --turn-limit` when set, otherwise
 /// [`DEFAULT_CHECK_TURN_LIMIT`].
 fn resolve_main_turn_limit(default_turn_limit: Option<usize>) -> usize {
     default_turn_limit.unwrap_or(DEFAULT_CHECK_TURN_LIMIT)
-}
-
-/// Spawn a single `gosling run` subprocess for one check and parse its
-/// output into [`Finding`]s.
-async fn run_single_check_subprocess(
-    workers: &ReviewWorkerPool,
-    check: &Check,
-    diff: &str,
-    provider: Option<&str>,
-    model: Option<&str>,
-    instructions: Option<&str>,
-    max_turns: Option<usize>,
-) -> Result<Vec<Finding>> {
-    let turns = max_turns.expect("check subprocess always has a resolved turn limit");
-    let prompt = build_check_prompt(check, diff, instructions, turns);
-    let raw = run_subprocess_for_findings(
-        workers,
-        &prompt,
-        &format!("check '{}'", check.name),
-        provider,
-        model,
-        max_turns,
-    )
-    .await?;
-    let default_sev = check.severity_default.as_deref().unwrap_or("medium");
-    Ok(raw
-        .into_iter()
-        .map(|r| Finding {
-            severity: r.severity.unwrap_or_else(|| default_sev.to_string()),
-            path: r.path.unwrap_or_default(),
-            line_start: r.line_start.unwrap_or(0),
-            line_end: r.line_end.unwrap_or(0),
-            summary: r.summary.unwrap_or_default(),
-            check: check.name.clone(),
-        })
-        .collect())
-}
-
-/// Generic `gosling run` subprocess that hands a prompt to the model
-/// and parses `{"findings": [...]}` JSON out of the response. Shared
-/// by the per-check and per-file main-pass orchestrators so both get
-/// the same robust JSON extraction and error reporting.
-async fn run_subprocess_for_findings(
-    workers: &ReviewWorkerPool,
-    prompt: &str,
-    label: &str,
-    provider: Option<&str>,
-    model: Option<&str>,
-    max_turns: Option<usize>,
-) -> Result<Vec<RawFinding>> {
-    let output = workers
-        .run(prompt, label, provider, model, max_turns)
-        .await?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "{label} subprocess exited with status {}: {}",
-            output.status,
-            truncate(&stderr, 500)
-        );
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_findings(&stdout)
-}
-
-/// Run the main correctness pass as N parallel subprocesses, one per
-/// touched file. This replaces the older in-process `session.headless()`
-/// path which:
-///
-/// 1. Streamed text-mode chatter to stdout (not JSONL) so findings were
-///    sometimes lost in interleaved output.
-/// 2. Sent the entire diff in a single prompt — large diffs (1000+
-///    lines) reliably caused Gemini 3.x to short-circuit with `[]`
-///    after ~30s instead of doing the work.
-///
-/// File-by-file fan-out keeps each subprocess context small enough that
-/// the model actually walks every change, and runs them concurrently
-/// so total wall clock stays close to the slowest single file rather
-/// than scaling with diff size. Failures on one file never block the
-/// others.
-pub(super) async fn run_main_pass_in_parallel(
-    diff: &str,
-    base_prompt: &str,
-    opts: &ReviewOptions,
-    workers: &ReviewWorkerPool,
-) -> Vec<Finding> {
-    let per_file = main_pass_prompts(diff, base_prompt, opts);
-    if per_file.is_empty() {
-        return Vec::new();
-    }
-
-    let mut set: JoinSet<(usize, String, Result<Vec<RawFinding>>, bool)> = JoinSet::new();
-    let max_turns = resolve_main_turn_limit(opts.default_turn_limit);
-
-    for (idx, (path, prompt)) in per_file.iter().enumerate() {
-        let workers = workers.clone();
-        let path = path.clone();
-        let prompt = prompt.clone();
-        let provider = opts.provider.clone();
-        let model = opts.default_model.clone();
-        let quiet = opts.quiet;
-
-        set.spawn(async move {
-            let label = format!("main:{path}");
-            let result = run_subprocess_for_findings(
-                &workers,
-                &prompt,
-                &label,
-                provider.as_deref(),
-                model.as_deref(),
-                Some(max_turns),
-            )
-            .await;
-            (idx, path, result, quiet)
-        });
-    }
-
-    let mut per_file_results: Vec<Vec<Finding>> = vec![Vec::new(); per_file.len()];
-    while let Some(joined) = set.join_next().await {
-        let (idx, path, result, quiet) = match joined {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("gosling review: main-pass task panicked: {e}");
-                continue;
-            }
-        };
-        match result {
-            Ok(raw) => {
-                let findings: Vec<Finding> = raw
-                    .into_iter()
-                    .map(|r| Finding {
-                        severity: r.severity.unwrap_or_else(|| "medium".to_string()),
-                        path: r.path.unwrap_or_else(|| path.clone()),
-                        line_start: r.line_start.unwrap_or(0),
-                        line_end: r.line_end.unwrap_or(0),
-                        summary: r.summary.unwrap_or_default(),
-                        check: "main".to_string(),
-                    })
-                    .collect();
-                if !quiet {
-                    eprintln!(
-                        "gosling review: main pass on '{}' completed: {} finding(s)",
-                        path,
-                        findings.len()
-                    );
-                }
-                per_file_results[idx] = findings;
-            }
-            Err(e) => {
-                // As above: a broken file must not abort the pass, and must
-                // not silently shrink the review to "no findings".
-                // (AOC-GOS-003)
-                eprintln!("gosling review: main pass on '{}' failed: {e}", path);
-                per_file_results[idx] = vec![check_failure_finding(
-                    &format!("main:{path}"),
-                    &e.to_string(),
-                )];
-            }
-        }
-    }
-
-    per_file_results.into_iter().flatten().collect()
-}
-
-/// Split a unified `git diff` into one chunk per file. Each chunk
-/// starts at its `diff --git a/... b/...` header and runs to the
-/// next file boundary. Returns `(repo_relative_path, file_diff)`
-/// pairs in source order.
-pub fn split_diff_by_file(diff: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut current_path: Option<String> = None;
-    let mut current_chunk = String::new();
-
-    for line in diff.split_inclusive('\n') {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            // Flush previous file.
-            if let Some(p) = current_path.take() {
-                if !current_chunk.is_empty() {
-                    out.push((p, std::mem::take(&mut current_chunk)));
-                } else {
-                    current_chunk.clear();
-                }
-            }
-            current_chunk.clear();
-            current_chunk.push_str(line);
-            // Header is `a/<path> b/<path>`. Pull `b/` (post-image)
-            // because that's the path the model should reference for
-            // line numbers.
-            current_path = parse_diff_header_path(rest);
-        } else {
-            current_chunk.push_str(line);
-        }
-    }
-    if let Some(p) = current_path {
-        if !current_chunk.is_empty() {
-            out.push((p, current_chunk));
-        }
-    }
-    out
-}
-
-/// Parse the `a/<path> b/<path>` portion of a `diff --git` header line.
-/// Returns the post-image path (`b/...`) when present; falls back to
-/// the pre-image path (`a/...`) for deletions.
-///
-/// Also handles git's quoted form for paths with non-ASCII bytes,
-/// spaces, or special chars (e.g. `"a/dir/\303\251.txt" "b/dir/\303\251.txt"`,
-/// emitted whenever `core.quotePath` is on or the path contains
-/// whitespace). Without quote handling, files under those paths are
-/// silently dropped from the per-file main pass.
-#[allow(clippy::string_slice)]
-fn parse_diff_header_path(rest: &str) -> Option<String> {
-    let trimmed = rest.trim_end_matches('\n').trim();
-
-    if trimmed.starts_with('"') {
-        let (a_quoted, after_a) = take_quoted(trimmed)?;
-        let after_a = after_a.trim_start();
-        let post = if after_a.starts_with('"') {
-            let (b_quoted, _) = take_quoted(after_a)?;
-            b_quoted
-        } else {
-            // Mixed form: quoted a/, unquoted b/.
-            after_a.to_string()
-        };
-        return Some(
-            strip_diff_prefix(&post)
-                .unwrap_or_else(|| strip_diff_prefix(&a_quoted).unwrap_or(post)),
-        );
-    }
-
-    if let Some(idx) = trimmed.find(" b/") {
-        let post = &trimmed[idx + 3..];
-        // The post-image path may itself be quoted in mixed-form
-        // headers like `a/foo.txt "b/with space.txt"`.
-        if post.starts_with('"') {
-            let (q, _) = take_quoted(post)?;
-            return Some(strip_diff_prefix(&q).unwrap_or(q));
-        }
-        return Some(post.to_string());
-    }
-    if let Some(stripped) = trimmed.strip_prefix("a/") {
-        return Some(stripped.to_string());
-    }
-    None
-}
-
-/// Strip the leading `a/` or `b/` prefix that git puts on diff header
-/// paths. Returns `None` if no such prefix exists.
-fn strip_diff_prefix(s: &str) -> Option<String> {
-    s.strip_prefix("a/")
-        .or_else(|| s.strip_prefix("b/"))
-        .map(str::to_string)
-}
-
-/// Pull a single C-style quoted token off the start of `s` and return
-/// `(decoded, remainder)`. Decodes the escape sequences git uses when
-/// `core.quotePath` is on: `\\`, `\"`, `\a`, `\b`, `\t`, `\n`, `\v`,
-/// `\f`, `\r`, and octal `\NNN` byte escapes (for non-ASCII paths).
-fn take_quoted(s: &str) -> Option<(String, &str)> {
-    let bytes = s.as_bytes();
-    if bytes.first() != Some(&b'"') {
-        return None;
-    }
-    let mut decoded: Vec<u8> = Vec::with_capacity(s.len());
-    let mut i = 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                let rest = std::str::from_utf8(&bytes[i + 1..]).ok()?;
-                let s = String::from_utf8(decoded).ok()?;
-                return Some((s, rest));
-            }
-            b'\\' => {
-                if i + 1 >= bytes.len() {
-                    return None;
-                }
-                match bytes[i + 1] {
-                    b'\\' => {
-                        decoded.push(b'\\');
-                        i += 2;
-                    }
-                    b'"' => {
-                        decoded.push(b'"');
-                        i += 2;
-                    }
-                    b'a' => {
-                        decoded.push(0x07);
-                        i += 2;
-                    }
-                    b'b' => {
-                        decoded.push(0x08);
-                        i += 2;
-                    }
-                    b't' => {
-                        decoded.push(b'\t');
-                        i += 2;
-                    }
-                    b'n' => {
-                        decoded.push(b'\n');
-                        i += 2;
-                    }
-                    b'v' => {
-                        decoded.push(0x0b);
-                        i += 2;
-                    }
-                    b'f' => {
-                        decoded.push(0x0c);
-                        i += 2;
-                    }
-                    b'r' => {
-                        decoded.push(b'\r');
-                        i += 2;
-                    }
-                    c if (b'0'..=b'7').contains(&c) => {
-                        if i + 3 >= bytes.len() {
-                            return None;
-                        }
-                        let octal = &bytes[i + 1..i + 4];
-                        if !octal.iter().all(|b| (b'0'..=b'7').contains(b)) {
-                            return None;
-                        }
-                        let val = ((octal[0] - b'0') as u16) * 64
-                            + ((octal[1] - b'0') as u16) * 8
-                            + (octal[2] - b'0') as u16;
-                        decoded.push(val as u8);
-                        i += 4;
-                    }
-                    _ => return None,
-                }
-            }
-            b => {
-                decoded.push(b);
-                i += 1;
-            }
-        }
-    }
-    None
 }
 
 /// Prompt section telling review subprocesses about the `--max-turns`
@@ -591,7 +329,7 @@ fn build_subprocess_turn_budget_section(max_turns: usize) -> String {
 /// pin the file under review and force a `{"findings": [...]}`
 /// response so the orchestrator's parser can pick it up reliably.
 fn build_main_pass_prompt(
-    path: &str,
+    path: Option<&str>,
     file_diff: &str,
     base_prompt: &str,
     instructions: Option<&str>,
@@ -609,12 +347,16 @@ fn build_main_pass_prompt(
         }
     }
     s.push_str(&build_subprocess_turn_budget_section(max_turns));
-    s.push_str("## File under review\n\n");
-    s.push_str(&format!("Path: `{path}`\n\n"));
+    if let Some(path) = path {
+        s.push_str("## File under review\n\n");
+        let _ = writeln!(s, "Path: `{}`\n", path.escape_debug());
+    } else {
+        s.push_str("## Cross-file review\n\n");
+    }
     s.push_str(
-        "Review ONLY the changes in this file. Walk every added/modified line. \
+        "Review changes in the requested scope. Walk added, modified, and deleted lines. \
          Do not flag pre-existing code shown for context (lines beginning with a space). \
-         Use post-change line numbers from the diff.\n\n",
+         Use post-change line numbers. Use 0 for both line fields when an issue has no post-change line.\n\n",
     );
     s.push_str(
         "## Output\n\nReturn ONLY valid JSON with this exact schema:\n\n\
@@ -665,14 +407,7 @@ fn build_check_prompt(
     s.push_str("Use repo-relative file paths.\n");
     s.push_str("Use post-change line numbers from the diff.\n");
     s.push_str("If you cannot map an issue to a specific line range in the diff, use line_start: 0 and line_end: 0.\n");
-    // Amp's check prompt emphasizes this twice; without it, models
-    // routinely flag pre-existing code that just happens to appear in
-    // the diff context (lines starting with a space, not `+`).
-    s.push_str(
-        "Search for patterns described above ONLY in the changed lines (lines beginning with `+` in the diff).\n",
-    );
-    s.push_str("Report issues ONLY for code that was added or modified in this diff.\n");
-    s.push_str("Do NOT report issues for unchanged/pre-existing code shown for context.\n\n");
+    s.push_str("Review additions, modifications, and deletions. Attribute findings to the changed file even when the problem is a missing line.\n\n");
     s.push_str(
         "Return ONLY valid JSON with this exact schema:\n\
 {\n  \"findings\": [\n    {\n      \"severity\": \"low|medium|high|critical\",\n      \"path\": \"relative/path/to/file\",\n      \"line_start\": 10,\n      \"line_end\": 12,\n      \"summary\": \"One-sentence actionable issue\"\n    }\n  ]\n}\n\nIf there are no issues, return:\n{\"findings\":[]}\n\nDo NOT include any text before or after the JSON. Do NOT wrap the JSON in code fences.\n\n",
@@ -692,6 +427,16 @@ fn parse_findings(output: &str) -> Result<Vec<RawFinding>> {
     let json = extract_json_object(&stripped).unwrap_or(stripped);
     let resp: FindingsResponse = serde_json::from_str(&json)
         .with_context(|| format!("parse check JSON: {}", truncate(&json, 500)))?;
+    for finding in &resp.findings {
+        if finding.path.trim().is_empty()
+            || finding.summary.trim().is_empty()
+            || finding.line_start < 0
+            || finding.line_end < finding.line_start
+            || (finding.line_start == 0 && finding.line_end != 0)
+        {
+            bail!("review worker returned a finding with a missing path, missing summary, or invalid line range");
+        }
+    }
     Ok(resp.findings)
 }
 
@@ -874,14 +619,10 @@ mod tests {
     }
 
     #[test]
-    fn check_prompt_restricts_findings_to_added_or_modified_lines() {
-        // Mirrors Amp's prompt language; without these the model
-        // happily flags pre-existing code shown for context.
+    fn check_prompt_covers_deleted_lines() {
         let p = build_check_prompt(&ck("perf"), "diff content", None, DEFAULT_CHECK_TURN_LIMIT);
-        assert!(p.contains("ONLY in the changed lines"));
-        assert!(p.contains("lines beginning with `+`"));
-        assert!(p.contains("ONLY for code that was added or modified"));
-        assert!(p.contains("Do NOT report issues for unchanged"));
+        assert!(p.contains("additions, modifications, and deletions"));
+        assert!(p.contains("when the problem is a missing line"));
     }
 
     #[test]
@@ -926,7 +667,18 @@ mod tests {
         let raw = r#"{"findings":[{"severity":"high","path":"a.py","line_start":1,"line_end":2,"summary":"bad"}]}"#;
         let f = parse_findings(raw).unwrap();
         assert_eq!(f.len(), 1);
-        assert_eq!(f[0].path.as_deref(), Some("a.py"));
+        assert_eq!(f[0].path, "a.py");
+    }
+
+    #[test]
+    fn parse_findings_rejects_incomplete_records() {
+        for response in [
+            r#"{"findings":[{}]}"#,
+            r#"{"findings":[{"path":"a.py","line_start":0,"line_end":2,"summary":"example"}]}"#,
+            r#"{"findings":[{"path":"a.py","line_start":0,"line_end":0,"summary":" "}]}"#,
+        ] {
+            assert!(parse_findings(response).is_err());
+        }
     }
 
     #[test]
@@ -1046,111 +798,9 @@ mod tests {
     }
 
     #[test]
-    fn split_diff_by_file_separates_files_in_source_order() {
-        let diff = "\
-diff --git a/foo.rs b/foo.rs
-index 1111..2222 100644
---- a/foo.rs
-+++ b/foo.rs
-@@ -1 +1 @@
--old foo
-+new foo
-diff --git a/bar/baz.go b/bar/baz.go
-index 3333..4444 100644
---- a/bar/baz.go
-+++ b/bar/baz.go
-@@ -10 +10 @@
--old baz
-+new baz
-";
-        let chunks = split_diff_by_file(diff);
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].0, "foo.rs");
-        assert!(chunks[0].1.starts_with("diff --git a/foo.rs b/foo.rs"));
-        assert!(chunks[0].1.contains("+new foo"));
-        // Each chunk must end at the next `diff --git` boundary, never
-        // leak into the following file's body.
-        assert!(!chunks[0].1.contains("baz.go"));
-        assert_eq!(chunks[1].0, "bar/baz.go");
-        assert!(chunks[1].1.contains("+new baz"));
-    }
-
-    #[test]
-    fn split_diff_by_file_handles_single_file() {
-        let diff = "\
-diff --git a/only.py b/only.py
-index aaa..bbb 100644
---- a/only.py
-+++ b/only.py
-@@ -1 +1 @@
--x = 1
-+x = 2
-";
-        let chunks = split_diff_by_file(diff);
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].0, "only.py");
-    }
-
-    #[test]
-    fn split_diff_by_file_returns_empty_for_empty_input() {
-        assert!(split_diff_by_file("").is_empty());
-        assert!(split_diff_by_file("\n").is_empty());
-    }
-
-    #[test]
-    fn split_diff_by_file_handles_quoted_headers_with_octal_escapes() {
-        // git emits `"a/dir/\303\251.txt" "b/dir/\303\251.txt"` for paths
-        // containing non-ASCII bytes when core.quotePath is on. Without
-        // quote handling the chunk gets dropped from the per-file pass.
-        let diff = "\
-diff --git \"a/dir/\\303\\251.txt\" \"b/dir/\\303\\251.txt\"
-index 1111..2222 100644
---- \"a/dir/\\303\\251.txt\"
-+++ \"b/dir/\\303\\251.txt\"
-@@ -1 +1 @@
--old
-+new
-";
-        let chunks = split_diff_by_file(diff);
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].0, "dir/\u{e9}.txt");
-    }
-
-    #[test]
-    fn split_diff_by_file_handles_quoted_header_with_space() {
-        let diff = "\
-diff --git \"a/with space.txt\" \"b/with space.txt\"
-index aaa..bbb 100644
---- \"a/with space.txt\"
-+++ \"b/with space.txt\"
-@@ -1 +1 @@
--old
-+new
-";
-        let chunks = split_diff_by_file(diff);
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].0, "with space.txt");
-    }
-
-    #[test]
-    fn split_diff_by_file_picks_post_image_path_for_renames() {
-        let diff = "\
-diff --git a/old/name.rs b/new/name.rs
-similarity index 100%
-rename from old/name.rs
-rename to new/name.rs
-";
-        let chunks = split_diff_by_file(diff);
-        assert_eq!(chunks.len(), 1);
-        // We use the post-image path (b/) so the model references the
-        // file under its new name when emitting line numbers.
-        assert_eq!(chunks[0].0, "new/name.rs");
-    }
-
-    #[test]
     fn main_pass_prompt_pins_file_and_demands_strict_json() {
         let p = build_main_pass_prompt(
-            "src/foo.rs",
+            Some("src/foo.rs"),
             "diff --git a/src/foo.rs b/src/foo.rs\n@@ -1 +1 @@\n-old\n+new\n",
             "BASE PROMPT",
             None,
@@ -1158,7 +808,7 @@ rename to new/name.rs
         );
         assert!(p.starts_with("BASE PROMPT"));
         assert!(p.contains("Path: `src/foo.rs`"));
-        assert!(p.contains("Walk every added/modified line"));
+        assert!(p.contains("Walk added, modified, and deleted lines"));
         assert!(p.contains("\"findings\""));
         assert!(p.contains("Return ONLY valid JSON"));
         assert!(p.contains("Do NOT include any text before or after the JSON"));
@@ -1169,7 +819,7 @@ rename to new/name.rs
     #[test]
     fn main_pass_prompt_includes_reviewer_instructions_when_provided() {
         let p = build_main_pass_prompt(
-            "src/foo.rs",
+            Some("src/foo.rs"),
             "diff body",
             "BASE",
             Some("PR is a refactor; flag behavior changes."),
@@ -1182,7 +832,7 @@ rename to new/name.rs
     #[test]
     fn main_pass_prompt_skips_blank_reviewer_instructions() {
         let p = build_main_pass_prompt(
-            "src/foo.rs",
+            Some("src/foo.rs"),
             "diff body",
             "BASE",
             Some("   \n  \t\n"),
@@ -1193,7 +843,7 @@ rename to new/name.rs
 
     #[test]
     fn main_pass_prompt_includes_turn_budget() {
-        let p = build_main_pass_prompt("src/foo.rs", "diff body", "BASE", None, 18);
+        let p = build_main_pass_prompt(Some("src/foo.rs"), "diff body", "BASE", None, 18);
         assert!(p.contains("## Turn budget"));
         assert!(p.contains("at most 18 agent turns"));
     }

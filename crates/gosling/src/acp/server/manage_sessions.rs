@@ -752,10 +752,20 @@ impl GoslingAcpAgent {
             );
         }
 
-        self.session_manager
-            .truncate_conversation(session_id, req.truncate_from)
-            .await
-            .internal_err()?;
+        use gosling_sdk_types::custom_requests::ConversationBoundary;
+        match req.truncate_from {
+            ConversationBoundary::MessageId(id) => {
+                self.session_manager
+                    .truncate_conversation_at_message(session_id, &id)
+                    .await
+            }
+            ConversationBoundary::Timestamp(timestamp) => {
+                self.session_manager
+                    .truncate_conversation(session_id, timestamp)
+                    .await
+            }
+        }
+        .internal_err()?;
         Ok(EmptyResponse {})
     }
 

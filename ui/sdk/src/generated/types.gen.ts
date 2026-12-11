@@ -2783,12 +2783,17 @@ export type SessionSummaryFactDto = {
 };
 
 /**
- * Truncate a session conversation from the given message timestamp onward.
+ * Truncate a session conversation from the given boundary onward.
  */
 export type TruncateSessionConversationRequest_unstable = {
     sessionId: string;
-    truncateFrom: number;
+    truncateFrom: ConversationBoundary;
 };
+
+/**
+ * A message ID identifies an exact boundary. Integer timestamps are accepted for older clients.
+ */
+export type ConversationBoundary = string | number;
 
 /**
  * Update the project association for a session.

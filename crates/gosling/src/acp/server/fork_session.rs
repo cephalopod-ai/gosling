@@ -1,4 +1,5 @@
 use super::*;
+use gosling_sdk_types::custom_requests::ConversationBoundary;
 
 impl GoslingAcpAgent {
     #[allow(dead_code)]
@@ -20,7 +21,7 @@ impl GoslingAcpAgent {
 
         let new_session = self
             .session_manager
-            .fork_session(source_session_id, fork_name.clone(), conversation_before)
+            .fork_session_before(source_session_id, fork_name.clone(), conversation_before)
             .await
             .internal_err()?;
         let new_session_id = new_session.id.clone();
@@ -95,18 +96,21 @@ impl GoslingAcpAgent {
 
 fn conversation_before_from_meta(
     meta: Option<&Meta>,
-) -> Result<Option<i64>, agent_client_protocol::Error> {
+) -> Result<Option<ConversationBoundary>, agent_client_protocol::Error> {
     let Some(value) = meta.and_then(|meta| meta.get("conversationBefore")) else {
         return Ok(None);
     };
     if value.is_null() {
         return Ok(None);
     }
-
-    value.as_i64().map(Some).ok_or_else(|| {
-        agent_client_protocol::Error::invalid_params()
-            .data("conversationBefore must be an integer timestamp")
-    })
+    if let Some(timestamp) = value.as_i64() {
+        return Ok(Some(ConversationBoundary::Timestamp(timestamp)));
+    }
+    if let Some(id) = value.as_str().filter(|id| !id.trim().is_empty()) {
+        return Ok(Some(ConversationBoundary::MessageId(id.to_string())));
+    }
+    Err(agent_client_protocol::Error::invalid_params()
+        .data("conversationBefore must be a message ID or integer timestamp"))
 }
 
 #[cfg(test)]
@@ -141,14 +145,14 @@ mod tests {
 
         assert_eq!(
             conversation_before_from_meta(Some(&meta)).unwrap(),
-            Some(1_718_000_000)
+            Some(ConversationBoundary::Timestamp(1_718_000_000))
         );
     }
 
     #[test]
     fn conversation_before_from_meta_rejects_non_integer_timestamp() {
         for value in [
-            serde_json::json!("1718000000"),
+            serde_json::json!(""),
             serde_json::json!(1718000000.5),
             serde_json::json!(true),
             serde_json::json!({ "created": 1718000000 }),

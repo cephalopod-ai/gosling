@@ -1552,7 +1552,21 @@ pub struct GetSessionSummaryResponse {
     pub facts: Vec<SessionSummaryFactDto>,
 }
 
-/// Truncate a session conversation from the given message timestamp onward.
+/// A message ID identifies an exact boundary. Integer timestamps are accepted for older clients.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ConversationBoundary {
+    MessageId(String),
+    Timestamp(i64),
+}
+
+impl Default for ConversationBoundary {
+    fn default() -> Self {
+        Self::Timestamp(0)
+    }
+}
+
+/// Truncate a session conversation from the given boundary onward.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
 #[request(
     method = "_gosling/unstable/session/conversation/truncate",
@@ -1561,7 +1575,7 @@ pub struct GetSessionSummaryResponse {
 #[serde(rename_all = "camelCase")]
 pub struct TruncateSessionConversationRequest {
     pub session_id: String,
-    pub truncate_from: i64,
+    pub truncate_from: ConversationBoundary,
 }
 
 /// Update the project association for a session.

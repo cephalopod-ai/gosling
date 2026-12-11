@@ -7701,16 +7701,27 @@
           "type": "string"
         },
         "truncateFrom": {
-          "type": "integer"
+          "$ref": "#/$defs/ConversationBoundary"
         }
       },
       "required": [
         "sessionId",
         "truncateFrom"
       ],
-      "description": "Truncate a session conversation from the given message timestamp onward.",
+      "description": "Truncate a session conversation from the given boundary onward.",
       "x-side": "agent",
       "x-method": "_gosling/unstable/session/conversation/truncate"
+    },
+    "ConversationBoundary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        }
+      ],
+      "description": "A message ID identifies an exact boundary. Integer timestamps are accepted for older clients."
     },
     "UpdateSessionProjectRequest_unstable": {
       "type": "object",
