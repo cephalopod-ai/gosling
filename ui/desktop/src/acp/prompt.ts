@@ -1,5 +1,8 @@
 import type { ContentBlock, PromptResponse } from '@agentclientprotocol/sdk';
-import type { SteerSessionRequest_unstable, SteerSessionResponse_unstable } from '@repo-makeover/gosling-sdk';
+import type {
+  SteerSessionRequest_unstable,
+  SteerSessionResponse_unstable,
+} from '@repo-makeover/gosling-sdk';
 import type { Message } from '../types/message';
 import { getAcpClient } from './acpConnection';
 
@@ -11,6 +14,9 @@ export async function acpPromptSession(
   return client.prompt({
     sessionId,
     prompt: messageToAcpPromptContent(message),
+    ...(message.id?.startsWith('client_')
+      ? { _meta: { 'gosling/clientMessageId': message.id } }
+      : {}),
   });
 }
 

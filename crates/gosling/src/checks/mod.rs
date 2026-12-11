@@ -221,7 +221,7 @@ impl Check {
             content: self.body.clone(),
             path: self.path.to_string_lossy().into_owned(),
             global,
-            writable: true,
+            writable: false,
             supporting_files: Vec::new(),
             properties,
         }
@@ -235,8 +235,7 @@ impl Check {
 /// findings can be attributed back to that file.
 #[derive(Debug, Default, Clone)]
 pub struct DiscoveredReview {
-    /// All applicable checks, sorted by name. Closer scopes shadow same-named
-    /// checks from broader scopes (project root, then home/global).
+    /// Applicable checks, sorted by name and scope. Shadowing is evaluated per path.
     pub checks: Vec<Check>,
 }
 
@@ -248,7 +247,7 @@ fn review_md_virtual_check_name(scope_dir: &str) -> String {
     }
 }
 
-fn synthesize_review_md_check(scope_dir: &str, path: &Path, body: &str) -> Check {
+pub(crate) fn synthesize_review_md_check(scope_dir: &str, path: &Path, body: &str) -> Check {
     let scope_label = if scope_dir.is_empty() {
         "the entire repository".to_string()
     } else {
@@ -305,63 +304,100 @@ pub fn discover_with_globals(
 ) -> Result<DiscoveredReview> {
     let scope_dirs = candidate_scope_dirs(touched_files);
 
-    // Collect raw checks keyed by name with explicit per-source priority so
-    // closer/more-specific sources shadow broader ones. Globals get priority
-    // 0 so a repo-root check (priority 1) of the same name always wins.
-    let mut by_name: BTreeMap<String, (usize, Check)> = BTreeMap::new();
-    let mut record = |check: Check, priority: usize| {
-        by_name
-            .entry(check.name.clone())
-            .and_modify(|(existing_priority, existing)| {
-                if priority > *existing_priority {
-                    *existing = check.clone();
-                    *existing_priority = priority;
-                }
-            })
-            .or_insert((priority, check));
+    let mut by_scope: BTreeMap<(String, String, bool), Check> = BTreeMap::new();
+    let mut record = |check: Check, global: bool| {
+        let key = (check.name.clone(), check.scope_dir.clone(), global);
+        by_scope.entry(key).or_insert(check);
     };
 
     for dir in global_dirs {
         for check in read_checks_dir(dir, "", LoadMode::Lenient)? {
-            record(check, 0);
+            record(check, true);
         }
     }
 
     let root_dir = repo_root.join(".agents").join("checks");
     for check in read_checks_dir(&root_dir, "", LoadMode::Strict)? {
-        record(check, scope_priority(""));
+        record(check, false);
     }
 
     for scope in &scope_dirs {
         let dir = repo_root.join(scope).join(".agents").join("checks");
         for check in read_checks_dir(&dir, scope, LoadMode::Strict)? {
-            let p = scope_priority(scope);
-            record(check, p);
+            record(check, false);
         }
     }
 
-    let root_review = repo_root.join(".agents").join("REVIEW.md");
-    if root_review.is_file() {
-        let body = fs::read_to_string(&root_review)
-            .with_context(|| format!("read REVIEW.md {}", root_review.display()))?;
-        let check = synthesize_review_md_check("", &root_review, &body);
-        record(check, scope_priority(""));
-    }
-    for scope in &scope_dirs {
+    for scope in std::iter::once("").chain(scope_dirs.iter().map(String::as_str)) {
         let path = repo_root.join(scope).join(".agents").join("REVIEW.md");
         if path.is_file() {
             let body = fs::read_to_string(&path)
                 .with_context(|| format!("read REVIEW.md {}", path.display()))?;
-            let check = synthesize_review_md_check(scope, &path, &body);
-            let p = scope_priority(scope);
-            record(check, p);
+            let mut check = synthesize_review_md_check(scope, &path, &body);
+            let name = &check.name;
+            if by_scope.keys().any(|(other, _, _)| other == name) {
+                check.name = (1..)
+                    .map(|index| format!("{name}:REVIEW.md:{index}"))
+                    .find(|candidate| !by_scope.keys().any(|(other, _, _)| other == candidate))
+                    .expect("the set of check names is finite");
+            }
+            by_scope.insert((check.name.clone(), check.scope_dir.clone(), false), check);
         }
     }
+    let checks: Vec<_> = by_scope.into_values().collect();
+    let mut effective: Vec<_> = checks
+        .iter()
+        .filter(|check| {
+            if touched_files.is_empty() {
+                check.applies_to("", &checks)
+            } else {
+                touched_files
+                    .iter()
+                    .any(|file| check.applies_to(file, &checks))
+            }
+        })
+        .cloned()
+        .collect();
+    effective
+        .sort_by(|a, b| (&a.name, &a.scope_dir, &a.path).cmp(&(&b.name, &b.scope_dir, &b.path)));
+    Ok(DiscoveredReview { checks: effective })
+}
 
-    let mut checks: Vec<Check> = by_name.into_values().map(|(_, c)| c).collect();
-    checks.sort_by(|a, b| a.name.cmp(&b.name));
+impl Check {
+    fn contains_path(&self, path: &str) -> bool {
+        self.scope_dir.is_empty()
+            || path
+                .strip_prefix(&self.scope_dir)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    }
 
-    Ok(DiscoveredReview { checks })
+    pub fn applies_to(&self, path: &str, checks: &[Check]) -> bool {
+        self.contains_path(path)
+            && !checks.iter().any(|other| {
+                self.name == other.name
+                    && other.contains_path(path)
+                    && (scope_priority(&other.scope_dir), other.in_repo())
+                        > (scope_priority(&self.scope_dir), self.in_repo())
+            })
+    }
+
+    fn in_repo(&self) -> bool {
+        self.path
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .any(|parent| parent.file_name().is_some_and(|name| name == ".agents"))
+    }
+}
+
+pub fn list_global_checks() -> Result<Vec<Check>> {
+    let mut checks = BTreeMap::new();
+    for dir in global_checks_dirs() {
+        for check in read_checks_dir(&dir, "", LoadMode::Lenient)? {
+            checks.entry(check.name.clone()).or_insert(check);
+        }
+    }
+    Ok(checks.into_values().collect())
 }
 
 /// Whether parse errors in a check directory should fail the run or be skipped
@@ -431,8 +467,7 @@ fn scope_priority(scope_dir: &str) -> usize {
 pub fn candidate_scope_dirs(touched_files: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     for file in touched_files {
-        let normalized = file.replace('\\', "/");
-        let dir = Path::new(&normalized).parent();
+        let dir = Path::new(file).parent();
         let Some(dir) = dir else { continue };
         let parts: Vec<&str> = dir
             .to_str()
@@ -704,7 +739,7 @@ tools: [Bash, Read, Grep]
     }
 
     #[test]
-    fn user_check_named_repo_rules_is_not_overwritten_by_root_review_md() {
+    fn root_review_md_and_same_named_check_are_both_discovered() {
         let dir = tempdir().unwrap();
         let root = dir.path();
         write(
@@ -720,6 +755,10 @@ tools: [Bash, Read, Grep]
             .find(|c| c.name == "repo-rules")
             .expect("repo-rules check should exist");
         assert_eq!(repo_rules.body, "user body");
+        assert!(result
+            .checks
+            .iter()
+            .any(|check| check.body.ends_with("review rules")));
     }
 
     #[test]

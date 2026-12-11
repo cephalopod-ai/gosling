@@ -689,18 +689,22 @@ those checks.
 - **`--override-model <model>`**: Force every discovered check to use this model
 - **`--turn-limit <n>`**: Default turn limit for orchestrated subprocesses and for checks that declare none
 - **`-i, --instructions <text>`**: Extra free-form context prepended to the review
-- **`-f, --files <file>...`**: Restrict the assembled diff sent to checks to these files
+- **`-f, --files <file>...`**: Limit findings and configured checks to matching paths. The cross-file pass retains the remaining changes as context.
 - **`-c, --check-filter <name>...`**: Run only the checks with these names
 - **`-s, --check-scope <dir>`**: Search this directory for `.agents/checks/*.md` instead of the repository root
 - **`--checks-only`**: Skip the main correctness pass and run only the check subagents
-- **`--summary-only`**: Print only the diff summary
+- **`--summary-only`**: Print the tracked diff stats and list untracked paths
 - **`--severity <level>`**: Minimum severity to display. Default is `medium`; pass `low` to surface every finding
-- **`--dry-run`**: Print the prompts the review would send without running it: one main-pass prompt per touched file (none with `--checks-only`) and one prompt per check, each including `--instructions`. With `--no-orchestrate` (and without `--checks-only`) it prints the single assembled prompt
+- **`--dry-run`**: Print the prompts the review would send without running it: one main-pass prompt per selected file, a cross-file prompt when multiple files changed, and a prompt per applicable check. Each includes `--instructions`. `--checks-only` previews the checks. With `--no-orchestrate` (and without `--checks-only`) it prints the single assembled prompt
 - **`--no-orchestrate`**: Disable the parallel orchestrator and use the single-prompt delegation path
 - **`-q, --quiet`**: Suppress non-result output from the underlying agent
 
-By default the orchestrator dispatches one `gosling run` subprocess per check, capped at four
-concurrent checks.
+By default, the orchestrator runs up to four review subprocesses at a time and prints
+JSON Lines as jobs complete. Each subprocess has a 15-minute deadline. Worker failures
+appear at every severity threshold and make the command exit with an error after the
+other jobs finish. An explicit check filter with no matching check also returns an error.
+Before the first commit, the default review compares the working tree with an empty Git tree.
+The CLI rejects a patch larger than 2 MiB with an error.
 
 **Usage:**
 ```bash

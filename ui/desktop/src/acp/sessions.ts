@@ -557,7 +557,7 @@ export async function acpSetWorkingDirRestriction(
 
 export async function acpTruncateSessionConversation(
   sessionId: string,
-  truncateFrom: number
+  truncateFrom: string
 ): Promise<void> {
   const client = await getAcpClient();
   await client.gosling.sessionConversationTruncate_unstable({ sessionId, truncateFrom });
@@ -565,7 +565,7 @@ export async function acpTruncateSessionConversation(
 
 export async function acpForkSession(
   sessionId: string,
-  conversationBefore?: number
+  conversationBefore?: string
 ): Promise<string> {
   const client = await getAcpClient();
   const sessionInfo = await client.gosling.sessionInfo_unstable({ sessionId });

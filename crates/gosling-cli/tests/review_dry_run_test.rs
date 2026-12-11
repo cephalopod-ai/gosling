@@ -46,23 +46,30 @@ fn fixture_repo() -> TempDir {
     dir
 }
 
-fn review(dir: &TempDir, args: &[&str]) -> String {
+fn run_review(dir: &TempDir, args: &[&str]) -> Output {
     let home = dir.path().join("home");
     let root = dir.path().join("root");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&root).unwrap();
-    let output: Output = Command::new(env!("CARGO_BIN_EXE_gosling"))
+    Command::new(env!("CARGO_BIN_EXE_gosling"))
         .arg("review")
-        .arg("--dry-run")
         .args(args)
         .current_dir(dir.path().join("repo"))
         .env("HOME", &home)
         .env("GOSLING_PATH_ROOT", &root)
         .env("GOSLING_DISABLE_KEYRING", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("OTEL_SDK_DISABLED", "true")
+        .env("GOSLING_TELEMETRY_ENABLED", "false")
         .stdin(std::process::Stdio::null())
         .output()
-        .expect("failed to run gosling binary");
+        .expect("failed to run gosling binary")
+}
+
+fn review(dir: &TempDir, args: &[&str]) -> String {
+    let mut command = vec!["--dry-run"];
+    command.extend_from_slice(args);
+    let output = run_review(dir, &command);
     assert!(
         output.status.success(),
         "{}",
@@ -195,7 +202,11 @@ fn review_collects_git_once_and_summary_skips_the_patch() {
             if summary {
                 assert!(!calls.contains("--patch"), "{calls}");
                 assert!(calls.contains("--stat"), "{calls}");
-                assert_eq!(output.stdout, expected_summary);
+                let mut expected = expected_summary.clone();
+                if !explicit_range {
+                    expected.extend_from_slice(b" Untracked: \"new.txt\"\n");
+                }
+                assert_eq!(output.stdout, expected);
             } else {
                 assert!(calls.contains("--raw -z --patch"), "{calls}");
                 let prompt = String::from_utf8(output.stdout).unwrap();
@@ -203,4 +214,113 @@ fn review_collects_git_once_and_summary_skips_the_patch() {
             }
         }
     }
+}
+
+#[test]
+fn relative_scope_keeps_nested_checks_and_same_named_siblings() {
+    let dir = fixture_repo();
+    let repo = dir.path().join("repo");
+    for scope in ["src", "web"] {
+        let checks = repo.join(scope).join(".agents/checks");
+        std::fs::create_dir_all(&checks).unwrap();
+        std::fs::write(
+            checks.join("coverage.md"),
+            format!("---\n---\nCHECK_{scope}"),
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join(scope).join("changed.txt"),
+            format!("DIFF_{scope}"),
+        )
+        .unwrap();
+    }
+    git(&repo, &["add", "src/.agents", "web/.agents"]);
+    git(&repo, &["commit", "-qm", "checks"]);
+    let selected = review(&dir, &["--checks-only", "--check-scope", "src"]);
+    assert!(
+        selected.contains("CHECK_src") && selected.contains("DIFF_src"),
+        "{selected}"
+    );
+    assert!(!selected.contains("DIFF_web"), "{selected}");
+    let all = review(&dir, &["--checks-only", "--check-filter", "coverage"]);
+    assert!(
+        all.contains("# check: coverage (src)") && all.contains("# check: coverage (web)"),
+        "{all}"
+    );
+}
+
+#[test]
+fn paths_and_cross_file_context_survive_git_settings_and_file_filters() {
+    let dir = fixture_repo();
+    let repo = dir.path().join("repo");
+    let path = "src/a b/c.txt";
+    std::fs::create_dir_all(repo.join("src/a b")).unwrap();
+    std::fs::write(repo.join(path), "SELECTED").unwrap();
+    git(&repo, &["add", path]);
+    git(&repo, &["config", "diff.mnemonicPrefix", "true"]);
+    git(&repo, &["config", "diff.noprefix", "true"]);
+    let output = review(&dir, &["--files", path]);
+    assert!(output.contains(&format!("# main pass: {path}")), "{output}");
+    assert!(
+        output.contains("# main pass: cross-file changes"),
+        "{output}"
+    );
+    assert!(output.contains("+pub fn a() { let _ = 1; }"), "{output}");
+    assert!(!output.contains("# main pass: src/lib.rs"), "{output}");
+}
+
+#[test]
+fn unborn_head_and_untracked_files_have_diffs_and_summary() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("tracked.txt"), "staged").unwrap();
+    git(&repo, &["add", "tracked.txt"]);
+    std::fs::write(repo.join("tracked.txt"), "working").unwrap();
+    std::fs::write(repo.join("new.txt"), "UNTRACKED").unwrap();
+    #[cfg(unix)]
+    std::fs::write(repo.join("tab\tname.txt"), "TAB_PATH").unwrap();
+    let output = review(&dir, &[]);
+    assert!(
+        output.contains("+working") && output.contains("+UNTRACKED"),
+        "{output}"
+    );
+    #[cfg(unix)]
+    assert!(output.contains("+TAB_PATH"), "{output}");
+    let summary = run_review(&dir, &["--summary-only"]);
+    assert!(summary.status.success(), "{summary:?}");
+    let summary = String::from_utf8(summary.stdout).unwrap();
+    assert!(
+        summary.contains("tracked.txt") && summary.contains("Untracked: \"new.txt\""),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_filtered_or_failed_review_cannot_report_success() {
+    let dir = fixture_repo();
+    for args in [
+        &["--checks-only", "--quiet", "--check-filter", "unknown"][..],
+        &["--checks-only", "--check-scope", "missing"][..],
+    ] {
+        let output = run_review(&dir, args);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(!output.stderr.is_empty(), "{output:?}");
+    }
+
+    let failed = run_review(
+        &dir,
+        &[
+            "--checks-only",
+            "--quiet",
+            "--severity",
+            "critical",
+            "--provider",
+            "fixture-invalid-provider",
+        ],
+    );
+    assert!(!failed.status.success(), "{failed:?}");
+    let finding: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(finding["severity"], "high");
 }

@@ -353,7 +353,22 @@ impl GoslingAcpAgent {
         let session_id = args.session_id.0.to_string();
         // An empty prompt (or one with only unsupported blocks) used to reach
         // the provider as a placeholder "Hello" turn.
-        let user_message = Self::convert_acp_prompt_to_message(&args.prompt);
+        let mut user_message = Self::convert_acp_prompt_to_message(&args.prompt);
+        if let Some(value) = args
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("gosling/clientMessageId"))
+        {
+            let id = value
+                .as_str()
+                .and_then(|id| id.strip_prefix("client_"))
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(|| {
+                    agent_client_protocol::Error::invalid_params()
+                        .data("Invalid gosling/clientMessageId")
+                })?;
+            user_message = user_message.with_id(format!("client_{id}"));
+        }
         if user_message.content.is_empty() {
             return Err(agent_client_protocol::Error::invalid_params()
                 .data("prompt must contain at least one supported content block"));

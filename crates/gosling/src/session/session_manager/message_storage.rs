@@ -530,6 +530,20 @@ impl SessionStorage {
             .clone()
             .unwrap_or_else(|| format!("msg_{}_{}", session_id, uuid::Uuid::new_v4()));
 
+        if message_id.starts_with("client_") {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ? AND message_id = ?)",
+            )
+            .bind(session_id)
+            .bind(&message_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            anyhow::ensure!(
+                !exists,
+                "Client message ID already exists in this conversation"
+            );
+        }
+
         sqlx::query(
             r#"
             INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json)
@@ -848,23 +862,47 @@ impl SessionStorage {
         Ok(())
     }
 
+    pub(super) async fn message_boundary_in_tx(
+        tx: &mut sqlx::Transaction<'_, Sqlite>,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<i64> {
+        let rows = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM messages WHERE session_id = ? AND message_id = ? ORDER BY id LIMIT 2",
+        )
+        .bind(session_id)
+        .bind(message_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        match rows.as_slice() {
+            [id] => Ok(*id),
+            [] => anyhow::bail!("Message is no longer present in this conversation"),
+            _ => anyhow::bail!("Message ID is ambiguous in this conversation"),
+        }
+    }
+
     pub(super) async fn truncate_conversation_from_message(
         &self,
         session_id: &str,
         message_id: &str,
+        exact: bool,
     ) -> Result<()> {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
 
-        let boundary = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM messages WHERE session_id = ? AND message_id = ? ORDER BY id LIMIT 1",
-        )
-        .bind(session_id)
-        .bind(message_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let boundary = if exact {
+            Some(Self::message_boundary_in_tx(&mut tx, session_id, message_id).await?)
+        } else {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM messages WHERE session_id = ? AND message_id = ? ORDER BY id LIMIT 1",
+            )
+            .bind(session_id)
+            .bind(message_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        };
 
         if let Some(boundary_id) = boundary {
             let affects_plan = match Self::open_plan_source_boundary_in_tx(&mut tx, session_id).await?

@@ -1435,6 +1435,21 @@ impl SessionManager {
         new_name: String,
         conversation_before: Option<i64>,
     ) -> Result<Session> {
+        self.fork_session_before(
+            session_id,
+            new_name,
+            conversation_before
+                .map(gosling_sdk_types::custom_requests::ConversationBoundary::Timestamp),
+        )
+        .await
+    }
+
+    pub(crate) async fn fork_session_before(
+        &self,
+        session_id: &str,
+        new_name: String,
+        conversation_before: Option<gosling_sdk_types::custom_requests::ConversationBoundary>,
+    ) -> Result<Session> {
         self.storage
             .copy_session(self, session_id, new_name, conversation_before)
             .await
@@ -1475,7 +1490,17 @@ impl SessionManager {
         message_id: &str,
     ) -> Result<()> {
         self.storage
-            .truncate_conversation_from_message(session_id, message_id)
+            .truncate_conversation_from_message(session_id, message_id, false)
+            .await
+    }
+
+    pub(crate) async fn truncate_conversation_at_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<()> {
+        self.storage
+            .truncate_conversation_from_message(session_id, message_id, true)
             .await
     }
 
@@ -2871,7 +2896,24 @@ mod tests {
             .await
             .unwrap();
 
-        sm.truncate_conversation_from_message(&session.id, "terminal-history")
+        use gosling_sdk_types::custom_requests::ConversationBoundary;
+        let fork = sm
+            .fork_session_before(
+                &session.id,
+                "Before terminal history".into(),
+                Some(ConversationBoundary::MessageId("terminal-history".into())),
+            )
+            .await
+            .unwrap();
+        let fork_history = fork.conversation.unwrap();
+        assert_eq!(fork_history.messages().len(), 1);
+        assert_eq!(fork_history.messages()[0].id.as_deref(), Some("assistant"));
+        assert!(sm
+            .truncate_conversation_at_message(&session.id, "missing")
+            .await
+            .is_err());
+
+        sm.truncate_conversation_at_message(&session.id, "terminal-history")
             .await
             .unwrap();
 

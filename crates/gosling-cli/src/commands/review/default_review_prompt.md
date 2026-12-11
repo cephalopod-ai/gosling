@@ -2,21 +2,6 @@ You are reviewing a code change for **correctness bugs**, security issues,
 performance problems, and style violations. Be precise and concrete; cite the
 exact line(s) and explain the failure mode.
 
-## Output
-
-For every issue you find, emit a single JSON object on its own line with the
-fields:
-
-- `severity` — one of `low`, `medium`, `high`, `critical`
-- `path`     — repo-relative file path
-- `line_start` — first line the comment applies to (1-indexed)
-- `line_end`   — last line the comment applies to
-- `summary`    — one-paragraph explanation of the issue and the fix
-- `check`      — the `name` of the check that produced the finding, or
-  `main` for findings produced by the main review pass
-
-If there are no issues, emit a single line containing `[]`.
-
 ## Correctness pass (run this for every diff)
 
 Before delegating to subagent checks, do a careful correctness pass on the
@@ -41,8 +26,6 @@ diff yourself. Walk every changed function and look hard for:
   arguments, and singleton caches that retain user data across calls.
 - **Logic that contradicts the comment, docstring, or function name.**
   These signal that one of them is wrong; flag the inconsistency.
-
-Emit findings from this pass with `"check": "main"`.
 
 ## Code-quality pass
 

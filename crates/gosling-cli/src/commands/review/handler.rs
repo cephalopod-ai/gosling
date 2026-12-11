@@ -1,16 +1,14 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::session::{build_session, SessionBuilderConfig};
 
 use gosling::checks::{discover, DiscoveredReview};
 
-use super::orchestrator::{
-    check_prompt, emit_findings, main_pass_prompts, run_checks_in_parallel,
-    run_main_pass_in_parallel, Severity,
-};
+use super::orchestrator::{plan, run_review_jobs, ReviewJob, Severity};
 use super::prompt::{build_review_prompt, DEFAULT_REVIEW_PROMPT};
 use super::worker::ReviewWorkerPool;
 
@@ -18,7 +16,7 @@ use super::worker::ReviewWorkerPool;
 #[derive(Debug, Clone, Default)]
 pub struct ReviewOptions {
     /// Diff range to review (e.g. `main...HEAD`). When `None`, falls back to
-    /// the working tree vs. the inferred merge base / default branch.
+    /// the working tree versus HEAD.
     pub range: Option<String>,
     /// Path to a markdown file with a custom base review prompt. Overrides the
     /// embedded default prompt entirely.
@@ -91,55 +89,86 @@ pub async fn handle_review(opts: ReviewOptions) -> Result<()> {
         .parse()
         .map_err(|e: String| anyhow!("--severity: {e}"))?;
 
+    let range = opts.range.as_deref();
     if opts.summary_only {
-        let summary = collect_diff_stat(&repo_root, opts.range.as_deref(), &opts.files)?;
-        let has_untracked_text = if opts.range.is_none() {
-            let untracked = untracked_files(&repo_root, &opts.files)?;
-            has_readable_untracked_file(&repo_root, &untracked)
+        let summary = git_diff(&repo_root, range, &opts.files, &["--stat"])?;
+        let untracked = if range.is_none() {
+            untracked_files(&repo_root, &opts.files)?
         } else {
-            false
+            Vec::new()
         };
-        if summary.trim().is_empty() && !has_untracked_text {
+        if summary.trim().is_empty() && untracked.is_empty() {
             eprintln!("gosling review: no changes to review");
         } else {
-            print!("{}", summary);
+            print!("{summary}");
+            for path in untracked {
+                println!(" Untracked: {path:?}");
+            }
         }
         return Ok(());
     }
 
-    let (mut touched, mut diff) = collect_diff(&repo_root, opts.range.as_deref(), &opts.files)?;
-
-    // Without an explicit `--range`, `git diff HEAD` excludes untracked
-    // files entirely — brand-new files would silently miss the review.
-    // Synthesize a `new file` diff for each so the main pass and the
-    // checks see them.
-    if opts.range.is_none() {
-        let untracked = untracked_files(&repo_root, &opts.files)?;
-        if !untracked.is_empty() {
-            let untracked_diff = synthesize_untracked_diff(&repo_root, &untracked)?;
-            diff.push_str(&untracked_diff);
-            for u in untracked {
-                if !touched.contains(&u) {
-                    touched.push(u);
-                }
-            }
-        }
+    let discovery_root = opts
+        .check_scope
+        .as_deref()
+        .map(|path| {
+            path.canonicalize()
+                .with_context(|| format!("invalid check scope {}", path.display()))
+        })
+        .transpose()?
+        .unwrap_or_else(|| repo_root.clone());
+    if !discovery_root.is_dir() {
+        bail!(
+            "Check scope is not a directory: {}",
+            discovery_root.display()
+        );
     }
 
-    if diff.trim().is_empty() {
+    let mut files = collect_diff(&repo_root, range, &[])?;
+    if range.is_none() {
+        append_untracked(&repo_root, &mut files, &untracked_files(&repo_root, &[])?)?;
+    }
+    if !opts.files.is_empty() {
+        let selected_raw = git_diff(&repo_root, range, &opts.files, &["--raw", "-z"])?;
+        let mut selected: std::collections::HashSet<_> = split_raw_diff(&selected_raw)?
+            .0
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        if range.is_none() {
+            selected.extend(untracked_files(&repo_root, &opts.files)?);
+        }
+        for file in &mut files {
+            file.selected = selected.contains(&file.path)
+                || file
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| selected.contains(source));
+        }
+    }
+    if !files.iter().any(|file| file.selected) {
         eprintln!("gosling review: no changes to review");
         return Ok(());
     }
 
-    // `--check-scope` overrides where we look for `.agents/checks/*.md`,
-    // otherwise discovery walks from the repo root + every directory on
-    // the path of a touched file.
-    let discovery_root = opts.check_scope.as_deref().unwrap_or(&repo_root);
-    // `touched` is repo-relative; rebase to discovery_root so candidate
-    // scope walking doesn't double-prefix `<scope>/api/...` for files
-    // already living under the scope.
-    let discovery_touched = rebase_touched_to_scope(&repo_root, discovery_root, &touched);
-    let discovered = discover(discovery_root, &discovery_touched)?;
+    for file in files.iter_mut().filter(|file| file.selected) {
+        file.scoped_path = path_in_scope(&repo_root, &discovery_root, &file.path);
+    }
+    let touched: Vec<_> = files
+        .iter()
+        .filter_map(|file| file.scoped_path.clone())
+        .collect();
+    let discovered = discover(&discovery_root, &touched)?;
+    for name in &opts.check_filter {
+        if !discovered.checks.iter().any(|check| {
+            &check.name == name
+                && touched
+                    .iter()
+                    .any(|path| check.applies_to(path, &discovered.checks))
+        }) {
+            bail!("No applicable review check named {name:?}");
+        }
+    }
     let discovered = filter_checks(discovered, &opts.check_filter);
     if !opts.quiet {
         print_discovered_summary(&discovered);
@@ -151,130 +180,100 @@ pub async fn handle_review(opts: ReviewOptions) -> Result<()> {
         None => DEFAULT_REVIEW_PROMPT.to_string(),
     };
 
-    let use_orchestrator = !opts.no_orchestrate;
+    if !opts.no_orchestrate || opts.checks_only {
+        let jobs = plan(&files, &discovered.checks, opts.checks_only);
+        if jobs.is_empty() {
+            bail!("No review checks apply to the selected changes");
+        }
+        if opts.dry_run {
+            for job in &jobs {
+                println!(
+                    "# {}: {}\n\n{}",
+                    job.heading(),
+                    job.label(),
+                    job.prompt(&files, &discovered.checks, &base_prompt, &opts)
+                );
+            }
+            print_orchestrated_summary(&jobs, opts.checks_only);
+            return Ok(());
+        }
+        return run_review_jobs(
+            jobs,
+            &files,
+            &discovered.checks,
+            &base_prompt,
+            &opts,
+            &review_workers,
+            min_sev,
+        )
+        .await;
+    }
 
-    // Reviewer instructions are also injected into every per-file
-    // main-pass subprocess and every per-check subprocess. To avoid
-    // duplicating them, only prepend to the base prompt for the legacy
-    // single-prompt (`--no-orchestrate`) path.
-    let base_prompt = if use_orchestrator {
-        base_prompt
-    } else {
-        prepend_instructions(&base_prompt, opts.instructions.as_deref())
-    };
-
-    // In orchestrator mode, the main pass runs as N parallel subprocesses
-    // (one per touched file) — checks run as parallel subprocesses too —
-    // so the assembled prompt only matters for the legacy in-process path.
-    let main_prompt_discovered = if use_orchestrator {
-        DiscoveredReview::default()
-    } else {
-        discovered.clone()
-    };
+    let mut discovered = discovered;
+    let check_body = discovered
+        .checks
+        .iter()
+        .map(|check| {
+            let paths = files
+                .iter()
+                .filter(|file| {
+                    file.scoped_path
+                        .as_deref()
+                        .is_some_and(|path| check.applies_to(path, &discovered.checks))
+                })
+                .map(|file| format!("{:?}", file.path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Apply this check only to these changed files: {paths}\n\n{}",
+                check.body
+            )
+        })
+        .collect::<Vec<_>>();
+    for (check, body) in discovered.checks.iter_mut().zip(check_body) {
+        check.body = body;
+    }
+    let mut base_prompt = prepend_instructions(&base_prompt, opts.instructions.as_deref());
+    if !opts.files.is_empty() {
+        let selected = files
+            .iter()
+            .filter(|file| file.selected)
+            .map(|file| format!("{:?}", file.path))
+            .collect::<Vec<_>>()
+            .join(", ");
+        base_prompt.push_str(&format!(
+            "\nOnly report findings on the selected paths: {selected}\n"
+        ));
+    }
+    let diff = files
+        .iter()
+        .map(|file| file.patch.as_str())
+        .collect::<String>();
     let prompt = build_review_prompt(
         &base_prompt,
-        &main_prompt_discovered,
+        &discovered,
         &diff,
         opts.default_model.as_deref(),
         opts.override_model.as_deref(),
         opts.default_turn_limit,
     );
-
     if opts.dry_run {
-        // `--checks-only` runs through the orchestrator's check runner even
-        // with `--no-orchestrate`, so it previews the same way.
-        if use_orchestrator || opts.checks_only {
-            print_orchestrated_dry_run(&diff, &base_prompt, &discovered, &opts);
-        } else {
-            println!("{}", prompt);
-        }
+        println!("{prompt}");
         return Ok(());
     }
-
-    if !use_orchestrator {
-        // Legacy in-process path (--no-orchestrate). Useful for comparing
-        // against orchestrated wall clock and for models that handle
-        // delegation reliably on their own.
-        if opts.checks_only {
-            // The legacy path runs everything as a single agent prompt,
-            // so it has no way to "skip the main pass". Fall back to the
-            // orchestrator's check-runner (which IS able to run checks
-            // in isolation) instead of silently no-op'ing.
-            let check_results =
-                run_checks_in_parallel(&discovered.checks, &diff, &opts, &review_workers).await;
-            let mut total_emitted = 0usize;
-            let mut total_seen = 0usize;
-            for findings in &check_results {
-                total_seen += findings.len();
-                total_emitted += emit_findings(findings, min_sev);
-            }
-            if !opts.quiet {
-                let suppressed = total_seen.saturating_sub(total_emitted);
-                eprintln!(
-                    "gosling review: emitted {total_emitted} finding(s) from {} check(s) ({suppressed} hidden below severity={:?})",
-                    discovered.checks.len(),
-                    min_sev
-                );
-            }
-            return Ok(());
-        }
-        let mut session = build_session(SessionBuilderConfig {
-            session_id: None,
-            no_session: true,
-            no_profile: true,
-            builtins: vec!["developer".to_string(), "summon".to_string()],
-            provider: opts.provider.clone(),
-            model: opts.default_model.clone(),
-            quiet: opts.quiet,
-            output_format: "text".to_string(),
-            ..SessionBuilderConfig::default()
-        })
-        .await;
-        return session.headless(prompt).await;
-    }
-
-    // Orchestrated mode: run the main correctness pass (per-file
-    // parallel subprocesses) and the discovered checks (one subprocess
-    // each, capped at MAX_WORKERS) concurrently. Wall clock is bounded
-    // by `max(slowest_main_file, slowest_check)` instead of scaling
-    // with diff size or check count.
-    let main_findings_fut = async {
-        if opts.checks_only {
-            Vec::new()
-        } else {
-            run_main_pass_in_parallel(&diff, &base_prompt, &opts, &review_workers).await
-        }
-    };
-    let checks_fut = run_checks_in_parallel(&discovered.checks, &diff, &opts, &review_workers);
-    let (main_findings, check_results) = tokio::join!(main_findings_fut, checks_fut);
-
-    let mut total_emitted = 0usize;
-    let mut total_seen = main_findings.len();
-    total_emitted += emit_findings(&main_findings, min_sev);
-    for findings in &check_results {
-        total_seen += findings.len();
-        total_emitted += emit_findings(findings, min_sev);
-    }
-    if !opts.quiet {
-        let suppressed = total_seen.saturating_sub(total_emitted);
-        let main_pass_label = if opts.checks_only { "skipped" } else { "ran" };
-        if suppressed == 0 {
-            eprintln!(
-                "gosling review: orchestrator emitted {total_emitted} finding(s) from {} check(s) (main: {main_pass_label}, {} finding(s))",
-                discovered.checks.len(),
-                main_findings.len()
-            );
-        } else {
-            eprintln!(
-                "gosling review: orchestrator emitted {total_emitted} finding(s) from {} check(s) (main: {main_pass_label}, {} finding(s); {suppressed} hidden below severity={:?})",
-                discovered.checks.len(),
-                main_findings.len(),
-                min_sev
-            );
-        }
-    }
-
-    Ok(())
+    let mut session = build_session(SessionBuilderConfig {
+        session_id: None,
+        no_session: true,
+        no_profile: true,
+        builtins: vec!["developer".to_string(), "summon".to_string()],
+        provider: opts.provider.clone(),
+        model: opts.default_model.clone(),
+        quiet: opts.quiet,
+        output_format: "text".to_string(),
+        ..SessionBuilderConfig::default()
+    })
+    .await;
+    session.headless(prompt).await
 }
 
 /// Restrict a discovered review to the named checks (no-op when the
@@ -309,38 +308,25 @@ fn prepend_instructions(base_prompt: &str, instructions: Option<&str>) -> String
     }
 }
 
-fn print_orchestrated_dry_run(
-    diff: &str,
-    base_prompt: &str,
-    discovered: &DiscoveredReview,
-    opts: &ReviewOptions,
-) {
-    let main_pass = if opts.checks_only {
-        Vec::new()
-    } else {
-        main_pass_prompts(diff, base_prompt, opts)
-    };
-    for (path, prompt) in &main_pass {
-        println!("# main pass: {path}\n\n{prompt}");
-    }
-    for check in &discovered.checks {
-        println!(
-            "# check: {}\n\n{}",
-            check.name,
-            check_prompt(check, diff, opts)
-        );
-    }
-    println!(
-        "# orchestrator: {} check(s) would run as parallel subprocesses",
-        discovered.checks.len()
-    );
-    if opts.checks_only {
+fn print_orchestrated_summary(jobs: &[ReviewJob<'_>], checks_only: bool) {
+    let checks = jobs
+        .iter()
+        .filter(|job| matches!(job, ReviewJob::Check(_)))
+        .count();
+    println!("# orchestrator: {checks} check(s) would run as parallel subprocesses");
+    if checks_only {
         println!("# orchestrator: main pass skipped (--checks-only)");
     } else {
+        let files = jobs
+            .iter()
+            .filter(|job| matches!(job, ReviewJob::File(_)))
+            .count();
         println!(
-            "# orchestrator: main pass would run {} subprocess(es), one per touched file",
-            main_pass.len()
+            "# orchestrator: main pass would run {files} subprocess(es), one per touched file"
         );
+        if jobs.iter().any(|job| matches!(job, ReviewJob::Integration)) {
+            println!("# orchestrator: one additional cross-file subprocess would run");
+        }
     }
 }
 
@@ -371,15 +357,21 @@ fn find_repo_root() -> Result<PathBuf> {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let path = String::from_utf8(out.stdout)?.trim().to_string();
-    Ok(PathBuf::from(path))
+    let path = String::from_utf8(out.stdout)?;
+    Ok(PathBuf::from(path.strip_suffix('\n').unwrap_or(&path)))
 }
 
-/// Configure a `git` Command to disable quoting of non-ASCII paths.
-/// Without this, paths containing non-ASCII bytes come back as quoted
-/// C-style escapes (`"dir/\303\251.txt"`), which downstream parsers
-/// would have to round-trip-decode just to spell the filename. We turn
-/// it off everywhere so callers always get clean UTF-8 paths.
+const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(super) struct ReviewFile {
+    pub path: String,
+    pub source: Option<String>,
+    pub patch: String,
+    pub selected: bool,
+    pub scoped_path: Option<String>,
+}
+
 fn git_command(repo_root: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo_root)
@@ -387,40 +379,130 @@ fn git_command(repo_root: &Path) -> Command {
     cmd
 }
 
+fn read_git(mut cmd: Command) -> Result<(std::process::ExitStatus, Vec<u8>, String)> {
+    let mut stderr = tempfile::tempfile()?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(stderr.try_clone()?)
+        .spawn()?;
+    let mut output = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .expect("git stdout is piped")
+        .take(MAX_DIFF_BYTES as u64 + 1)
+        .read_to_end(&mut output);
+    if read.is_err() || output.len() > MAX_DIFF_BYTES {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    read?;
+    if output.len() > MAX_DIFF_BYTES {
+        bail!("Git output exceeds the review size limit of {MAX_DIFF_BYTES} bytes");
+    }
+    stderr.rewind()?;
+    let mut diagnostic = Vec::new();
+    stderr.take(8192).read_to_end(&mut diagnostic)?;
+    Ok((
+        status,
+        output,
+        String::from_utf8_lossy(&diagnostic).into_owned(),
+    ))
+}
+
+fn git_diff(
+    repo_root: &Path,
+    range: Option<&str>,
+    files: &[String],
+    format: &[&str],
+) -> Result<String> {
+    let run = |base: &str| {
+        let mut cmd = git_command(repo_root);
+        cmd.args([
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--submodule=short",
+            "--line-prefix=",
+            "--output-indicator-new=+",
+            "--output-indicator-old=-",
+            "--output-indicator-context= ",
+        ])
+        .args(format)
+        .arg(base)
+        .arg("--")
+        .args(files);
+        read_git(cmd)
+    };
+    let result = run(range.unwrap_or("HEAD"))?;
+    let (status, stdout, stderr) = if range.is_none() && !result.0.success() {
+        let mut head = git_command(repo_root);
+        head.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+        if read_git(head)?.0.success() {
+            result
+        } else {
+            let mut hash = git_command(repo_root);
+            hash.args(["hash-object", "-t", "tree", "--stdin"]);
+            let (status, hash, stderr) = read_git(hash)?;
+            if !status.success() {
+                bail!("could not determine the empty Git tree: {stderr}");
+            }
+            run(std::str::from_utf8(&hash)?.trim_end())?
+        }
+    } else {
+        result
+    };
+    if !status.success() {
+        bail!("git diff failed: {stderr}");
+    }
+    String::from_utf8(stdout).context("git diff returned non-UTF-8 output")
+}
+
 fn collect_diff(
     repo_root: &Path,
     range: Option<&str>,
     files: &[String],
-) -> Result<(Vec<String>, String)> {
-    let mut cmd = git_command(repo_root);
-    cmd.args(["diff", "--raw", "-z", "--patch"]);
-    match range {
-        Some(r) => {
-            cmd.arg(r);
-        }
-        None => {
-            cmd.arg("HEAD");
-        }
+) -> Result<Vec<ReviewFile>> {
+    let output = git_diff(repo_root, range, files, &["--raw", "-z", "--patch"])?;
+    let (paths, patch) = split_raw_diff(&output)?;
+    let chunks: Vec<_> = patch
+        .match_indices("diff --git ")
+        .filter_map(|(index, _)| {
+            (index == 0 || patch.as_bytes()[index - 1] == b'\n').then_some(index)
+        })
+        .collect();
+    if chunks.len() != paths.len() {
+        bail!(
+            "Git returned {} changed paths and {} patch sections. Review coverage is incomplete.",
+            paths.len(),
+            chunks.len()
+        );
     }
-    if !files.is_empty() {
-        cmd.arg("--");
-        for f in files {
-            cmd.arg(f);
-        }
-    }
-    let out = cmd.output().context("git diff failed")?;
-    if !out.status.success() {
-        bail!("git diff failed: {}", String::from_utf8_lossy(&out.stderr));
-    }
-    let output = String::from_utf8(out.stdout)
-        .map_err(|e| anyhow!("git diff returned non-UTF8 output: {e}"))?;
-    split_raw_diff(&output)
+    Ok(paths
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, source))| {
+            let end = chunks.get(index + 1).copied().unwrap_or(patch.len());
+            ReviewFile {
+                path,
+                source,
+                patch: patch[chunks[index]..end].to_string(),
+                selected: true,
+                scoped_path: None,
+            }
+        })
+        .collect())
 }
 
-/// Git emits NUL-delimited raw records, then an empty record before the patch.
-/// Rename/copy records carry two paths; name-only reports their destination.
-fn split_raw_diff(mut output: &str) -> Result<(Vec<String>, String)> {
-    let mut touched = Vec::new();
+type GitPaths = Vec<(String, Option<String>)>;
+
+fn split_raw_diff(mut output: &str) -> Result<(GitPaths, &str)> {
+    let mut paths = Vec::new();
     while !output.is_empty() && !output.starts_with('\0') {
         let (header, rest) = output
             .split_once('\0')
@@ -435,172 +517,106 @@ fn split_raw_diff(mut output: &str) -> Result<(Vec<String>, String)> {
         let (source, rest) = rest
             .split_once('\0')
             .context("missing raw diff path terminator")?;
-        let (path, rest) = if status.starts_with(['R', 'C']) {
-            rest.split_once('\0')
-                .context("missing raw diff destination terminator")?
+        if status.starts_with(['R', 'C']) {
+            let (path, rest) = rest
+                .split_once('\0')
+                .context("missing raw diff destination terminator")?;
+            paths.push((path.to_string(), Some(source.to_string())));
+            output = rest;
         } else {
-            (source, rest)
-        };
-        touched.push(path.to_string());
-        output = rest;
+            paths.push((source.to_string(), None));
+            output = rest;
+        }
     }
-    Ok((
-        touched,
-        output.strip_prefix('\0').unwrap_or(output).to_string(),
-    ))
+    Ok((paths, output.strip_prefix('\0').unwrap_or(output)))
 }
 
-/// Match untracked synthesis eligibility without allocating the file or its patch.
-fn has_readable_untracked_file(repo_root: &Path, paths: &[String]) -> bool {
-    use std::io::Read;
-    paths.iter().any(|path| {
-        let Ok(mut file) = fs::File::open(repo_root.join(path)) else {
-            return false;
-        };
-        // Hold incomplete UTF-8 between chunks; read_to_string rejects invalid UTF-8.
-        let mut buffer = [0u8; 8192];
-        let mut pending = 0;
-        loop {
-            let count = match file.read(&mut buffer[pending..8192]) {
-                Ok(0) => return pending == 0,
-                Ok(count) => count,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return false,
-            };
-            let length = pending + count;
-            pending = match std::str::from_utf8(&buffer[..length]) {
-                Ok(_) => 0,
-                Err(error) if error.error_len().is_none() => {
-                    let pending = length - error.valid_up_to();
-                    buffer.copy_within(error.valid_up_to()..length, 0);
-                    pending
-                }
-                Err(_) => return false,
-            };
-        }
-    })
-}
-
-fn collect_diff_stat(repo_root: &Path, range: Option<&str>, files: &[String]) -> Result<String> {
-    let mut cmd = git_command(repo_root);
-    cmd.arg("diff").arg("--stat");
-    match range {
-        Some(r) => {
-            cmd.arg(r);
-        }
-        None => {
-            cmd.arg("HEAD");
-        }
-    }
-    if !files.is_empty() {
-        cmd.arg("--");
-        for f in files {
-            cmd.arg(f);
-        }
-    }
-    let out = cmd.output().context("git diff --stat failed")?;
-    if !out.status.success() {
-        bail!(
-            "git diff --stat failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    String::from_utf8(out.stdout)
-        .map_err(|e| anyhow!("git diff --stat returned non-UTF8 output: {e}"))
-}
-
-/// List untracked-but-not-ignored files in `repo_root`. Used to expose
-/// brand-new files to the review when no `--range` is given (default
-/// `git diff HEAD` would silently drop them).
 fn untracked_files(repo_root: &Path, files: &[String]) -> Result<Vec<String>> {
     let mut cmd = git_command(repo_root);
-    cmd.args(["ls-files", "--others", "--exclude-standard"]);
-    if !files.is_empty() {
-        cmd.arg("--");
-        for f in files {
-            cmd.arg(f);
-        }
+    cmd.args(["ls-files", "--others", "--exclude-standard", "-z", "--"])
+        .args(files);
+    let (status, stdout, stderr) = read_git(cmd)?;
+    if !status.success() {
+        bail!("git ls-files failed: {stderr}");
     }
-    let out = cmd.output().context("git ls-files failed")?;
-    if !out.status.success() {
-        bail!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    Ok(String::from_utf8(out.stdout)?
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.to_string())
+    Ok(String::from_utf8(stdout)?
+        .split_terminator('\0')
+        .map(str::to_string)
         .collect())
 }
 
-/// Synthesize a unified `new file` diff for each untracked path so
-/// downstream parsers and the review prompt can treat them as
-/// additions. Binary or unreadable files are skipped (we cannot
-/// produce a meaningful textual diff for them).
-fn synthesize_untracked_diff(repo_root: &Path, paths: &[String]) -> Result<String> {
-    let mut out = String::new();
+fn append_untracked(repo_root: &Path, diff: &mut Vec<ReviewFile>, paths: &[String]) -> Result<()> {
+    let mut total_bytes: usize = diff.iter().map(|file| file.patch.len()).sum();
     for path in paths {
-        let abs = repo_root.join(path);
-        let content = match fs::read_to_string(&abs) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        out.push_str(&format!("diff --git a/{path} b/{path}\n"));
-        out.push_str("new file mode 100644\n");
-        out.push_str("--- /dev/null\n");
-        out.push_str(&format!("+++ b/{path}\n"));
-        let trailing_newline = content.ends_with('\n');
-        let line_count = if content.is_empty() {
-            0
-        } else if trailing_newline {
-            content.matches('\n').count()
-        } else {
-            content.matches('\n').count() + 1
-        };
-        if line_count > 0 {
-            out.push_str(&format!("@@ -0,0 +1,{line_count} @@\n"));
-            for line in content.split_inclusive('\n') {
-                let body = line.strip_suffix('\n').unwrap_or(line);
-                out.push('+');
-                out.push_str(body);
-                out.push('\n');
+        let contents = gosling::workspace::read_bounded_regular_file(
+            repo_root,
+            Path::new(path),
+            MAX_DIFF_BYTES,
+        )
+        .with_context(|| format!("read untracked path {path:?}"))?;
+        let label = |prefix: &str| {
+            let name = format!("{prefix}{path}");
+            if name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+            {
+                format!("{name:?}")
+            } else {
+                name
             }
-            if !trailing_newline {
-                out.push_str("\\ No newline at end of file\n");
+        };
+        let mut patch = format!("diff --git {} {}\n", label("a/"), label("b/"));
+        match contents {
+            Some(bytes) => {
+                patch.push_str("new file mode 100644\n");
+                match std::str::from_utf8(&bytes)
+                    .ok()
+                    .filter(|text| !text.contains('\0'))
+                {
+                    Some(content) => {
+                        patch.push_str(&format!("--- /dev/null\n+++ {}\n", label("b/")));
+                        let line_count = content.lines().count();
+                        if line_count > 0 {
+                            patch.push_str(&format!("@@ -0,0 +1,{line_count} @@\n"));
+                            for line in content.split_terminator('\n') {
+                                patch.push('+');
+                                patch.push_str(line);
+                                patch.push('\n');
+                            }
+                            if !content.ends_with('\n') {
+                                patch.push_str("\\ No newline at end of file\n");
+                            }
+                        }
+                    }
+                    None => patch.push_str("Binary file added\n"),
+                }
             }
+            None => patch.push_str("Untracked symbolic link or special file; contents omitted\n"),
         }
+        total_bytes += patch.len();
+        if total_bytes > MAX_DIFF_BYTES {
+            bail!("Combined patch exceeds the review size limit of {MAX_DIFF_BYTES} bytes");
+        }
+        diff.push(ReviewFile {
+            path: path.clone(),
+            source: None,
+            patch,
+            selected: true,
+            scoped_path: None,
+        });
     }
-    Ok(out)
+    Ok(())
 }
 
-/// Convert repo-relative `touched` paths into paths relative to
-/// `discovery_root` so [`gosling::checks::discover`] doesn't double-
-/// prefix `<scope>/api/...` when `--check-scope` points at a subtree.
-/// Files outside the scope are dropped — they cannot affect any
-/// scoped check inside `discovery_root`.
-fn rebase_touched_to_scope(
-    repo_root: &Path,
-    discovery_root: &Path,
-    touched: &[String],
-) -> Vec<String> {
-    if discovery_root == repo_root {
-        return touched.to_vec();
+fn path_in_scope(repo_root: &Path, discovery_root: &Path, path: &str) -> Option<String> {
+    match discovery_root.strip_prefix(repo_root) {
+        Ok(prefix) => Path::new(path).strip_prefix(prefix).ok().map(|relative| {
+            relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        }),
+        Err(_) => Some(path.to_string()),
     }
-    let prefix = match discovery_root.strip_prefix(repo_root) {
-        Ok(p) => p,
-        Err(_) => return touched.to_vec(),
-    };
-    let prefix_str = prefix.to_string_lossy().replace('\\', "/");
-    if prefix_str.is_empty() {
-        return touched.to_vec();
-    }
-    let prefix_with_slash = format!("{prefix_str}/");
-    touched
-        .iter()
-        .filter_map(|p| p.strip_prefix(&prefix_with_slash).map(str::to_string))
-        .collect()
 }
 
 #[cfg(test)]
@@ -689,7 +705,9 @@ mod tests {
             vec!["missing.txt".to_string()],
         ] {
             for range in [None, Some("HEAD")] {
-                let (touched, patch) = collect_diff(root, range, &files).unwrap();
+                let diff = collect_diff(root, range, &files).unwrap();
+                let touched: Vec<_> = diff.iter().map(|file| file.path.clone()).collect();
+                let patch: String = diff.iter().map(|file| file.patch.as_str()).collect();
                 let mut names = vec!["diff", "--name-only", "-z", "HEAD", "--"];
                 names.extend(files.iter().map(String::as_str));
                 let expected: Vec<String> = String::from_utf8(fixture_git(root, &names))
@@ -710,40 +728,35 @@ mod tests {
         assert!(raw.contains("C100\0source.txt\0copy.txt\0"));
         let untracked = untracked_files(root, &[]).unwrap();
         assert_eq!(untracked, ["untracked.txt"]);
-        assert!(synthesize_untracked_diff(root, &untracked)
-            .unwrap()
-            .contains("+new\n"));
+        let mut files = Vec::new();
+        append_untracked(root, &mut files, &untracked).unwrap();
+        assert!(files[0].patch.contains("+new\n"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn untracked_summary_eligibility_matches_text_synthesis() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, content) in [
-            ("empty", vec![]),
-            ("text", b"new\n".to_vec()),
-            ("invalid", vec![255]),
-            ("incomplete", vec![0xe2, 0x82]),
-        ] {
-            fs::write(dir.path().join(name), content).unwrap();
-            let paths = vec![name.to_string()];
-            assert_eq!(
-                has_readable_untracked_file(dir.path(), &paths),
-                !synthesize_untracked_diff(dir.path(), &paths)
-                    .unwrap()
-                    .is_empty()
-            );
+    fn untracked_diff_uses_link_metadata_without_reading_the_target() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let target = fixture.path().join("target");
+        fs::write(&target, "OUTSIDE").unwrap();
+        symlink(&target, root.join("link.txt")).unwrap();
+        symlink(fixture.path(), root.join("link-dir")).unwrap();
+
+        let mut diff = Vec::new();
+        append_untracked(
+            &root,
+            &mut diff,
+            &["link.txt".into(), "link-dir/target".into()],
+        )
+        .unwrap();
+        for file in diff {
+            assert!(file.patch.contains("contents omitted"));
+            assert!(!file.patch.contains("OUTSIDE"));
         }
-        let mut content = vec![b'a'; 8191];
-        content.extend_from_slice("雪".as_bytes());
-        fs::write(dir.path().join("split-utf8"), content).unwrap();
-        assert!(has_readable_untracked_file(
-            dir.path(),
-            &["split-utf8".to_string()]
-        ));
-        assert!(!has_readable_untracked_file(
-            dir.path(),
-            &["missing".to_string()]
-        ));
     }
 
     #[test]
@@ -786,7 +799,9 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "alpha\nbeta\ngamma\n").unwrap();
 
-        let diff = synthesize_untracked_diff(root, &["new/file.txt".to_string()]).unwrap();
+        let mut files = Vec::new();
+        append_untracked(root, &mut files, &["new/file.txt".into()]).unwrap();
+        let diff = &files[0].patch;
         assert!(diff.contains("diff --git a/new/file.txt b/new/file.txt"));
         assert!(diff.contains("new file mode 100644"));
         assert!(diff.contains("--- /dev/null"));
@@ -802,7 +817,9 @@ mod tests {
         let root = dir.path();
         fs::write(root.join("a.txt"), "no-newline").unwrap();
 
-        let diff = synthesize_untracked_diff(root, &["a.txt".to_string()]).unwrap();
+        let mut files = Vec::new();
+        append_untracked(root, &mut files, &["a.txt".into()]).unwrap();
+        let diff = &files[0].patch;
         assert!(diff.contains("@@ -0,0 +1,1 @@"));
         assert!(diff.contains("+no-newline\n"));
         assert!(diff.contains("\\ No newline at end of file"));
@@ -817,15 +834,16 @@ mod tests {
             "api/v2/bar.rs".to_string(),
             "frontend/main.tsx".to_string(),
         ];
-        let out = rebase_touched_to_scope(&repo, &scope, &touched);
+        let out: Vec<_> = touched
+            .iter()
+            .filter_map(|file| path_in_scope(&repo, &scope, file))
+            .collect();
         assert_eq!(out, vec!["foo.rs", "bar.rs"]);
     }
 
     #[test]
     fn rebase_touched_to_scope_passes_through_when_scope_equals_repo() {
         let repo = PathBuf::from("/repo");
-        let touched = vec!["a.rs".to_string()];
-        let out = rebase_touched_to_scope(&repo, &repo, &touched);
-        assert_eq!(out, touched);
+        assert_eq!(path_in_scope(&repo, &repo, "a.rs").as_deref(), Some("a.rs"));
     }
 }

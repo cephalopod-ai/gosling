@@ -2488,11 +2488,19 @@ export const zGetSessionSummaryResponse_unstable = z.object({
 });
 
 /**
- * Truncate a session conversation from the given message timestamp onward.
+ * A message ID identifies an exact boundary. Integer timestamps are accepted for older clients.
+ */
+export const zConversationBoundary = z.union([
+    z.string(),
+    z.number().int()
+]);
+
+/**
+ * Truncate a session conversation from the given boundary onward.
  */
 export const zTruncateSessionConversationRequest_unstable = z.object({
     sessionId: z.string(),
-    truncateFrom: z.number().int()
+    truncateFrom: zConversationBoundary
 });
 
 /**

@@ -1289,7 +1289,7 @@ enum Command {
     #[command(about = "Review the current diff using gosling")]
     Review {
         /// Diff range to review (e.g. "main...HEAD"). Defaults to the working
-        /// tree vs HEAD.
+        /// tree versus HEAD, or an empty tree before the first commit.
         #[arg(value_name = "RANGE")]
         range: Option<String>,
 
@@ -1330,10 +1330,7 @@ enum Command {
         /// Disable the Rust-driven parallel orchestrator and fall back to
         /// the single-prompt path that asks the main agent to delegate
         /// each check via `delegate(... async: true ...)`. The default
-        /// orchestrator dispatches one `gosling run` subprocess per check
-        /// (capped at 4 concurrent), bounding wall-clock to the slowest
-        /// single check rather than waiting on the model to issue
-        /// dispatches.
+        /// orchestrator runs up to four review subprocesses concurrently.
         #[arg(long = "no-orchestrate")]
         no_orchestrate: bool,
 
@@ -1344,10 +1341,8 @@ enum Command {
         #[arg(long = "instructions", short = 'i', value_name = "TEXT")]
         instructions: Option<String>,
 
-        /// Restrict the review to a specific set of files. Other files in
-        /// the diff are still passed to the agent for context but are
-        /// excluded from the assembled diff sent to checks. Mirrors
-        /// `amp review --files`.
+        /// Limit findings and configured checks to matching paths. The main
+        /// cross-file pass can still see the other changed files for context.
         #[arg(long = "files", short = 'f', value_name = "FILE", num_args = 1..)]
         files: Vec<String>,
 

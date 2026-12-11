@@ -580,6 +580,22 @@ describe('acpChatSessionController.updateMessage', () => {
     vi.mocked(acpChatSessionActions.waitForPromptCancellation).mockResolvedValue(undefined);
   });
 
+  it('preserves messages before the selected ID when timestamps coincide', async () => {
+    const edited = userMessage();
+    const earlier = { ...edited, id: 'earlier' };
+    const later = { ...edited, id: 'later' };
+    const current = { ...snapshotWithActivePrompt(null), messages: [earlier, edited, later] };
+    await acpChatSessionController.updateMessage(SESSION_ID, edited.id, 'Updated', 'edit', {
+      getCurrentSnapshot: () => current,
+      onFinish: vi.fn(),
+    });
+    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(SESSION_ID, edited.id);
+    expect(acpChatSessionActions.setMessages).toHaveBeenCalledWith(SESSION_ID, [
+      earlier,
+      expect.objectContaining({ content: [{ type: 'text', text: 'Updated' }] }),
+    ]);
+  });
+
   it('reconciles backend history after a lost truncate response without resubmitting', async () => {
     vi.mocked(acpTruncateSessionConversation).mockRejectedValueOnce(new Error('response lost'));
     vi.mocked(getAcpConnectionGeneration).mockReturnValue(1);
@@ -708,10 +724,7 @@ describe('acpChatSessionController.updateMessage', () => {
     resolvePromptCancellation!();
     await updatePromise;
 
-    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(
-      SESSION_ID,
-      existingMessage.created
-    );
+    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(SESSION_ID, existingMessage.id);
     expect(acpPromptSession).toHaveBeenCalled();
     expect(acpChatSessionActions.clearPromptCancellation).not.toHaveBeenCalledWith(
       SESSION_ID,

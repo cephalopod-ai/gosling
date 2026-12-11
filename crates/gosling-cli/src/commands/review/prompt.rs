@@ -86,6 +86,7 @@ pub fn build_review_prompt(
         }
     }
 
+    out.push_str("## Output\n\nEmit one JSON object per finding with severity, path, line_start, line_end, summary, and check. Use check `main` for the correctness pass. Use [] when there are no findings.\n\n");
     out.push_str("## Diff\n\n");
     out.push_str("```diff\n");
     out.push_str(diff.trim_end_matches('\n'));

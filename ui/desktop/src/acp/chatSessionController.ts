@@ -126,10 +126,10 @@ function finishPromptCancellation(sessionId: string, promptAttemptId: string): b
 
 async function forkSessionWithEditedMessage(
   sessionId: string,
-  message: Message,
+  messageId: string,
   editedMessage: string
 ): Promise<void> {
-  const targetSessionId = await acpForkSession(sessionId, message.created);
+  const targetSessionId = await acpForkSession(sessionId, messageId);
 
   const event = new CustomEvent(AppEvents.SESSION_FORKED, {
     detail: {
@@ -536,7 +536,7 @@ async function updateMessage(
   }
 
   if (resolvedEditType === 'fork') {
-    await forkSessionWithEditedMessage(sessionId, message, newContent);
+    await forkSessionWithEditedMessage(sessionId, messageId, newContent);
     return;
   }
 
@@ -587,10 +587,10 @@ async function updateMessage(
 
   let truncationAcknowledged = false;
   try {
-    await acpTruncateSessionConversation(sessionId, message.created);
+    await acpTruncateSessionConversation(sessionId, messageId);
     truncationAcknowledged = true;
 
-    const truncatedMessages = currentMessages.filter((m) => m.created < message.created);
+    const truncatedMessages = currentMessages.slice(0, currentMessages.indexOf(message));
     const updatedUserMessage = createUserMessage(newContent);
 
     for (const content of message.content) {

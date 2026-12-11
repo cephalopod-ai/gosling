@@ -1,7 +1,24 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import type { Message } from '../../types/message';
-import { messageToAcpPromptContent } from '../prompt';
+import { describe, expect, it, vi } from 'vitest';
+import { createUserMessage, type Message } from '../../types/message';
+import { getAcpClient } from '../acpConnection';
+import { acpPromptSession, messageToAcpPromptContent } from '../prompt';
+
+vi.mock('../acpConnection', () => ({ getAcpClient: vi.fn() }));
+
+it('sends the desktop message ID for an exact conversation edit boundary', async () => {
+  const prompt = vi.fn().mockResolvedValue({ stopReason: 'end_turn' });
+  vi.mocked(getAcpClient).mockResolvedValue({ prompt } as unknown as Awaited<
+    ReturnType<typeof getAcpClient>
+  >);
+  const message = createUserMessage('Ask a question');
+  await acpPromptSession('session-1', message);
+  expect(prompt).toHaveBeenCalledWith({
+    sessionId: 'session-1',
+    prompt: [{ type: 'text', text: 'Ask a question' }],
+    _meta: { 'gosling/clientMessageId': message.id },
+  });
+});
 
 describe('messageToAcpPromptContent', () => {
   it('converts text and image content into ACP prompt blocks', () => {

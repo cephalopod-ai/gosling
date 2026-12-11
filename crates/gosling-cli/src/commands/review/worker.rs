@@ -1,12 +1,16 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::orchestrator::MAX_WORKERS;
+
+const WORKER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const MAX_WORKER_OUTPUT: u64 = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct ReviewWorkerPool {
@@ -40,7 +44,7 @@ impl ReviewWorkerPool {
         label: &str,
         provider: Option<&str>,
         model: Option<&str>,
-        max_turns: Option<usize>,
+        max_turns: usize,
     ) -> Result<Output> {
         let _permit = self.acquire_slot().await;
         let gosling_bin = std::env::current_exe().context("locate current gosling binary")?;
@@ -52,26 +56,60 @@ impl ReviewWorkerPool {
         if let Some(model) = model {
             cmd.arg("--model").arg(model);
         }
-        if let Some(max_turns) = max_turns {
-            cmd.arg("--max-turns").arg(max_turns.to_string());
+        cmd.arg("--max-turns").arg(max_turns.to_string());
+
+        let mut child = cmd.spawn().with_context(|| format!("spawn {label}"))?;
+        let mut stdin = child.stdin.take().expect("worker stdin is piped");
+        let stdout = child.stdout.take().expect("worker stdout is piped");
+        let stderr = child.stderr.take().expect("worker stderr is piped");
+        let result = tokio::time::timeout(WORKER_TIMEOUT, async {
+            let send_prompt = async move {
+                match stdin.write_all(prompt.as_bytes()).await {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                    Err(error) => Err(error.into()),
+                }
+            };
+            let (stdout, stderr, status, ()) = tokio::try_join!(
+                read_worker_output(stdout),
+                read_worker_output(stderr),
+                async { Ok(child.wait().await?) },
+                send_prompt,
+            )?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        })
+        .await;
+        match result {
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(error)) => {
+                let _ = child.kill().await;
+                Err(error)
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                bail!(
+                    "{label} exceeded its {} second deadline",
+                    WORKER_TIMEOUT.as_secs()
+                );
+            }
         }
-
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("spawn subprocess for {label}"))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(prompt.as_bytes())
-                .await
-                .with_context(|| format!("write prompt to {label} stdin"))?;
-        }
-
-        child
-            .wait_with_output()
-            .await
-            .with_context(|| format!("wait on {label}"))
     }
+}
+
+async fn read_worker_output(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_WORKER_OUTPUT + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > MAX_WORKER_OUTPUT {
+        bail!("Review worker output exceeds {MAX_WORKER_OUTPUT} bytes");
+    }
+    Ok(bytes)
 }
 
 fn worker_command(gosling_bin: &Path, repository_root: &Path) -> Command {
@@ -104,6 +142,14 @@ mod tests {
             command.as_std().get_current_dir(),
             Some(Path::new("/repo/root"))
         );
+    }
+
+    #[tokio::test]
+    async fn worker_output_cannot_grow_past_its_limit() {
+        let error = read_worker_output(tokio::io::repeat(b'a'))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("output exceeds"));
     }
 
     #[tokio::test]

@@ -471,6 +471,34 @@ fn resolve_agent_file_with_roots(
     Ok(canonical_file)
 }
 
+fn review_source_path(path: &str) -> Option<(PathBuf, bool, bool)> {
+    let path = Path::new(path).canonicalize().ok()?;
+    if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+        return None;
+    }
+    let parent = path.parent()?;
+    let global = crate::checks::global_checks_dirs()
+        .iter()
+        .any(|dir| canonicalize_or_original(dir) == parent);
+    let project_check = parent.ends_with(".agents/checks");
+    let review_rules = parent.file_name().is_some_and(|name| name == ".agents")
+        && path.file_name().is_some_and(|name| name == "REVIEW.md");
+    let readme = path.file_name().is_some_and(|name| name == "README.md");
+    if review_rules || ((global || project_check) && !readme) {
+        Some((path, global, review_rules))
+    } else {
+        None
+    }
+}
+
+fn review_source_entry(path: &Path, global: bool, writable: bool) -> Result<SourceEntry, Error> {
+    let check = crate::checks::Check::from_path(path)
+        .map_err(|error| Error::invalid_params().data(error.to_string()))?;
+    let mut entry = check.to_source_entry(global);
+    entry.writable = writable;
+    Ok(entry)
+}
+
 fn list_agent_dirs(working_dir: Option<&Path>, additional_roots: &[SourceRoot]) -> Vec<SourceRoot> {
     let mut dirs = Vec::new();
     if let Some(working_dir) = working_dir {
@@ -602,6 +630,35 @@ fn update_agent_source(
     additional_roots: &[SourceRoot],
 ) -> Result<SourceEntry, Error> {
     validate_agent_name(name)?;
+    if let Some((file, global, review_rules)) = review_source_path(path) {
+        reject_read_only_agent_file(&file, additional_roots)?;
+        if review_rules {
+            return Err(Error::invalid_params().data("Repository review rules are read-only"));
+        }
+        let mut options = read_existing_agent_properties(&file);
+        if let Some(properties) = properties {
+            for (field, key) in [
+                ("model", "model"),
+                ("tools", "tools"),
+                ("turnLimit", "turn-limit"),
+                ("severityDefault", "severity-default"),
+            ] {
+                if let Some(value) = properties.get(field) {
+                    options.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        let md = build_source_markdown(name, description, content, &options)?;
+        let check = crate::checks::Check::parse(&md, &file)
+            .map_err(|error| Error::invalid_params().data(error.to_string()))?;
+        if !global {
+            check
+                .validate_name_matches_filename()
+                .map_err(|error| Error::invalid_params().data(error.to_string()))?;
+        }
+        fs::write(&file, md).map_err(|error| Error::internal_error().data(error.to_string()))?;
+        return review_source_entry(&file, global, true);
+    }
     let file_path = resolve_agent_file_with_roots(path, additional_roots)?;
     reject_read_only_agent_file(&file_path, additional_roots)?;
     let global = is_global_agent_file(&file_path);
@@ -826,7 +883,16 @@ pub fn delete_source_with_roots(
             })?;
         }
         SourceType::Agent => {
-            let file_path = resolve_agent_file_with_roots(path, additional_roots)?;
+            let file_path = if let Some((file, _, review_rules)) = review_source_path(path) {
+                if review_rules {
+                    return Err(
+                        Error::invalid_params().data("Repository review rules are read-only")
+                    );
+                }
+                file
+            } else {
+                resolve_agent_file_with_roots(path, additional_roots)?
+            };
             reject_read_only_agent_file(&file_path, additional_roots)?;
             fs::remove_file(&file_path).map_err(|e| {
                 Error::internal_error().data(format!("Failed to delete source: {e}"))
@@ -939,19 +1005,19 @@ pub fn list_sources_with_roots(
                     .map(str::trim)
                     .filter(|p| !p.is_empty())
                     .map(PathBuf::from);
-                let discovered = match working_dir.as_deref() {
-                    Some(root) => crate::checks::discover(root, &[])
-                        .map_err(|e| Error::internal_error().data(e.to_string()))?,
-                    None => crate::checks::DiscoveredReview::default(),
-                };
-                for check in discovered.checks {
-                    let global = check.path.starts_with(
-                        crate::checks::global_checks_dirs()
-                            .first()
-                            .map(PathBuf::as_path)
-                            .unwrap_or_else(|| Path::new("")),
-                    );
-                    sources.push(check.to_source_entry(global));
+                let checks = match working_dir.as_deref() {
+                    Some(root) => crate::checks::discover(root, &[]).map(|review| review.checks),
+                    None => crate::checks::list_global_checks(),
+                }
+                .map_err(|error| Error::internal_error().data(error.to_string()))?;
+                for check in checks {
+                    let access = review_source_path(&check.path.to_string_lossy());
+                    let global = access.as_ref().is_some_and(|(_, global, _)| *global);
+                    let mut entry = check.to_source_entry(global);
+                    entry.writable = access.is_some_and(|(file, _, review_rules)| {
+                        !review_rules && !is_read_only_agent_file(&file, additional_roots)
+                    });
+                    sources.push(entry);
                 }
             }
         }
@@ -996,6 +1062,21 @@ pub fn export_source_with_roots(
             Ok((json, filename))
         }
         SourceType::Agent => {
+            if let Some((file, _, review_rules)) = review_source_path(path) {
+                let content = fs::read_to_string(&file)
+                    .map_err(|error| Error::internal_error().data(error.to_string()))?;
+                let name = file
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(Error::invalid_params)?;
+                let data = serde_json::json!({
+                    "version": 1,
+                    "type": if review_rules { "reviewRules" } else { "reviewCheck" },
+                    "name": name,
+                    "content": content,
+                });
+                return Ok((data.to_string(), format!("{name}.review.json")));
+            }
             let file_path = resolve_agent_file_with_roots(path, additional_roots)?;
             let writable = !is_read_only_agent_file(&file_path, additional_roots);
             let source = agent_source_entry(
@@ -1057,6 +1138,78 @@ pub fn export_source_with_roots(
     }
 }
 
+fn import_review_source(
+    value: &serde_json::Value,
+    global: bool,
+    project_dir: Option<&str>,
+) -> Result<SourceEntry, Error> {
+    let name = value
+        .get("name")
+        .and_then(|value| value.as_str())
+        .ok_or_else(Error::invalid_params)?;
+    let content = value
+        .get("content")
+        .and_then(|value| value.as_str())
+        .ok_or_else(Error::invalid_params)?;
+    let rules = value.get("type").and_then(|value| value.as_str()) == Some("reviewRules");
+    let root = if global && !rules {
+        crate::checks::global_checks_dirs()
+            .into_iter()
+            .next()
+            .ok_or_else(Error::invalid_params)?
+    } else if !global {
+        let dir = project_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .ok_or_else(Error::invalid_params)?;
+        let agents = Path::new(dir).join(".agents");
+        if rules {
+            agents
+        } else {
+            agents.join("checks")
+        }
+    } else {
+        return Err(Error::invalid_params().data("Repository review rules require a project"));
+    };
+
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name == "README"
+        || name.contains(['/', '\\', ':'])
+    {
+        return Err(Error::invalid_params().data("Invalid review source name"));
+    }
+    let file = root.join(if rules {
+        "REVIEW.md".to_string()
+    } else {
+        format!("{name}.md")
+    });
+    let mut entry = if rules {
+        crate::checks::synthesize_review_md_check("", &file, content).to_source_entry(false)
+    } else {
+        let check = crate::checks::Check::parse(content, &file)
+            .map_err(|error| Error::invalid_params().data(error.to_string()))?;
+        if !global {
+            check
+                .validate_name_matches_filename()
+                .map_err(|error| Error::invalid_params().data(error.to_string()))?;
+        }
+        check.to_source_entry(global)
+    };
+    fs::create_dir_all(&root).map_err(|error| Error::internal_error().data(error.to_string()))?;
+    use std::io::Write;
+    let mut staged = tempfile::NamedTempFile::new_in(root)
+        .map_err(|error| Error::internal_error().data(error.to_string()))?;
+    staged
+        .write_all(content.as_bytes())
+        .map_err(|error| Error::internal_error().data(error.to_string()))?;
+    staged
+        .persist_noclobber(file)
+        .map_err(|error| Error::internal_error().data(error.to_string()))?;
+    entry.writable = !rules;
+    Ok(entry)
+}
+
 pub fn import_sources(
     data: &str,
     global: bool,
@@ -1079,6 +1232,9 @@ pub fn import_sources(
         .get("type")
         .and_then(|v| v.as_str())
         .unwrap_or("skill");
+    if matches!(type_str, "reviewCheck" | "reviewRules") {
+        return import_review_source(&value, global, project_dir).map(|entry| vec![entry]);
+    }
     let source_type = match type_str {
         "skill" => SourceType::Skill,
         "project" => SourceType::Project,
@@ -1782,6 +1938,47 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("high")
         );
+    }
+
+    #[test]
+    fn review_check_source_round_trips_with_its_metadata() {
+        let source = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+        let directory = source.path().join(".agents/checks");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("portable.md");
+        std::fs::write(
+            &path,
+            "---\nname: portable\nmodel: fixture-model\nturn-limit: 8\n---\nOriginal",
+        )
+        .unwrap();
+        let entries = list_sources(Some(SourceType::Agent), source.path().to_str(), false).unwrap();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name == "portable")
+            .unwrap();
+        assert!(entry.writable);
+        let updated = update_source_with_roots(
+            SourceType::Agent,
+            &entry.path,
+            &entry.name,
+            "Description",
+            "Edited",
+            UpdateSourceOptions {
+                properties: None,
+                additional_roots: &[],
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.content, "Edited");
+        assert_eq!(updated.properties["model"], "fixture-model");
+        assert_eq!(updated.properties["turnLimit"], 8);
+        let (json, _) = export_source(SourceType::Agent, &entry.path).unwrap();
+        let imported = import_sources(&json, false, target.path().to_str()).unwrap();
+        assert_eq!(imported[0].properties, updated.properties);
+        assert_eq!(imported[0].content, updated.content);
+        delete_source(SourceType::Agent, &entry.path).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
