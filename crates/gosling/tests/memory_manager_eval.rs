@@ -624,3 +624,86 @@ fn stress_large_memory_file_recall_is_fast_and_bounded() {
         elapsed
     );
 }
+
+#[tokio::test]
+async fn diagnostic_survives_reduction_with_parallel_results_and_recovery_id() {
+    let counter = create_token_counter().await.unwrap();
+    let mut messages = vec![
+        Message::user().with_text("run the checks"),
+        Message::assistant()
+            .with_tool_request("a", Ok(CallToolRequestParams::new("check")))
+            .with_tool_request("b", Ok(CallToolRequestParams::new("build"))),
+        Message::user().with_id("out-b").with_tool_response(
+            "b",
+            Ok(CallToolResult::success(vec![RawContent::text(
+                "noise ".repeat(9000),
+            )
+            .no_annotation()])),
+        ),
+        Message::user().with_id("out-a").with_tool_response(
+            "a",
+            Ok(CallToolResult::error(vec![RawContent::text(
+                "tests/check.rs:93 expected 3, got 5",
+            )
+            .no_annotation()])),
+        ),
+    ];
+    for id in ["one", "two", "three"] {
+        messages.push(
+            Message::assistant().with_tool_request(id, Ok(CallToolRequestParams::new("search"))),
+        );
+        messages.push(Message::user().with_tool_response(
+            id,
+            Ok(CallToolResult::success(vec![
+                RawContent::text("same result").no_annotation(),
+            ])),
+        ));
+    }
+    messages.push(Message::user().with_text("which check failed?"));
+    let raw = counter.count_chat_tokens("system", &messages, &[]);
+    for window in [4096, 128000] {
+        let start = Instant::now();
+        let packet = ContextManager::build_with_counter(
+            ContextBuildRequest {
+                system_prompt: "system".into(),
+                project_instructions: None,
+                conversation_messages: messages.clone(),
+                context_limit: window,
+                reserved_response_tokens: 500,
+                retrieved_memory: vec![],
+            },
+            &counter,
+        );
+        let elapsed = start.elapsed();
+        let retained = counter.count_chat_tokens(&packet.system_prompt, &packet.messages, &[]);
+        println!(
+            "window={window} raw={raw} retained={retained} build_us={} repeated={}",
+            elapsed.as_micros(),
+            packet.metadata.repeated_operations
+        );
+        assert_eq!(packet.metadata.repeated_operations, 2);
+        assert!(retained < window - 500);
+        if window == 4096 {
+            let text = conversation_text(&packet.messages);
+            assert!(text.contains("tests/check.rs:93 expected 3, got 5"));
+            assert!(text.contains("message_id=out-a"));
+            assert!(text.contains("message_id=out-b"));
+        } else {
+            // Provider normalization merges consecutive user messages.
+            let responses = packet
+                .messages
+                .iter()
+                .flat_map(|m| &m.content)
+                .filter_map(|c| {
+                    Some((
+                        c.as_tool_response()?.id.as_str(),
+                        c.as_tool_response_text()?,
+                    ))
+                })
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(responses["a"], "tests/check.rs:93 expected 3, got 5");
+            assert_eq!(responses["b"], "noise ".repeat(9000));
+        }
+        gosling::conversation::Conversation::new(packet.messages).unwrap();
+    }
+}

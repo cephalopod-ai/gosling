@@ -1371,7 +1371,7 @@ pub async fn configure_settings_dialog() -> anyhow::Result<()> {
         .item(
             "summarizer",
             "Context Summarizer",
-            "Configure the local-LLM summarizer + memory write path",
+            "Configure local summarization and session memory",
         )
         .item(
             "code_execution_runtime",
@@ -1520,17 +1520,17 @@ pub fn configure_summarizer_dialog() -> anyhow::Result<()> {
         .item(
             "off",
             "Off",
-            "Disabled; no summarizer runs, no memory writes (default, zero cost)",
+            "Disabled by default. No summarizer requests or writes.",
         )
         .item(
             "shadow",
             "Shadow",
-            "Observe only; logs the digest and would-be memory writes without changing what the model sees or writing to disk",
+            "Run the summarizer without saving summaries or facts or changing model input.",
         )
         .item(
             "on",
             "On",
-            "Active; real summaries replace truncation and facts are written to memories.jsonl for durable recall",
+            "Save summaries and facts in this session. Context Manager shadow mode prevents writes.",
         )
         .interact()?;
 

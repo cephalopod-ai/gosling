@@ -2844,7 +2844,7 @@
     "defaultMessage": "Review the saved messages before explicitly resuming the task."
   },
   "chatSettings.summarizerDescription": {
-    "defaultMessage": "Use a local LLM to summarize older context and extract durable facts to memory. Falls back to deterministic truncation whenever the endpoint is unavailable."
+    "defaultMessage": "Use a local LLM to summarize older context and retain facts within the session. Falls back to deterministic truncation whenever the endpoint is unavailable."
   },
   "chatSettings.summarizerTitle": {
     "defaultMessage": "Context Summarizer"
@@ -4306,5 +4306,14 @@
   },
   "switchModelModal.handoffDetails": {
     "defaultMessage": "Handoff details"
+  },
+  "settings.tools.autoApprove.description": {
+    "defaultMessage": "Automatically allow each tool request that offers approval in Desktop chats."
+  },
+  "settings.tools.autoApprove.error": {
+    "defaultMessage": "Could not save the auto approve setting."
+  },
+  "settings.tools.autoApprove.title": {
+    "defaultMessage": "Auto approve tool requests"
   }
 }

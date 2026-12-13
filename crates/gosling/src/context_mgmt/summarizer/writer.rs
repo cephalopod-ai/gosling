@@ -1,12 +1,6 @@
-//! Appends extracted facts to `memories.jsonl`, giving the existing
-//! [`super::super::memory::FileMemorySource`] read seam its first producer.
-//!
-//! Each record carries the extracted `content`/`type`/`confidence` plus
-//! `source`, `session_id`, and `created_at`. `FileMemorySource` only reads
-//! `content` (required) and `source` (optional, defaulted) — the extra
-//! fields ride along as context for a future retrieval-side consumer without
-//! breaking the existing reader, since serde ignores unknown fields on a
-//! struct that doesn't opt into `deny_unknown_fields`.
+//! Legacy explicit file-writing helpers. Automatic summarization uses the
+//! session store and never calls these helpers. The JSONL reader scopes
+//! records with a `summarizer:` source to their originating session.
 
 use std::io::{Read, Write};
 use std::path::Path;

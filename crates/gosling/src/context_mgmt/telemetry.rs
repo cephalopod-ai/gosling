@@ -60,6 +60,10 @@ pub fn context_packet_debug_json(
         "summarized": summarized,
         "dropped": dropped,
         "retrieved_memory_empty": packet.metadata.retrieved_memory_empty,
+        "diagnostic_count": packet.metadata.diagnostic_count,
+        "repeated_operations": packet.metadata.repeated_operations,
+        "reduced_observations": packet.metadata.reduced_observations,
+        "recovery_requests": packet.metadata.recovery_requests,
     })
 }
 

@@ -47,6 +47,7 @@ describe('SummarizerSection', () => {
     expect(
       screen.getByRole('textbox', { name: 'Endpoint (local OpenAI-compatible URL)' })
     ).toHaveValue('http://localhost:11434/v1');
+    expect(screen.getByText(/Repository instructions stay unchanged/)).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Model' })).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: 'Timeout (ms)' })).toBeInTheDocument();
   });

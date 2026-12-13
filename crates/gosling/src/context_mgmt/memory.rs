@@ -86,6 +86,8 @@ const MAX_MEMORY_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct StoredMemory {
+    #[serde(default)]
+    session_id: Option<String>,
     content: String,
     #[serde(default = "default_memory_source_label")]
     source: String,
@@ -200,6 +202,10 @@ impl MemorySource for FileMemorySource {
         let mut scored: Vec<(usize, MemoryItem)> = self
             .load()
             .into_iter()
+            .filter(|stored| {
+                !stored.source.starts_with("summarizer:")
+                    || stored.session_id.as_deref() == Some(query.session_id)
+            })
             .filter_map(|stored| {
                 let overlap = keywords(&stored.content).intersection(&query_words).count();
                 if overlap == 0 {
@@ -254,6 +260,32 @@ mod tests {
             reserved_tokens: 1_000,
         };
         assert!(NoopMemorySource.retrieve(&query).is_empty());
+    }
+
+    #[test]
+    fn legacy_generated_facts_require_matching_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = FileMemorySource::new(write_memory_file(
+            &dir,
+            &[
+                r#"{"content":"project secret","source":"summarizer:fact","session_id":"other"}"#,
+                r#"{"content":"project orphan","source":"summarizer:fact"}"#,
+                r#"{"content":"project own","source":"summarizer:fact","session_id":"test"}"#,
+                r#"{"content":"project manual"}"#,
+            ],
+        ));
+        let recalled = source.retrieve(&MemoryQuery {
+            session_id: "test",
+            messages: &query_messages("project"),
+            reserved_tokens: 100,
+        });
+        assert_eq!(
+            recalled
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["project own", "project manual"]
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::context_mgmt::observation::{self, Observation, Outcome};
 use crate::conversation::message::{ActionRequiredData, Message, MessageContent};
 use crate::conversation::Conversation;
 use crate::providers::base::{CapabilitySupport, ContextOwnership, ProviderCapabilities};
@@ -594,15 +595,6 @@ fn referenced_context(
         .collect()
 }
 
-fn tool_result_text(result: &rmcp::model::CallToolResult) -> String {
-    result
-        .content
-        .iter()
-        .filter_map(|content| content.as_text().map(|text| text.text.as_str()))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn command_text(arguments: &serde_json::Value) -> Option<&str> {
     let object = arguments.as_object()?;
     ["cmd", "command", "script"]
@@ -632,10 +624,10 @@ fn summarize_message(
                 parts.push(format!("[tool request: {name}]"));
             }
             MessageContent::ToolResponse(response) => {
-                let result = match &response.tool_result {
-                    Ok(result) if result.is_error == Some(true) => "failed",
-                    Ok(_) => "completed",
-                    Err(_) => "failed",
+                let result = if message.metadata.imported_untrusted {
+                    "unknown"
+                } else {
+                    observation::outcome(response).label()
                 };
                 parts.push(format!("[tool response: {result}]"));
             }
@@ -840,6 +832,8 @@ impl<'a> SessionHandoffBuilder<'a> {
         keep_latest(&mut decisions, MAX_ITEMS_PER_SECTION);
 
         let mut requests = HashMap::new();
+        let mut failures = HashMap::<String, Vec<usize>>::new();
+        let mut recovered = std::collections::HashSet::new();
         let mut completed_work = Vec::new();
         let mut commands_and_checks = Vec::new();
         let mut current_errors = Vec::new();
@@ -854,66 +848,60 @@ impl<'a> SessionHandoffBuilder<'a> {
                     Some(message),
                 ));
             }
-            for content in &message.content {
+            let visible = message.agent_visible_content();
+            for content in &visible.content {
                 match content {
                     MessageContent::ToolRequest(request) => {
-                        if let Ok(call) = &request.tool_call {
-                            requests.insert(
-                                request.id.clone(),
-                                (
-                                    call.name.to_string(),
-                                    serde_json::to_value(&call.arguments)
-                                        .unwrap_or(serde_json::Value::Null),
-                                ),
-                            );
+                        if !message.metadata.imported_untrusted {
+                            if let Ok(call) = &request.tool_call {
+                                requests.insert(request.id.clone(), call.clone());
+                            }
                         }
                     }
                     MessageContent::ToolResponse(response) => {
-                        let Some((tool_name, arguments)) = requests.get(&response.id) else {
+                        let Some(call) = requests.remove(&response.id) else {
                             continue;
                         };
-                        match &response.tool_result {
-                            Ok(result) if result.is_error != Some(true) => {
-                                let output = tool_result_text(result);
-                                let content = if output.trim().is_empty() {
-                                    format!("{tool_name} completed successfully")
-                                } else {
-                                    format!("{tool_name} completed: {output}")
-                                };
-                                completed_work.push(evidence(
+                        if message.metadata.imported_untrusted {
+                            continue;
+                        }
+                        let record = Observation::new(
+                            &session.working_dir.to_string_lossy(),
+                            &call,
+                            message,
+                            response,
+                        );
+                        let output = observation::text(response);
+                        let content = format!("{}: {output}", record.description());
+                        let item = evidence(
+                            &mut redactor,
+                            &content,
+                            HandoffEvidenceClassDto::Observed,
+                            Some(*row_id),
+                            Some(message),
+                        );
+                        if record.outcome == Outcome::Succeeded {
+                            completed_work.push(item);
+                            if let Some(indices) = failures.remove(&record.operation) {
+                                recovered.extend(indices);
+                            }
+                            let arguments =
+                                serde_json::to_value(&call.arguments).unwrap_or_default();
+                            if let Some(command) = command_text(&redactor.json(&arguments)) {
+                                commands_and_checks.push(evidence(
                                     &mut redactor,
-                                    &content,
+                                    &format!("{command} — succeeded"),
                                     HandoffEvidenceClassDto::Observed,
                                     Some(*row_id),
                                     Some(message),
                                 ));
-                                let safe_arguments = redactor.json(arguments);
-                                if let Some(command) = command_text(&safe_arguments) {
-                                    commands_and_checks.push(evidence(
-                                        &mut redactor,
-                                        &format!("{command} — succeeded"),
-                                        HandoffEvidenceClassDto::Observed,
-                                        Some(*row_id),
-                                        Some(message),
-                                    ));
-                                }
                             }
-                            Ok(result) => {
-                                current_errors.push(evidence(
-                                    &mut redactor,
-                                    &format!("{tool_name} failed: {}", tool_result_text(result)),
-                                    HandoffEvidenceClassDto::Observed,
-                                    Some(*row_id),
-                                    Some(message),
-                                ));
-                            }
-                            Err(error) => current_errors.push(evidence(
-                                &mut redactor,
-                                &format!("{tool_name} failed: {error}"),
-                                HandoffEvidenceClassDto::Observed,
-                                Some(*row_id),
-                                Some(message),
-                            )),
+                        } else {
+                            failures
+                                .entry(record.operation)
+                                .or_default()
+                                .push(current_errors.len());
+                            current_errors.push(item);
                         }
                         approvals.remove(&response.id);
                     }
@@ -951,7 +939,18 @@ impl<'a> SessionHandoffBuilder<'a> {
         }
         keep_latest(&mut completed_work, MAX_ITEMS_PER_SECTION);
         keep_latest(&mut commands_and_checks, MAX_ITEMS_PER_SECTION);
-        keep_latest(&mut current_errors, MAX_ITEMS_PER_SECTION);
+        let mut attempted_mitigations = Vec::new();
+        let mut unresolved = Vec::new();
+        for (index, mut error) in current_errors.into_iter().enumerate() {
+            if recovered.contains(&index) {
+                error.content.push_str(" [later run succeeded]");
+                attempted_mitigations.push(error);
+            } else {
+                unresolved.push(error);
+            }
+        }
+        keep_latest(&mut attempted_mitigations, MAX_ITEMS_PER_SECTION);
+        keep_latest(&mut unresolved, MAX_ITEMS_PER_SECTION);
 
         let mut recent_conversation_tail = rows
             .iter()
@@ -1080,8 +1079,8 @@ impl<'a> SessionHandoffBuilder<'a> {
             workspace_state,
             commands_and_checks,
             active_or_interrupted_operations,
-            current_errors,
-            attempted_mitigations: Vec::new(),
+            current_errors: unresolved,
+            attempted_mitigations,
             pending_approvals: approvals.into_values().collect(),
             unresolved_questions: Vec::new(),
             next_actions: Vec::new(),

@@ -29,6 +29,51 @@ pub(crate) enum ToolOperationStart {
 }
 
 impl SessionStorage {
+    /// Require a unique transcript row and a matching terminal operation in one
+    /// SQLite snapshot. A caller-provided message ID alone is never evidence.
+    pub(super) async fn recoverable_output(
+        &self,
+        lineage: &[String],
+        message_id: &str,
+    ) -> Result<Option<String>> {
+        let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+            r#"SELECT m.content_json, m.metadata_json, t.tool_request_id, t.result_json
+               FROM messages m LEFT JOIN tool_operations t
+               ON t.session_id=m.session_id AND t.response_message_id=m.message_id
+                  AND t.state='completed' AND t.conversation_bound=TRUE
+               WHERE m.session_id IN (SELECT value FROM json_each(?)) AND m.message_id=?
+               LIMIT 2"#,
+        )
+        .bind(serde_json::to_string(lineage)?)
+        .bind(message_id)
+        .fetch_all(self.pool().await?)
+        .await?;
+        let [(content, Some(metadata), Some(request_id), Some(result))] = rows.as_slice() else {
+            return Ok(None);
+        };
+        let metadata: crate::conversation::message::MessageMetadata =
+            serde_json::from_str(metadata)?;
+        if !metadata.user_visible || metadata.imported_untrusted {
+            return Ok(None);
+        }
+        let content: Vec<MessageContent> = serde_json::from_str(content)?;
+        let [MessageContent::ToolResponse(response)] = content.as_slice() else {
+            return Ok(None);
+        };
+        if &response.id != request_id
+            || response.tool_result != deserialize_tool_operation_result(result)?
+        {
+            return Ok(None);
+        }
+        let filtered = Message::new(rmcp::model::Role::User, 0, content).agent_visible_content();
+        Ok(filtered
+            .content
+            .iter()
+            .find_map(MessageContent::as_tool_response)
+            .map(crate::context_mgmt::observation::text)
+            .filter(|s| !s.is_empty()))
+    }
+
     #[cfg(test)]
     pub(super) async fn begin_tool_operation(
         &self,

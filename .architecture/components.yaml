@@ -110,6 +110,22 @@ components:
       - the first source entrypoint is typed ACP; CLI and Desktop UX entrypoints are not implemented in this slice
       - source tests check structural provenance, not arbitrary paraphrase or external-world truth
 
+  - id: core.coding_evidence
+    owners: [core_maintainers]
+    paths:
+      - crates/gosling/src/agents/platform_extensions/developer/analyze.rs
+      - crates/gosling/src/workspace/planning_access.rs
+      - crates/gosling/src/context_mgmt/observation.rs
+      - crates/gosling/src/context_mgmt/selector.rs
+      - crates/gosling/src/context_mgmt/packet.rs
+      - crates/gosling/src/session/handoff.rs
+      - crates/gosling/src/agents/platform_extensions/session_history.rs
+      - crates/gosling/src/session/session_manager/tool_operations.rs
+    responsibilities:
+      - derive bounded source ranges and tool observations from the workspace and transcript
+      - preserve paired tool evidence and distinguish unsuccessful checks from later successes
+      - validate output recovery against persisted session lineage and completed operations
+
   - id: core.context_compaction_history
     owners: [core_maintainers]
     paths:

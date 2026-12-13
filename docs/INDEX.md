@@ -5,6 +5,9 @@ for the relationship to cephalopod-ai/gosling.
 
 ## Standard sections
 
+- [Coding agent optimizations](logs/session/2026-12-13-coding-agent-optimizations.md) — context, analysis and recovery validation
+- [Codebase analysis](../documentation/docs/guides/codebase-analysis.md) — Developer operations, evidence, revision checks and workspace limits
+
 - [logs/session/2026-12-02-audit-findings-repair.md](logs/session/2026-12-02-audit-findings-repair.md) — ACP lease and run-state, provider stream, and Desktop process and mail recovery repairs
 - [logs/session/2026-11-25-provider-mail-audit.md](logs/session/2026-11-25-provider-mail-audit.md) — two-pass audit of Muse Code, desktop mail, and their session and desktop seams
 - [../documentation/docs/guides/dedicated-email.md](../documentation/docs/guides/dedicated-email.md) — Desktop mailbox setup, recipient policy, and inbox actions

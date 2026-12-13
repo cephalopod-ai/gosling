@@ -1,11 +1,7 @@
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-
-use rmcp::model::Role;
-
+use super::observation::{Observation, Outcome};
 use crate::conversation::message::{Message, MessageContent};
 use crate::token_counter::TokenCounter;
+use std::collections::HashSet;
 
 use super::block::{ContextBlock, ContextPriority, ContextSlot};
 use super::policy::{long_tool_output_threshold_for, recent_message_window_for};
@@ -23,74 +19,133 @@ fn has_tool_content(msg: &Message) -> bool {
     })
 }
 
-/// A signature identifying a tool response's content, used to detect
-/// duplicate tool output (the same result repeated verbatim later). Hashes
-/// the content instead of collecting it into a `String` so a large tool
-/// result isn't cloned just to be compared.
-fn tool_response_signature(msg: &Message) -> Option<u64> {
-    msg.content.iter().find_map(|c| {
-        let resp = c.as_tool_response()?;
-        let result = resp.tool_result.as_ref().ok()?;
-
-        let mut hasher = DefaultHasher::new();
-        let mut has_text = false;
-        for item in &result.content {
-            if let Some(text) = item.as_text() {
-                text.text.hash(&mut hasher);
-                has_text = true;
+/// Only adjacent observations of the same operation are equivalent. An
+/// intervening tool or user turn can change the workspace without a Git commit.
+fn align_exchanges(blocks: &mut [ContextBlock], scope: &str) {
+    let mut previous: Option<(usize, Observation)> = None;
+    let mut pos = 0;
+    while pos < blocks.len() {
+        let request = &blocks[pos].messages[0];
+        let mut ids: HashSet<_> = request
+            .content
+            .iter()
+            .filter_map(MessageContent::as_tool_request)
+            .map(|r| r.id.clone())
+            .collect();
+        if ids.is_empty() {
+            if super::is_turn_start(request) || has_tool_content(request) {
+                previous = None;
+            }
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        pos += 1;
+        while pos < blocks.len() && !ids.is_empty() {
+            let reply = &blocks[pos].messages[0];
+            if !reply
+                .content
+                .iter()
+                .all(|c| c.as_tool_response().is_some_and(|r| ids.contains(&r.id)))
+            {
+                break;
+            }
+            for r in reply
+                .content
+                .iter()
+                .filter_map(MessageContent::as_tool_response)
+            {
+                ids.remove(&r.id);
+            }
+            pos += 1;
+        }
+        let group = &blocks[start..pos];
+        if !ids.is_empty()
+            || group.iter().any(|b| {
+                b.priority == ContextPriority::Required || b.messages[0].metadata.imported_untrusted
+            })
+        {
+            previous = None;
+            for b in &mut blocks[start..pos] {
+                b.priority = ContextPriority::Required;
+            }
+            continue;
+        }
+        // Session normalization can merge assistant prose into a later call.
+        // Such a message can confirm an earlier result but cannot be discarded.
+        let standalone = request.content.len() == 1;
+        let single = if pos == start + 2 {
+            let reply = &blocks[start + 1].messages[0];
+            let call = request
+                .content
+                .iter()
+                .find_map(MessageContent::as_tool_request)
+                .and_then(|req| req.tool_call.as_ref().ok());
+            match (call, reply.content.as_slice()) {
+                (Some(call), [MessageContent::ToolResponse(resp)])
+                    if matches!(
+                        call.name.as_ref(),
+                        "search"
+                            | "read_file"
+                            | "tree"
+                            | "analyze"
+                            | "session_read"
+                            | "session_read_tool_output"
+                    ) =>
+                {
+                    Some(Observation::new(scope, call, reply, resp))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let summarize = group.iter().any(|b| b.priority == ContextPriority::Medium);
+        if summarize {
+            for b in &mut blocks[start..pos] {
+                b.priority = ContextPriority::Medium;
+                b.slot = ContextSlot::SummarizedToolResults;
             }
         }
-
-        has_text.then(|| hasher.finish())
-    })
+        if let Some(record) = single.filter(|r| r.outcome == Outcome::Succeeded) {
+            if let Some((earlier, ref old)) = previous {
+                if old.operation == record.operation && old.output_digest == record.output_digest {
+                    for b in &mut blocks[earlier..earlier + 2] {
+                        b.priority = ContextPriority::Low;
+                        b.reason = Some("duplicate_tool_output".to_string());
+                    }
+                }
+            }
+            previous = standalone.then_some((start, record));
+        } else {
+            previous = None;
+        }
+    }
 }
 
-fn tool_response_failed(msg: &Message) -> bool {
-    msg.content.iter().any(|c| {
-        c.as_tool_response()
-            .map(|resp| resp.tool_result.is_err())
-            .unwrap_or(false)
-    })
-}
-
-/// Classify agent-visible messages into [`ContextBlock`]s.
-///
-/// Messages from the most recent user message onward are `Required` (current
-/// user message, most recent assistant response, unresolved tool state). The
-/// window just before that is `High` priority (recent conversation / recent
-/// tool results). Anything older is `Medium` priority (a summarization
-/// candidate) unless it's a duplicate tool response or a failed tool attempt,
-/// in which case it's `Low` priority (droppable).
-///
-/// The returned blocks are in chronological order.
-///
-/// `context_limit` scales the recent-message window and long-tool-output
-/// threshold (see [`recent_message_window_for`] and
-/// [`long_tool_output_threshold_for`]) so large-context models keep
-/// proportionally more raw conversation before older turns become
-/// summarization candidates.
 pub fn classify_blocks(
     messages: &[Message],
     token_counter: &TokenCounter,
     context_limit: usize,
 ) -> Vec<ContextBlock> {
+    classify_scoped(messages, token_counter, context_limit, "")
+}
+
+pub(super) fn classify_scoped(
+    messages: &[Message],
+    token_counter: &TokenCounter,
+    context_limit: usize,
+    scope: &str,
+) -> Vec<ContextBlock> {
     let indexed: Vec<&Message> = messages.iter().filter(|m| m.is_agent_visible()).collect();
     if indexed.is_empty() {
         return Vec::new();
     }
-
     let last_pos = indexed.len() - 1;
-    let last_user_pos = indexed.iter().rposition(|m| m.role == Role::User);
-    let required_start = last_user_pos.unwrap_or(last_pos);
-
-    // Only the most recent occurrence of an identical tool response is kept;
-    // earlier ones are duplicates.
-    let mut latest_signature_pos: HashMap<u64, usize> = HashMap::new();
-    for (pos, msg) in indexed.iter().enumerate() {
-        if let Some(sig) = tool_response_signature(msg) {
-            latest_signature_pos.insert(sig, pos);
-        }
-    }
+    let required_start = indexed
+        .iter()
+        .rposition(|m| super::is_turn_start(m))
+        .unwrap_or(last_pos);
 
     let long_tool_output_threshold = long_tool_output_threshold_for(context_limit);
     let mut blocks = Vec::with_capacity(indexed.len());
@@ -108,22 +163,6 @@ pub fn classify_blocks(
                 ContextSlot::RecentConversation
             };
             (ContextPriority::Required, slot, None)
-        } else if let Some(sig) = tool_response_signature(msg) {
-            if latest_signature_pos.get(&sig).copied() != Some(pos) {
-                (
-                    ContextPriority::Low,
-                    ContextSlot::RecentToolResults,
-                    Some("duplicate_tool_output".to_string()),
-                )
-            } else {
-                classify_non_duplicate(
-                    msg,
-                    is_tool_content,
-                    estimated_tokens,
-                    &mut recent_window_remaining,
-                    long_tool_output_threshold,
-                )
-            }
         } else {
             classify_non_duplicate(
                 msg,
@@ -145,78 +184,8 @@ pub fn classify_blocks(
     }
 
     blocks.reverse();
-    drop_paired_tool_requests(&mut blocks);
+    align_exchanges(&mut blocks, scope);
     blocks
-}
-
-/// Downgrades the assistant tool-request message paired with each dropped
-/// (`Low`) tool response so the exchange is removed as a unit. Dropping only
-/// the response side would leave an orphaned tool call in the packet —
-/// something providers reject — and would under-report the tokens the drop
-/// actually saves. A request block is only downgraded when it isn't
-/// `Required`, every tool call it carries points at a dropped response, and
-/// it contains nothing but the calls themselves (plus thinking content,
-/// which is meaningless without them).
-fn drop_paired_tool_requests(blocks: &mut [ContextBlock]) {
-    let mut dropped_response_reasons: HashMap<String, String> = HashMap::new();
-    for block in blocks.iter() {
-        if block.priority != ContextPriority::Low {
-            continue;
-        }
-        for content in block.messages.iter().flat_map(|m| m.content.iter()) {
-            if let Some(resp) = content.as_tool_response() {
-                let reason = block
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| "low_value".to_string());
-                dropped_response_reasons.insert(resp.id.clone(), reason);
-            }
-        }
-    }
-    if dropped_response_reasons.is_empty() {
-        return;
-    }
-
-    for block in blocks.iter_mut() {
-        if matches!(
-            block.priority,
-            ContextPriority::Required | ContextPriority::Low
-        ) {
-            continue;
-        }
-        let Some(msg) = block.messages.first() else {
-            continue;
-        };
-        if msg.role != Role::Assistant {
-            continue;
-        }
-
-        let request_ids: Vec<&str> = msg
-            .content
-            .iter()
-            .filter_map(|c| c.as_tool_request().map(|r| r.id.as_str()))
-            .collect();
-        if request_ids.is_empty() {
-            continue;
-        }
-
-        let all_responses_dropped = request_ids
-            .iter()
-            .all(|id| dropped_response_reasons.contains_key(*id));
-        let nothing_else_of_value = msg.content.iter().all(|c| {
-            matches!(
-                c,
-                MessageContent::ToolRequest(_)
-                    | MessageContent::Thinking(_)
-                    | MessageContent::RedactedThinking(_)
-            )
-        });
-
-        if all_responses_dropped && nothing_else_of_value {
-            block.priority = ContextPriority::Low;
-            block.reason = dropped_response_reasons.get(request_ids[0]).cloned();
-        }
-    }
 }
 
 fn classify_non_duplicate(
@@ -226,11 +195,23 @@ fn classify_non_duplicate(
     recent_window_remaining: &mut usize,
     long_tool_output_threshold: usize,
 ) -> (ContextPriority, ContextSlot, Option<String>) {
-    if tool_response_failed(msg) {
+    if msg
+        .content
+        .iter()
+        .filter_map(MessageContent::as_tool_response)
+        .any(|r| super::observation::outcome(r) != Outcome::Succeeded)
+    {
+        let priority =
+            if estimated_tokens > long_tool_output_threshold || *recent_window_remaining == 0 {
+                ContextPriority::Medium
+            } else {
+                ContextPriority::High
+            };
+        *recent_window_remaining = recent_window_remaining.saturating_sub(1);
         return (
-            ContextPriority::Low,
+            priority,
             ContextSlot::RecentToolResults,
-            Some("stale_failed_attempt".to_string()),
+            Some("diagnostic".to_string()),
         );
     }
 
@@ -370,7 +351,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_tool_attempt_drops_its_request_too() {
+    async fn failed_tool_attempt_retains_its_request_too() {
         let tc = counter().await;
         let messages = vec![
             Message::user().with_text("try the flaky tool"),
@@ -389,14 +370,60 @@ mod tests {
         ];
         let blocks = classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT);
 
-        let low_failed: Vec<_> = blocks
+        assert!(blocks[1..3]
             .iter()
-            .filter(|b| {
-                b.priority == ContextPriority::Low
-                    && b.reason.as_deref() == Some("stale_failed_attempt")
-            })
-            .collect();
-        assert_eq!(low_failed.len(), 2, "failed response and its request");
+            .all(|b| b.priority == ContextPriority::High));
+    }
+
+    #[tokio::test]
+    async fn similar_results_from_different_commands_and_current_turn_survive() {
+        let tc = counter().await;
+        let mut messages = vec![Message::user().with_text("check")];
+        for cmd in ["cargo check", "cargo test"] {
+            messages.push(
+                Message::assistant().with_tool_request(
+                    cmd,
+                    Ok(CallToolRequestParams::new("shell")
+                        .with_arguments(rmcp::object!({"command":cmd}))),
+                ),
+            );
+            messages.push(Message::user().with_tool_response(
+                cmd,
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    rmcp::model::Content::text("ok"),
+                ])),
+            ));
+        }
+        assert!(classify_blocks(&messages, &tc, 128000)
+            .iter()
+            .all(|b| b.priority == ContextPriority::Required));
+        messages.push(Message::user().with_text("done"));
+        assert!(classify_blocks(&messages, &tc, 128000)
+            .iter()
+            .all(|b| b.priority != ContextPriority::Low));
+    }
+
+    #[tokio::test]
+    async fn identical_side_effects_are_never_discarded() {
+        let tc = counter().await;
+        let mut messages = vec![Message::user().with_text("append twice")];
+        for id in ["one", "two"] {
+            messages.push(
+                Message::assistant().with_tool_request(
+                    id,
+                    Ok(CallToolRequestParams::new("shell")
+                        .with_arguments(rmcp::object!({"command":"echo hi >> note"}))),
+                ),
+            );
+            messages.push(
+                Message::user()
+                    .with_tool_response(id, Ok(rmcp::model::CallToolResult::success(vec![]))),
+            );
+        }
+        messages.push(Message::user().with_text("done"));
+        assert!(classify_blocks(&messages, &tc, 128000)
+            .iter()
+            .all(|b| b.priority != ContextPriority::Low));
     }
 
     #[tokio::test]
@@ -404,9 +431,6 @@ mod tests {
         let tc = counter().await;
         let messages = vec![
             Message::user().with_text("try the flaky tool"),
-            // The assistant message carries explanation text alongside the
-            // call — dropping the whole message would lose that text, so only
-            // the response goes; fix_conversation strips the orphaned call.
             Message::assistant()
                 .with_text("I'll try the flaky tool now")
                 .with_tool_request("call1", Ok(CallToolRequestParams::new("flaky"))),
@@ -440,7 +464,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_tool_attempt_is_low_priority() {
+    async fn failed_tool_attempt_is_diagnostic() {
         let tc = counter().await;
         let messages = vec![
             Message::user().with_text("try the flaky tool"),
@@ -461,7 +485,7 @@ mod tests {
 
         let failed = blocks
             .iter()
-            .find(|b| b.reason.as_deref() == Some("stale_failed_attempt"));
+            .find(|b| b.reason.as_deref() == Some("diagnostic"));
         assert!(failed.is_some());
     }
 

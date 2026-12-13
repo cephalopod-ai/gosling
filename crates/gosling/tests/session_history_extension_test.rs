@@ -169,7 +169,7 @@ async fn session_history_tools_are_declared_read_only() {
             .iter()
             .map(|tool| tool.name.as_ref())
             .collect::<Vec<_>>(),
-        vec!["session_search", "session_read"]
+        vec!["session_search", "session_read", "session_read_tool_output"]
     );
     assert!(tools
         .iter()

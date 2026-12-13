@@ -15,6 +15,27 @@ are `#[ignore]`d by default; run explicitly with:
 cargo test -p gosling --test memory_manager_eval -- --ignored --nocapture
 ```
 
+## Focused coding regressions
+
+Two additional offline fixtures run without `--ignored`.
+
+```sh
+cargo test --locked -p gosling --test memory_manager_eval diagnostic_survives_reduction -- --nocapture
+cargo test --locked -p gosling --lib analyze_exploration_token_cost -- --nocapture
+```
+
+On 2026-12-13 the parallel-check fixture started at 9,103 estimated tokens. With a
+4,096-token window the packet used 204 tokens and preserved the diagnostic, file and
+line, and both message references. At 128,000 it used 9,069 tokens and retained the full
+responses. Both runs removed two repeated lookups. References in this fixture are synthetic.
+The Session History tests separately exercise recovery against the database.
+
+The symbol fixture returned the correct definition at line 501 in 122 estimated result
+tokens versus 2,004 for the full synthetic file. The tool counter estimated 573 tokens for
+all Developer schemas and 128 for `analyze` alone. This isolates schema size from retrieval.
+The normal catalog still exposes every permitted tool. These fixtures do not measure live
+model quality, delegation overhead, billing or a model-specific routing advantage.
+
 ## Why mocked, not live-model
 
 No model API keys are available in the environment this evaluation ran in.

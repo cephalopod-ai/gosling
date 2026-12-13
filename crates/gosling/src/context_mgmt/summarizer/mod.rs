@@ -1,11 +1,7 @@
 //! Local-LLM summarization + fact-extraction worker (`GOSLING_SUMMARIZER`).
 //!
-//! Slice 1's [`super::packet::ContextManager`] collapses older conversation
-//! and long tool output into a naive front-truncation stub whenever the
-//! packet is over budget. This module adds a worker that runs asynchronously
-//! after a packet is built, replaces that stub with a faithful digest, and
-//! extracts durable facts into `memories.jsonl` — the first producer for the
-//! [`super::memory::FileMemorySource`] read seam.
+//! Packet digests stay in a bounded, session-keyed cache. The session rollup
+//! owns durable facts and their source rows. Neither path edits repository guidance.
 //!
 //! Nothing here ever blocks a provider call or surfaces an error to the
 //! user: `off` never runs the worker, and `shadow`/`on` swallow every
@@ -43,16 +39,21 @@ pub enum SummarizerMode {
     /// The worker never runs: no endpoint call, no cache writes, no file I/O.
     #[default]
     Off,
-    /// The worker runs and its output is logged, but the packet keeps using
-    /// the deterministic truncation stub and nothing is written to
-    /// `memories.jsonl`.
+    /// Compute diagnostics without storing generated content.
     Shadow,
-    /// The worker runs; its digest replaces the truncation stub on the next
-    /// turn's packet, and extracted facts are appended to `memories.jsonl`.
+    /// Cache packet digests and persist session-scoped rollups.
     On,
 }
 
 impl SummarizerMode {
+    pub(crate) fn for_context(self, context: super::ContextManagerMode) -> Self {
+        if context == super::ContextManagerMode::Shadow && self == Self::On {
+            Self::Shadow
+        } else {
+            self
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             SummarizerMode::Off => "off",
@@ -128,19 +129,11 @@ pub struct PendingSummary {
     pub message_count: usize,
 }
 
-/// Where a run's digest and extracted facts should land, decided by whether
-/// the current provider drives a self-managing backend (see
-/// [`gosling_providers::base::Provider::manages_own_context`]).
+/// Retain the legacy target for callers that identify provider-owned context.
+/// Its path is never opened by the worker.
 #[derive(Debug, Clone)]
 pub enum SummarizerTarget {
-    /// Raw API provider: Gosling assembles the prompt. The digest replaces
-    /// the packet's truncation stub on the next turn, and extracted facts
-    /// append to `memories.jsonl`.
     ContextPacket,
-    /// Self-managing CLI/agent backend (Claude Code, Codex, Gemini CLI, …):
-    /// no packet takeover, so the digest is not cached. Extracted facts are
-    /// routed to the backend's own durable file — the seam that survives its
-    /// internal compaction — instead of `memories.jsonl` or the prompt.
     DurableFile { path: PathBuf, label: String },
 }
 
@@ -206,10 +199,7 @@ pub fn cache_key_for(text: &str) -> u64 {
     )
 }
 
-/// Looks up a cached digest for `key`. Always misses until [`run_pending`]
-/// has populated it in `on` mode — in particular, this is always empty when
-/// the summarizer is `off`, which is what keeps `off` a hard no-op for the
-/// deterministic packet builder in [`super::packet`].
+/// Runtime callers consult the session-keyed cache only in active mode.
 pub fn cached_digest(key: u64) -> Option<CachedDigest> {
     digest_cache()
         .lock()
@@ -243,16 +233,7 @@ pub fn remove_digest_for_test(key: u64) {
         .remove(key);
 }
 
-/// Runs the summarizer worker for each pending block and, depending on
-/// `mode`, updates the digest cache and/or appends extracted facts to
-/// `memories.jsonl`.
-///
-/// Picks the [`SummarizerTarget`] for the current provider. A self-managing
-/// backend (Claude Code, Codex/ACP, Gemini CLI — anything whose
-/// [`Provider::manages_own_context`] is true) routes extracted facts to its
-/// durable file (`CLAUDE.md` / `AGENTS.md`) under `working_dir` and takes no
-/// packet handoff; every other provider uses the packet digest cache plus
-/// `memories.jsonl`.
+/// Provider-owned contexts never consume Gosling packet digests.
 pub fn target_for_provider(
     provider: &dyn Provider,
     working_dir: &std::path::Path,
@@ -270,100 +251,42 @@ pub fn target_for_provider(
     }
 }
 
-/// Intended to be spawned (e.g. via `tokio::spawn`) right after a packet is
-/// built, so it never sits on the critical path to the provider call: by the
-/// time it completes, the current turn's packet has already gone out with
-/// the deterministic truncation stub, and only the *next* turn benefits from
-/// whatever this call caches.
-///
-/// `target` decides where the output lands. For a raw API provider
-/// ([`SummarizerTarget::ContextPacket`]) the digest is cached for next
-/// turn's packet and facts append to `memories.jsonl`. For a self-managing
-/// backend ([`SummarizerTarget::DurableFile`]) the digest is *not* cached —
-/// the backend owns the prompt and would re-compact any packet away — and
-/// facts are routed to its durable file instead.
+/// Only the session rollup has the source rows needed to persist facts.
 pub async fn run_pending(
     mode: SummarizerMode,
     session_id: &str,
     pending: Vec<PendingSummary>,
     target: SummarizerTarget,
 ) {
-    if mode == SummarizerMode::Off || pending.is_empty() {
+    if mode == SummarizerMode::Off
+        || !matches!(target, SummarizerTarget::ContextPacket)
+        || pending.is_empty()
+    {
         return;
     }
     let Some(config) = SummarizerConfig::from_config() else {
         return;
     };
-
     for item in pending {
         let Some(response) = worker::summarize(&item.text, &config).await else {
-            debug!(
-                target: "gosling::context_mgmt::summarizer",
-                slot = ?item.slot,
-                "summarizer worker produced no usable digest; deterministic fallback stays in place"
-            );
             continue;
         };
-
-        match mode {
-            SummarizerMode::Off => unreachable!("returned above"),
-            SummarizerMode::Shadow => {
-                debug!(
-                    target: "gosling::context_mgmt::summarizer",
-                    slot = ?item.slot,
-                    summary = %response.summary,
-                    fact_count = response.facts.len(),
-                    target = ?target,
-                    "summarizer shadow mode: would replace summary and write memories"
-                );
-            }
-            SummarizerMode::On => match &target {
-                SummarizerTarget::ContextPacket => {
-                    store_digest(
-                        item.cache_key,
-                        CachedDigest {
-                            summary: response.summary.clone(),
-                        },
-                    );
-
-                    if !response.facts.is_empty() {
-                        let created_at = chrono::Utc::now().to_rfc3339();
-                        let records =
-                            writer::records_for_facts(&response.facts, session_id, &created_at);
-                        let path = super::memory::memories_file_path();
-                        if let Err(e) = writer::append_memories(&path, &records) {
-                            warn!(
-                                "Failed to append summarizer memories to {}: {}",
-                                path.display(),
-                                e
-                            );
-                        }
-                    }
-                }
-                SummarizerTarget::DurableFile { path, label } => {
-                    // Self-managing backend: no packet takeover, so the digest
-                    // is deliberately not cached. Only the write-path applies,
-                    // routed to the backend's durable file.
-                    if !response.facts.is_empty() {
-                        let created_at = chrono::Utc::now().to_rfc3339();
-                        if let Err(e) = writer::append_facts_to_durable_file(
-                            path,
-                            label,
-                            &response.facts,
-                            session_id,
-                            &created_at,
-                        ) {
-                            warn!(
-                                "Failed to append summarizer facts to {}: {}",
-                                path.display(),
-                                e
-                            );
-                        }
-                    }
-                }
-            },
+        if mode == SummarizerMode::On {
+            store_digest(
+                session_key(session_id, item.cache_key),
+                CachedDigest {
+                    summary: response.summary,
+                },
+            );
         }
     }
+}
+
+pub(super) fn session_key(session_id: &str, key: u64) -> u64 {
+    if session_id.is_empty() {
+        return key;
+    }
+    cache_key_for(&format!("{session_id}/{key}"))
 }
 
 pub fn spawn_session_rollup(
@@ -415,7 +338,9 @@ async fn run_session_rollup(
         return;
     };
     if tail.total_count <= tail.messages.len() {
-        refresh_stale_summary_status(&session_manager, session_id).await;
+        if mode == SummarizerMode::On {
+            refresh_stale_summary_status(&session_manager, session_id).await;
+        }
         return;
     }
 
@@ -448,7 +373,9 @@ async fn run_session_rollup(
             }
         };
         if rows.is_empty() {
-            refresh_stale_summary_status(&session_manager, session_id).await;
+            if mode == SummarizerMode::On {
+                refresh_stale_summary_status(&session_manager, session_id).await;
+            }
             return;
         }
 
@@ -467,6 +394,9 @@ async fn run_session_rollup(
 
         let prompt = rolling_summary_prompt(summary.as_ref(), &rows);
         let Some(response) = worker::summarize(&prompt, &config).await else {
+            if mode == SummarizerMode::Shadow {
+                return;
+            }
             persist_failed_session_summary(
                 &session_manager,
                 session_id,
@@ -479,13 +409,6 @@ async fn run_session_rollup(
         };
 
         if mode == SummarizerMode::Shadow {
-            debug!(
-                target: "gosling::context_mgmt::summarizer",
-                session_id,
-                summary = %response.summary,
-                fact_count = response.facts.len(),
-                "session summary shadow mode: would persist rolling summary"
-            );
             return;
         }
 
@@ -564,7 +487,7 @@ fn rolling_summary_prompt(summary: Option<&SessionSummary>, rows: &[(i64, Messag
         };
         rendered.push_str(&format!(
             "\n[row {row_id} {role}]\n{}\n",
-            message.as_concat_text()
+            message.agent_visible_content().as_concat_text()
         ));
     }
     rendered
@@ -883,7 +806,7 @@ mod tests {
         .await;
 
         assert!(
-            cached_digest(key).is_none(),
+            cached_digest(session_key("session-shadow", key)).is_none(),
             "shadow mode must not replace the packet's summary text"
         );
         assert!(
@@ -893,7 +816,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn on_mode_populates_the_cache_and_writes_memories() {
+    async fn on_mode_scopes_digests_and_never_writes_global_facts() {
         let dir = tempfile::tempdir().unwrap();
         let memory_path = dir.path().join("memories.jsonl");
         let server = mock_server_replying(
@@ -911,7 +834,7 @@ mod tests {
             ),
         ]);
 
-        let key = cache_key_for("on_mode_populates_the_cache_and_writes_memories");
+        let key = cache_key_for("on_mode_scopes_digests_and_never_writes_global_facts");
         let pending = vec![PendingSummary {
             slot: ContextSlot::OlderConversationSummary,
             cache_key: key,
@@ -927,19 +850,37 @@ mod tests {
         )
         .await;
 
-        let digest = cached_digest(key).expect("on mode should cache the worker's digest");
+        let digest = cached_digest(session_key("session-on", key))
+            .expect("on mode should cache the worker's digest");
         assert_eq!(digest.summary, "on-mode digest preserving gosling.toml");
 
-        let contents = std::fs::read_to_string(&memory_path).unwrap();
-        assert!(contents.contains("config lives in gosling.toml"));
-        assert!(contents.contains("session-on"));
+        assert!(cached_digest(session_key("other-session", key)).is_none());
+        assert!(!memory_path.exists());
+    }
+
+    #[test]
+    fn shadow_caps_writes_without_disabling_standalone_rollups() {
+        use crate::context_mgmt::ContextManagerMode;
+        assert_eq!(
+            SummarizerMode::On.for_context(ContextManagerMode::Shadow),
+            SummarizerMode::Shadow
+        );
+        assert_eq!(
+            SummarizerMode::On.for_context(ContextManagerMode::Off),
+            SummarizerMode::On
+        );
+        assert_eq!(
+            SummarizerMode::Off.for_context(ContextManagerMode::Shadow),
+            SummarizerMode::Off
+        );
     }
 
     #[tokio::test]
-    async fn on_mode_self_managing_backend_routes_facts_to_durable_file_and_skips_cache() {
+    async fn provider_owned_context_preserves_instruction_files() {
         let dir = tempfile::tempdir().unwrap();
         let memory_path = dir.path().join("memories.jsonl");
         let durable_path = dir.path().join("AGENTS.md");
+        std::fs::write(&durable_path, "user guidance").unwrap();
         let server = mock_server_replying(
             r#"{"summary": "on-mode digest", "facts": [{"content": "prefers AGENTS.md convention", "type": "preference", "confidence": 0.9}]}"#,
         )
@@ -955,9 +896,7 @@ mod tests {
             ),
         ]);
 
-        let key = cache_key_for(
-            "on_mode_self_managing_backend_routes_facts_to_durable_file_and_skips_cache",
-        );
+        let key = cache_key_for("provider_owned_context_preserves_instruction_files");
         let pending = vec![PendingSummary {
             slot: ContextSlot::OlderConversationSummary,
             cache_key: key,
@@ -982,12 +921,12 @@ mod tests {
         );
         assert!(
             !memory_path.exists(),
-            "facts route to the durable file, not memories.jsonl"
+            "provider-owned contexts cannot write shared memory"
         );
-        let durable = std::fs::read_to_string(&durable_path).unwrap();
-        assert!(durable.contains("## Gosling extracted memory"));
-        assert!(durable.contains("prefers AGENTS.md convention"));
-        assert!(durable.contains("session-selfmanaging"));
+        assert_eq!(
+            std::fs::read_to_string(durable_path).unwrap(),
+            "user guidance"
+        );
     }
 
     #[tokio::test]
@@ -1023,7 +962,8 @@ mod tests {
         )
         .await;
 
-        let digest = cached_digest(key).expect("summary should still be cached");
+        let digest = cached_digest(session_key("session-empty-facts", key))
+            .expect("summary should still be cached");
         assert_eq!(digest.summary, "nothing durable here");
         assert!(
             !memory_path.exists(),
@@ -1059,7 +999,7 @@ mod tests {
         .await;
 
         assert!(
-            cached_digest(key).is_none(),
+            cached_digest(session_key("session-malformed", key)).is_none(),
             "malformed JSON must not be cached; the truncation stub stays the fallback"
         );
     }
@@ -1102,6 +1042,6 @@ mod tests {
         )
         .await;
 
-        assert!(cached_digest(key).is_none());
+        assert!(cached_digest(session_key("session-timeout", key)).is_none());
     }
 }

@@ -388,11 +388,11 @@ impl WorkspaceReadScope {
         })
     }
 
-    pub(crate) fn read_text(
+    pub(crate) fn read_source(
         &self,
-        request: ReadTextRequest,
+        request: &ReadTextRequest,
         cancel: &CancellationToken,
-    ) -> Result<ReadTextResult, WorkspaceAccessError> {
+    ) -> Result<(String, String, bool), WorkspaceAccessError> {
         let root = self.root(&request.root_id)?;
         let path = validate_relative_path(&request.path)?;
         if path.segments.is_empty() {
@@ -420,6 +420,15 @@ impl WorkspaceReadScope {
         }
         let redacted_text = redact_secrets(text);
         let redacted = redacted_text != text;
+        Ok((redacted_text, content_sha256, redacted))
+    }
+
+    pub(crate) fn read_text(
+        &self,
+        request: ReadTextRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ReadTextResult, WorkspaceAccessError> {
+        let (redacted_text, content_sha256, redacted) = self.read_source(&request, cancel)?;
         let total_chars = redacted_text.chars().count();
         let offset = request.offset_chars.unwrap_or(0);
         if offset > total_chars {
@@ -442,7 +451,7 @@ impl WorkspaceReadScope {
         let end = offset + page.chars().count();
         Ok(ReadTextResult {
             notice: UNTRUSTED_NOTICE,
-            path: logical_display(&path.logical),
+            path: logical_display(&validate_relative_path(&request.path)?.logical),
             offset,
             end,
             total_chars,

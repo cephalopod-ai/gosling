@@ -31,8 +31,7 @@ pub struct ContextBuildRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextStrategy {
-    /// Everything fit within budget once clearly low-value blocks (duplicates,
-    /// stale failed attempts) were dropped; nothing needed summarizing.
+    /// Everything fit after removing redundant successful exchanges.
     FullContext,
     /// Older conversation and/or long tool output had to be summarized to fit
     /// the budget.
@@ -84,6 +83,10 @@ pub struct ContextPacketMetadata {
     /// the only [`super::memory::MemorySource`] is the no-op one; a real
     /// backend flips this by returning items from `retrieve`.
     pub retrieved_memory_empty: bool,
+    pub diagnostic_count: usize,
+    pub repeated_operations: usize,
+    pub reduced_observations: usize,
+    pub recovery_requests: usize,
     /// Blocks that got the naive truncation-stub summary because no cached
     /// digest was available for them (see [`super::summarizer`]). Excluded
     /// from the packet's own JSON telemetry (it can carry the full raw
@@ -115,6 +118,7 @@ const RETRIEVED_MEMORY_HEADER: &str = "[Retrieved memory — context recalled fr
 /// `GOSLING_SUMMARIZER=on`, so this always falls back to the truncation stub
 /// — unchanged from Slice 1 — when the summarizer is off or in shadow mode.
 fn summarize_group(
+    digest_session: Option<&str>,
     slot: ContextSlot,
     blocks: &[ContextBlock],
     token_counter: &TokenCounter,
@@ -129,12 +133,15 @@ fn summarize_group(
     let rendered: Vec<String> = blocks
         .iter()
         .flat_map(|b| b.messages.iter())
-        .map(super::format_message_for_compacting)
+        .map(|m| super::format_message_for_compacting(&m.agent_visible_content()))
         .collect();
-    let joined = rendered.join("\n");
+    let joined = gosling_providers::secret_redaction::redact_secrets(&rendered.join("\n"));
     let cache_key = super::summarizer::cache_key_for(&joined);
 
-    let (summary_text, pending) = match super::summarizer::cached_digest(cache_key) {
+    let cached = digest_session.and_then(|id| {
+        super::summarizer::cached_digest(super::summarizer::session_key(id, cache_key))
+    });
+    let (summary_text, pending) = match cached {
         Some(digest) => (
             format!(
                 "[Context Manager summary of {} earlier message(s)]: {}",
@@ -162,10 +169,20 @@ fn summarize_group(
         }
     };
 
+    let mut summary_text = summary_text;
+    let source_messages = || blocks.iter().flat_map(|b| b.messages.iter());
+    if slot == ContextSlot::SummarizedToolResults {
+        summary_text.push_str(&super::observation::diagnostics(source_messages(), 2048));
+    }
     let summary_tokens = token_counter.count_tokens(&summary_text);
+    let metadata = if source_messages().any(|m| m.metadata.imported_untrusted) {
+        MessageMetadata::agent_only().with_imported_untrusted()
+    } else {
+        MessageMetadata::agent_only()
+    };
     let message = Message::user()
         .with_text(summary_text)
-        .with_metadata(MessageMetadata::agent_only());
+        .with_metadata(metadata);
 
     let block = ContextBlock {
         slot,
@@ -189,6 +206,7 @@ fn summarize_group(
 /// summary block appended to `result`, then clears the run. No-op if `run`
 /// is empty.
 fn flush_medium_run(
+    digest_session: Option<&str>,
     run: &mut Vec<ContextBlock>,
     result: &mut Vec<ContextBlock>,
     summarized_blocks: &mut Vec<ContextSummaryRecord>,
@@ -198,7 +216,8 @@ fn flush_medium_run(
     let Some(first) = run.first() else {
         return;
     };
-    let (summary, record, pending) = summarize_group(first.slot, run, token_counter);
+    let (summary, record, pending) =
+        summarize_group(digest_session, first.slot, run, token_counter);
     summarized_blocks.push(record);
     if let Some(pending) = pending {
         pending_summaries.push(pending);
@@ -224,6 +243,29 @@ impl ContextManager {
         request: ContextBuildRequest,
         token_counter: &TokenCounter,
     ) -> ContextPacket {
+        Self::build_scoped(request, token_counter, Some(""), "")
+    }
+
+    pub(crate) async fn build_for_session(
+        request: ContextBuildRequest,
+        digest_session: Option<&str>,
+        working_dir: &std::path::Path,
+    ) -> Result<ContextPacket, String> {
+        let counter = crate::token_counter::shared_token_counter().await?;
+        Ok(Self::build_scoped(
+            request,
+            &counter,
+            digest_session,
+            &working_dir.to_string_lossy(),
+        ))
+    }
+
+    fn build_scoped(
+        request: ContextBuildRequest,
+        token_counter: &TokenCounter,
+        digest_session: Option<&str>,
+        scope: &str,
+    ) -> ContextPacket {
         let ContextBuildRequest {
             system_prompt,
             project_instructions,
@@ -244,10 +286,36 @@ impl ContextManager {
 
         let policy = ContextBudgetPolicy::new(context_limit, reserved_response_tokens);
         let mut blocks =
-            selector::classify_blocks(&conversation_messages, token_counter, context_limit);
+            selector::classify_scoped(&conversation_messages, token_counter, context_limit, scope);
 
-        // Unconditionally drop clearly low-value blocks (duplicates, stale
-        // failed attempts) — these never add value regardless of budget.
+        let diagnostic_count = blocks
+            .iter()
+            .filter(|b| b.reason.as_deref() == Some("diagnostic"))
+            .count();
+        let repeated_operations = blocks
+            .iter()
+            .filter(|b| b.priority == ContextPriority::Low)
+            .count()
+            / 2;
+        let count_responses = |messages: &[Message]| {
+            messages
+                .iter()
+                .filter(|m| m.is_agent_visible())
+                .flat_map(|m| &m.content)
+                .filter_map(|c| c.as_tool_response())
+                .count()
+        };
+        let recovery_requests = conversation_messages
+            .iter()
+            .filter(|m| m.is_agent_visible())
+            .flat_map(|m| &m.content)
+            .filter_map(|c| c.as_tool_request())
+            .filter(|r| {
+                r.tool_call
+                    .as_ref()
+                    .is_ok_and(|c| c.name == "session_read_tool_output")
+            })
+            .count();
         let mut dropped_totals: HashMap<(ContextSlot, String), (usize, usize)> = HashMap::new();
         blocks.retain(|b| {
             if b.priority == ContextPriority::Low {
@@ -359,6 +427,7 @@ impl ContextManager {
                 if block.priority == ContextPriority::Medium {
                     if run.last().is_some_and(|b| b.slot != block.slot) {
                         flush_medium_run(
+                            digest_session,
                             &mut run,
                             &mut result,
                             &mut summarized_blocks,
@@ -369,6 +438,7 @@ impl ContextManager {
                     run.push(block);
                 } else {
                     flush_medium_run(
+                        digest_session,
                         &mut run,
                         &mut result,
                         &mut summarized_blocks,
@@ -379,6 +449,7 @@ impl ContextManager {
                 }
             }
             flush_medium_run(
+                digest_session,
                 &mut run,
                 &mut result,
                 &mut summarized_blocks,
@@ -452,7 +523,7 @@ impl ContextManager {
             .chain(final_blocks.into_iter().flat_map(|b| b.messages))
             .collect();
 
-        // The selector drops duplicate/stale tool exchanges as request +
+        // The selector drops redundant successful lookups as request +
         // response pairs, but this repair pass stays as the safety net for
         // anything it can't see (e.g. a request sharing a message with other
         // content, or pairing broken in the input itself) — the packet must
@@ -467,6 +538,8 @@ impl ContextManager {
         }
         let messages = fixed.messages().clone();
 
+        let reduced_observations =
+            count_responses(&conversation_messages).saturating_sub(count_responses(&messages));
         ContextPacket {
             system_prompt: final_system_prompt,
             messages,
@@ -480,6 +553,10 @@ impl ContextManager {
                 dropped_blocks,
                 summarized_blocks,
                 retrieved_memory_empty,
+                diagnostic_count,
+                repeated_operations,
+                reduced_observations,
+                recovery_requests,
                 pending_summaries,
             },
         }
@@ -1002,6 +1079,26 @@ mod tests {
             "A faithful digest preserving gosling.toml and the UUIDv7 key decision.".to_string(),
         );
 
+        for session in [None, Some("another-session")] {
+            let packet = ContextManager::build_scoped(
+                ContextBuildRequest {
+                    system_prompt: "system".into(),
+                    project_instructions: None,
+                    conversation_messages: messages.clone(),
+                    context_limit: 2_000,
+                    reserved_response_tokens: 200,
+                    retrieved_memory: vec![],
+                },
+                &tc,
+                session,
+                "",
+            );
+            assert!(packet
+                .messages
+                .iter()
+                .all(|m| !m.as_concat_text().contains("UUIDv7")));
+            assert!(!packet.metadata.pending_summaries.is_empty());
+        }
         let second_packet = build(&tc, "system", None, messages, 2_000, 200);
         let summary_text = second_packet
             .messages
