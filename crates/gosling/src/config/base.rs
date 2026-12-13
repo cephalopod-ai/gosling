@@ -283,8 +283,14 @@ pub struct Config {
     config_paths: Vec<PathBuf>,
     secrets: SecretStorage,
     guard: Mutex<()>,
-    secrets_cache: Arc<Mutex<Option<HashMap<String, Value>>>>,
+    secrets_cache: Arc<Mutex<Option<SecretSnapshot>>>,
     param_cache: Mutex<Option<ConfigSnapshot>>,
+}
+
+struct SecretSnapshot {
+    values: HashMap<String, Value>,
+    #[cfg(feature = "system-keyring")]
+    from_fallback: bool,
 }
 
 enum SecretStorage {
@@ -675,6 +681,32 @@ impl Config {
         self.write_path().to_string_lossy().to_string()
     }
 
+    pub fn secret_storage_label(&self) -> &'static str {
+        match &self.secrets {
+            #[cfg(feature = "system-keyring")]
+            SecretStorage::Keyring { .. } if KEYRING_RUNTIME_DISABLED.load(Ordering::Relaxed) => {
+                "Local file (keyring unavailable)"
+            }
+            #[cfg(feature = "system-keyring")]
+            SecretStorage::Keyring { .. } if Self::require_keyring() => "System keyring (required)",
+            #[cfg(feature = "system-keyring")]
+            SecretStorage::Keyring { .. }
+                if lock_ignoring_poison(&self.secrets_cache)
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.from_fallback) =>
+            {
+                "Local file (no keyring entry)"
+            }
+            #[cfg(feature = "system-keyring")]
+            SecretStorage::Keyring { .. } if Self::secrets_file_path().exists() => {
+                "System keyring · local fallback file also present"
+            }
+            #[cfg(feature = "system-keyring")]
+            SecretStorage::Keyring { .. } => "System keyring",
+            SecretStorage::File { .. } => "Local file",
+        }
+    }
+
     /// Where secrets are stored, for messages shown to the user. Secrets never
     /// go to the file `path()` names.
     pub fn secret_storage_location(&self) -> String {
@@ -961,14 +993,31 @@ impl Config {
         }
     }
 
+    fn require_keyring() -> bool {
+        matches!(
+            env::var("GOSLING_REQUIRE_KEYRING").as_deref(),
+            Ok("1" | "true")
+        )
+    }
+
+    fn enforce_secret_storage(&self) -> Result<(), ConfigError> {
+        if Self::require_keyring() && matches!(&self.secrets, SecretStorage::File { .. }) {
+            return Err(ConfigError::KeyringError("GOSLING_REQUIRE_KEYRING forbids file storage. Enable system keyring support and unset GOSLING_DISABLE_KEYRING.".into()));
+        }
+        Ok(())
+    }
+
     pub fn all_secrets(&self) -> Result<HashMap<String, Value>, ConfigError> {
+        self.enforce_secret_storage()?;
         let mut cache = lock_ignoring_poison(&self.secrets_cache);
 
         let values = if let Some(ref cached_secrets) = *cache {
-            cached_secrets.clone()
+            cached_secrets.values.clone()
         } else {
             tracing::debug!("secrets cache miss, fetching from storage");
 
+            #[cfg(feature = "system-keyring")]
+            let mut from_fallback = false;
             let loaded = match &self.secrets {
                 #[cfg(feature = "system-keyring")]
                 SecretStorage::Keyring { service } => {
@@ -981,12 +1030,14 @@ impl Config {
                             values
                         }
                         Err(ConfigError::FallbackToFileStorage) => {
+                            from_fallback = Self::secrets_file_path().exists();
                             self.fallback_to_file_storage()?
                         }
                         Err(ConfigError::KeyringError(msg))
                             if msg.contains("No entry found")
                                 || msg.contains("No matching entry found") =>
                         {
+                            from_fallback = Self::secrets_file_path().exists();
                             self.fallback_to_file_storage()?
                         }
                         Err(e) => return Err(e),
@@ -995,7 +1046,11 @@ impl Config {
                 SecretStorage::File { path } => self.read_secrets_from_file(path)?,
             };
 
-            *cache = Some(loaded.clone());
+            *cache = Some(SecretSnapshot {
+                values: loaded.clone(),
+                #[cfg(feature = "system-keyring")]
+                from_fallback,
+            });
             loaded
         };
 
@@ -1288,6 +1343,7 @@ impl Config {
     }
 
     fn write_all_secrets(&self, values: &HashMap<String, Value>) -> Result<(), ConfigError> {
+        self.enforce_secret_storage()?;
         match &self.secrets {
             #[cfg(feature = "system-keyring")]
             SecretStorage::Keyring { service } => {
@@ -1462,12 +1518,25 @@ impl Config {
     #[cfg(feature = "system-keyring")]
     fn fallback_to_file_storage(&self) -> Result<HashMap<String, Value>, ConfigError> {
         let path = Self::secrets_file_path();
+        if Self::require_keyring() {
+            if KEYRING_RUNTIME_DISABLED.load(Ordering::Relaxed) || path.exists() {
+                return Err(ConfigError::KeyringError(
+                    "Keyring unavailable or missing entry. File fallback is disabled.".into(),
+                ));
+            }
+            return Ok(HashMap::new());
+        }
         self.read_secrets_from_file(&path)
     }
 
     /// Write secrets to file storage (used for fallback)
     #[cfg(feature = "system-keyring")]
     fn write_secrets_to_file(&self, values: &HashMap<String, Value>) -> Result<(), ConfigError> {
+        if Self::require_keyring() {
+            return Err(ConfigError::KeyringError(
+                "Keyring unavailable. File fallback is disabled.".into(),
+            ));
+        }
         std::fs::create_dir_all(Paths::config_dir())?;
         let path = Self::secrets_file_path();
         let yaml_value = serde_yaml::to_string(values)?;
@@ -1511,6 +1580,11 @@ impl Config {
     ) -> Result<T, ConfigError> {
         if self.is_keyring_availability_error(&keyring_err.to_string()) {
             KEYRING_RUNTIME_DISABLED.store(true, Ordering::Relaxed);
+            if Self::require_keyring() {
+                return Err(ConfigError::KeyringError(
+                    "Keyring unavailable. File fallback is disabled.".into(),
+                ));
+            }
             tracing::warn!("Keyring unavailable. Using file storage for secrets.");
 
             if let Some(values) = fallback_values {

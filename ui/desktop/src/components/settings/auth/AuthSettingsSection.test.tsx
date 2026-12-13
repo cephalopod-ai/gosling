@@ -67,6 +67,22 @@ describe('AuthSettingsSection', () => {
     mockedAddCustomProviderSecret.mockResolvedValue(undefined);
   });
 
+  it('distinguishes a failed read from empty storage and explains environment overrides', async () => {
+    const user = userEvent.setup();
+    mockedListProviderSecrets
+      .mockRejectedValueOnce(new Error('locked'))
+      .mockResolvedValueOnce([
+        { ...providerSecret, environmentOverride: true, storageDetail: 'System keyring' },
+      ]);
+    renderSection();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load');
+    expect(
+      screen.queryByText('No locally stored provider credentials were found.')
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Environment overrides System keyring')).toBeVisible();
+  });
+
   it('renders an empty state when no credentials are stored', async () => {
     renderSection();
 

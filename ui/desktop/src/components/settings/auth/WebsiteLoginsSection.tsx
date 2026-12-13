@@ -22,7 +22,7 @@ const i18n = defineMessages({
   description: {
     id: 'websiteLogins.description',
     defaultMessage:
-      'Save a website with its username and password so gosling can sign in for you. The agent sees the website and username, never the password: gosling fills the password in itself, asking first unless you are in Auto mode.',
+      'Use an HTTPS login URL without query parameters. Share a login from chat authentication to let the agent see its name and site. Each password use needs your approval, including in Auto mode.',
   },
   add: {
     id: 'websiteLogins.add',
@@ -132,7 +132,28 @@ interface LoginFormState {
 
 const EMPTY_FORM: LoginFormState = { name: '', url: '', username: '', password: '' };
 
+function loginUrlError(input: string, existing?: WebsiteLoginDto): string | null {
+  if (!input.trim()) return null;
+  try {
+    const url = new URL(input);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) {
+      return 'Use HTTPS. HTTP is only available for local sign-in.';
+    }
+    if (url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
+      return 'Remove embedded credentials, query parameters and fragments.';
+    }
+    if (existing && new URL(existing.url).origin !== url.origin) {
+      return 'Add a new login to use a different site, protocol or port.';
+    }
+  } catch {
+    return 'Enter a complete website URL.';
+  }
+  return null;
+}
+
 interface LoginFormProps {
+  existing?: WebsiteLoginDto;
   form: LoginFormState;
   isSubmitting: boolean;
   onChange: (form: LoginFormState) => void;
@@ -140,21 +161,22 @@ interface LoginFormProps {
   onCancel: () => void;
 }
 
-function LoginForm({ form, isSubmitting, onChange, onSubmit, onCancel }: LoginFormProps) {
+function LoginForm({ form, existing, isSubmitting, onChange, onSubmit, onCancel }: LoginFormProps) {
   const intl = useIntl();
-  const isEditing = form.id !== undefined;
   const fieldId = (field: string) => `website-login-${form.id ?? 'new'}-${field}`;
+  const urlError = loginUrlError(form.url, existing);
   const canSubmit =
+    !urlError &&
     form.name.trim() !== '' &&
     form.url.trim() !== '' &&
     form.username.trim() !== '' &&
-    (isEditing || form.password !== '');
+    (existing?.hasPassword || form.password !== '');
 
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        onSubmit();
+        if (canSubmit && !isSubmitting) onSubmit();
       }}
       className="space-y-3 rounded-lg border border-border-primary bg-background-secondary p-3"
       data-testid="website-login-form"
@@ -182,7 +204,13 @@ function LoginForm({ form, isSubmitting, onChange, onSubmit, onCancel }: LoginFo
             value={form.url}
             onChange={(event) => onChange({ ...form, url: event.target.value })}
             placeholder={intl.formatMessage(i18n.urlPlaceholder)}
+            aria-invalid={!!urlError}
           />
+          {urlError && (
+            <p role="alert" className="text-xs text-red-600">
+              {urlError}
+            </p>
+          )}
         </div>
         <div className="space-y-1">
           <label htmlFor={fieldId('username')} className="text-xs font-medium text-text-primary">
@@ -204,7 +232,9 @@ function LoginForm({ form, isSubmitting, onChange, onSubmit, onCancel }: LoginFo
             type="password"
             value={form.password}
             onChange={(event) => onChange({ ...form, password: event.target.value })}
-            placeholder={isEditing ? intl.formatMessage(i18n.passwordKeepPlaceholder) : undefined}
+            placeholder={
+              existing?.hasPassword ? intl.formatMessage(i18n.passwordKeepPlaceholder) : undefined
+            }
             autoComplete="new-password"
           />
         </div>
@@ -217,7 +247,13 @@ function LoginForm({ form, isSubmitting, onChange, onSubmit, onCancel }: LoginFo
             intl.formatMessage(i18n.save)
           )}
         </Button>
-        <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={isSubmitting}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCancel}
+          disabled={isSubmitting}
+        >
           {intl.formatMessage(i18n.cancel)}
         </Button>
       </div>
@@ -228,6 +264,7 @@ function LoginForm({ form, isSubmitting, onChange, onSubmit, onCancel }: LoginFo
 export default function WebsiteLoginsSection() {
   const intl = useIntl();
   const [logins, setLogins] = useState<WebsiteLoginDto[]>([]);
+  const [readFailed, setReadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<LoginFormState | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -235,12 +272,13 @@ export default function WebsiteLoginsSection() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const loadLogins = useCallback(async () => {
+    setReadFailed(false);
     setLoading(true);
     try {
       setLogins(await listWebsiteLogins());
     } catch {
       toast.error(intl.formatMessage(i18n.failedToLoad));
-      setLogins([]);
+      setReadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -334,6 +372,13 @@ export default function WebsiteLoginsSection() {
               <Loader2 className="h-4 w-4 animate-spin" />
               {intl.formatMessage(i18n.loading)}
             </div>
+          ) : readFailed ? (
+            <div role="alert" className="flex items-center justify-between gap-3 py-4 text-sm">
+              {intl.formatMessage(i18n.failedToLoad)}
+              <Button variant="outline" size="sm" onClick={() => void loadLogins()}>
+                Retry
+              </Button>
+            </div>
           ) : logins.length === 0 ? (
             !isAdding && (
               <div className="py-6 text-sm text-text-secondary">
@@ -345,6 +390,7 @@ export default function WebsiteLoginsSection() {
               form?.id === login.id ? (
                 <LoginForm
                   key={login.id}
+                  existing={login}
                   form={form}
                   isSubmitting={isSubmitting}
                   onChange={setForm}

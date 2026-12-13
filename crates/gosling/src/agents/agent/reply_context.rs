@@ -42,10 +42,12 @@ impl Agent {
         )));
 
         tool_inspection_manager.add_inspector(Box::new(
-            crate::permission::SkillAuthorityInspector::new(session_manager),
+            crate::permission::SkillAuthorityInspector::new(session_manager.clone()),
         ));
 
-        tool_inspection_manager.add_inspector(Box::new(crate::permission::WebsiteLoginInspector));
+        tool_inspection_manager.add_inspector(Box::new(crate::permission::WebsiteLoginInspector(
+            session_manager,
+        )));
 
         tool_inspection_manager.add_inspector(Box::new(RepetitionInspector::new(Some(3))));
 

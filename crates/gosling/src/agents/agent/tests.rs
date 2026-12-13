@@ -1070,7 +1070,7 @@ async fn authentication_disconnect_blocks_provider_restoration_and_direct_update
         ..Default::default()
     };
     assert!(agent
-        .set_session_credential_profile(&session.id, Some(replacement))
+        .set_session_credential_profile(&session.id, Some(replacement), false)
         .await
         .is_err());
     assert_eq!(agent.provider().await?.get_name(), "mode-recording");
@@ -1081,7 +1081,7 @@ async fn authentication_disconnect_blocks_provider_restoration_and_direct_update
         .is_none());
 
     agent
-        .set_session_credential_profile(&session.id, None)
+        .set_session_credential_profile(&session.id, None, false)
         .await?;
     let disconnected = sessions.get_session(&session.id, false).await?;
     assert!(

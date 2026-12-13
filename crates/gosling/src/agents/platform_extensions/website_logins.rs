@@ -17,10 +17,11 @@ const LIST_TOOL_NAME: &str = "list";
 
 pub struct WebsiteLoginsClient {
     info: InitializeResult,
+    sessions: std::sync::Arc<crate::session::SessionManager>,
 }
 
 impl WebsiteLoginsClient {
-    pub fn new(_context: PlatformExtensionContext) -> Result<Self> {
+    pub fn new(context: PlatformExtensionContext) -> Result<Self> {
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
                 Implementation::new(EXTENSION_NAME.to_string(), "1.0.0".to_string())
@@ -28,27 +29,36 @@ impl WebsiteLoginsClient {
             )
             .with_instructions(
                 indoc! {r#"
-                The user can save website logins (name, website URL, username, password) in
+                The user can share a website login with this chat from
                 Gosling's credentials. List them to find the account for a site you need to
                 sign in to.
 
                 You never see a saved password. Wherever the password belongs in a tool call
                 (for example the value typed into a browser password field), write the
                 login's placeholder exactly, such as {{login:Work GitHub}}. Gosling inserts
-                the password (asking the user first unless they are in Auto mode) and
+                the password only after explicit approval for a call declaring the matching URL and
                 removes it from the tool's output. Use a placeholder only on the website it belongs to, never
                 ask the user for a saved password, and never try to reveal one.
             "#}
                 .to_string(),
             );
-        Ok(Self { info })
+        Ok(Self {
+            info,
+            sessions: context.session_manager,
+        })
     }
 
-    fn list_logins() -> Result<Vec<Content>, String> {
-        let logins = website_logins::list().map_err(|error| error.to_string())?;
+    async fn list_logins(&self, session_id: &str) -> Result<Vec<Content>, String> {
+        let session = self
+            .sessions
+            .get_session(session_id, false)
+            .await
+            .map_err(|error| error.to_string())?;
+        let logins = website_logins::shared_logins(&session.extension_data)
+            .map_err(|error| error.to_string())?;
         if logins.is_empty() {
             return Ok(vec![Content::text(
-                "No website logins are saved. The user can add one in Settings > Credentials.",
+                "No eligible login shared. Save one in Settings > Connections and share it in chat authentication.",
             )]);
         }
         let with_password =
@@ -58,8 +68,7 @@ impl WebsiteLoginsClient {
             .map(|login| {
                 json!({
                     "name": login.name,
-                    "url": login.url,
-                    "username": login.username,
+                    "origin": login.safe_origin().ok(),
                     "password_placeholder": login.placeholder(),
                     "password_saved": with_password.contains(&login.id),
                 })
@@ -73,8 +82,7 @@ impl WebsiteLoginsClient {
         vec![Tool::new(
             LIST_TOOL_NAME.to_string(),
             indoc! {r#"
-                List the website logins the user saved: each login's name, website URL,
-                username, and the placeholder to write wherever its password is needed.
+                List the names, origins and password placeholders shared with this chat.
             "#}
             .to_string(),
             json!({"type": "object", "properties": {}})
@@ -109,13 +117,13 @@ impl McpClientTrait for WebsiteLoginsClient {
 
     async fn call_tool(
         &self,
-        _ctx: &ToolCallContext,
+        ctx: &ToolCallContext,
         name: &str,
         _arguments: Option<JsonObject>,
         _cancellation_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let content = match name {
-            LIST_TOOL_NAME => Self::list_logins(),
+            LIST_TOOL_NAME => self.list_logins(&ctx.session_id).await,
             _ => Err(format!("Unknown tool: {name}")),
         };
         match content {

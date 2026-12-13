@@ -20,7 +20,14 @@ fn provider_secret_to_dto(secret: provider_secrets::ProviderSecret) -> ProviderS
         provider_secrets::ProviderSecretStatus::Expired => ProviderSecretStatusDto::Expired,
         provider_secrets::ProviderSecretStatus::Unknown => ProviderSecretStatusDto::Unknown,
     };
+    let is_store = matches!(storage, ProviderSecretStorageDto::SecretStore);
     ProviderSecretDto {
+        environment_override: is_store && std::env::var(secret.name.to_uppercase()).is_ok(),
+        storage_detail: if is_store {
+            Config::global().secret_storage_label().into()
+        } else {
+            "Provider cache".into()
+        },
         id: secret.id,
         provider: secret.provider,
         provider_display_name: secret.provider_display_name,

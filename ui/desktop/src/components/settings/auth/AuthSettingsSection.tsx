@@ -25,7 +25,8 @@ const i18n = defineMessages({
   },
   description: {
     id: 'authSettings.description',
-    defaultMessage: 'Manage provider credentials stored locally by gosling.',
+    defaultMessage:
+      'App defaults and named values. The environment can override a saved key. A chat profile can select a different account.',
   },
   loading: {
     id: 'authSettings.loading',
@@ -107,7 +108,7 @@ const i18n = defineMessages({
   addCredentialDescription: {
     id: 'authSettings.addCredentialDescription',
     defaultMessage:
-      'Store an API key, password, or login the same way you would in a .env file. To configure an AI model provider instead, use Models > Configure providers.',
+      'Save a named value for tools that request this key. This does not export it to your shell or insert it into prompts. For a private tool credential, use Connect tools.',
   },
   nameLabel: {
     id: 'authSettings.nameLabel',
@@ -147,7 +148,11 @@ function storageLabel(secret: ProviderSecretDto, intl: ReturnType<typeof useIntl
   if (secret.storage === 'provider_cache') {
     return intl.formatMessage(i18n.storageProviderCache);
   }
-  return intl.formatMessage(i18n.storageSecretStore);
+  if (secret.environmentOverride)
+    return secret.hasSecret
+      ? 'Environment overrides ' + (secret.storageDetail || 'saved value')
+      : 'Environment only';
+  return secret.storageDetail || intl.formatMessage(i18n.storageSecretStore);
 }
 
 function expiryLabel(secret: ProviderSecretDto, intl: ReturnType<typeof useIntl>) {
@@ -173,6 +178,7 @@ export default function AuthSettingsSection() {
   const intl = useIntl();
   const { currentProvider } = useModelAndProvider();
   const [secrets, setSecrets] = useState<ProviderSecretDto[]>([]);
+  const [readFailed, setReadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [configuringId, setConfiguringId] = useState<string | null>(null);
@@ -184,13 +190,14 @@ export default function AuthSettingsSection() {
   const [isSubmittingCredential, setIsSubmittingCredential] = useState(false);
 
   const loadSecrets = useCallback(async () => {
+    setReadFailed(false);
     setLoading(true);
     try {
       const secrets = await acpListProviderSecrets();
       setSecrets(secrets);
     } catch {
       toast.error(intl.formatMessage(i18n.failedToLoad));
-      setSecrets([]);
+      setReadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -261,6 +268,17 @@ export default function AuthSettingsSection() {
       return;
     }
 
+    if (secrets.some((secret) => secret.name === name)) {
+      const response = await window.electron.showMessageBox({
+        type: 'warning',
+        title: 'Replace named credential',
+        buttons: ['Cancel', 'Replace'],
+        defaultId: 0,
+        message:
+          'This can affect every tool using this shared name. Environment overrides will remain in effect.',
+      });
+      if (response.response !== 1) return;
+    }
     setAddCredentialError(null);
     setIsSubmittingCredential(true);
     try {
@@ -295,7 +313,7 @@ export default function AuthSettingsSection() {
               size="sm"
               className="gap-2 self-start"
               onClick={() => setIsAddingCredential(true)}
-              disabled={isAddingCredential}
+              disabled={isAddingCredential || loading || readFailed}
             >
               <Plus className="h-4 w-4" />
               {intl.formatMessage(i18n.addCredential)}
@@ -379,6 +397,13 @@ export default function AuthSettingsSection() {
               <Loader2 className="h-4 w-4 animate-spin" />
               {intl.formatMessage(i18n.loading)}
             </div>
+          ) : readFailed ? (
+            <div role="alert" className="flex items-center justify-between gap-3 py-4 text-sm">
+              {intl.formatMessage(i18n.failedToLoad)}
+              <Button variant="outline" size="sm" onClick={() => void loadSecrets()}>
+                Retry
+              </Button>
+            </div>
           ) : secrets.length === 0 ? (
             <div className="py-6 text-sm text-text-secondary">{intl.formatMessage(i18n.empty)}</div>
           ) : (
@@ -394,6 +419,9 @@ export default function AuthSettingsSection() {
                       <h3 className="text-sm font-medium text-text-primary">
                         {secret.providerDisplayName}
                       </h3>
+                      {secret.provider === currentProvider && (
+                        <span className="text-xs text-text-secondary">Default provider</span>
+                      )}
                       <span className="rounded border border-border-primary bg-background-secondary px-2 py-0.5 text-xs text-text-secondary">
                         {storageLabel(secret, intl)}
                       </span>
@@ -408,6 +436,12 @@ export default function AuthSettingsSection() {
                     <p className="mt-1 break-all font-mono text-xs text-text-secondary">
                       {secret.name}
                     </p>
+                    {secret.environmentOverride && (
+                      <p className="mt-1 text-xs text-text-secondary">
+                        Change the variable in the backend environment and restart that process to
+                        use a different value.
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 self-start sm:self-auto">
                     {secret.canConfigure && secret.configureProvider && (
@@ -467,7 +501,13 @@ export default function AuthSettingsSection() {
               })
             : ''
         }
-        detail={isActiveProvider ? intl.formatMessage(i18n.activeProviderWarning) : undefined}
+        detail={
+          secretToDelete?.environmentOverride
+            ? 'Removing the saved copy leaves the environment value in effect.'
+            : isActiveProvider
+              ? intl.formatMessage(i18n.activeProviderWarning)
+              : undefined
+        }
         onConfirm={confirmDelete}
         onCancel={() => setSecretToDelete(null)}
         confirmLabel={intl.formatMessage(i18n.delete)}

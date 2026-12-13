@@ -1159,6 +1159,14 @@ impl GoslingAcpAgent {
         self.on_authentication_read(req.target).await
     }
 
+    #[custom_method(AuthenticationWebsiteSetRequest)]
+    async fn dispatch_authentication_website_set(
+        &self,
+        req: AuthenticationWebsiteSetRequest,
+    ) -> Result<AuthenticationResponse, agent_client_protocol::Error> {
+        self.on_authentication_website_set(req).await
+    }
+
     #[custom_method(AuthenticationProviderSetRequest)]
     async fn dispatch_authentication_provider_set(
         &self,

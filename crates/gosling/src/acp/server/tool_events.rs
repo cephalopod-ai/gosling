@@ -426,7 +426,7 @@ impl GoslingAcpAgent {
             serde_json::json!({
                 "gosling": {
                     "toolCall": { "toolName": presentation::project_identifier(&tool_name) },
-                    "permission": { "domain": domain, "folder": folder },
+                    "permission": { "domain": domain, "folder": folder, "requiresUserInteraction": is_security_prompt },
                 }
             })
             .as_object()

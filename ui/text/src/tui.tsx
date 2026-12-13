@@ -22,7 +22,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { PROTOCOL_VERSION, ndJsonStream } from "@agentclientprotocol/sdk";
-import { GoslingClient } from "@repo-makeover/gosling-sdk";
+import { GoslingClient, requiresUserInteraction } from "@repo-makeover/gosling-sdk";
 import { resolveGoslingBinary } from "@repo-makeover/gosling-sdk/node";
 import Onboarding from "./onboarding.js";
 import ConfigureScreen, { ConfigureIntent } from "./configure.js";
@@ -39,7 +39,7 @@ import {
   renderQueuedMessages,
 } from "./components/ContentRenderers.js";
 import { Header } from "./components/Header.js";
-import { PermissionPrompt } from "./components/PermissionPrompt.js";
+import { PermissionPrompt, textModePermission } from "./components/PermissionPrompt.js";
 import { Rule } from "./components/Rule.js";
 import { ToolCallExpanded } from "./components/ToolCallExpanded.js";
 import type { ToolCallInfo } from "./toolcall.js";
@@ -1428,9 +1428,8 @@ const cli = meow(
   Options
     --server, -s  Server URL (default: auto-launch bundled server)
     --text, -t    Send a single prompt and exit
-    --yes, -y     Auto-approve tool permission requests in --text mode
-                  (--text mode has no interactive prompt; without this flag,
-                  a permission request is declined rather than run)
+    --yes, -y     Approve ordinary tool requests once in --text mode.
+                  Security prompts always require interactive mode.
 `,
   {
     importMeta: import.meta,
@@ -1452,52 +1451,19 @@ async function runTextMode(
   try {
     const client = new GoslingClient(
       () => ({
-        // ARC-GOS-001: --text mode has no interactive terminal loop to
-        // relay a permission decision through, so it must never silently
-        // pick options[0] (deterministically "allow always" - see
-        // acp/server.rs). Auto-approval is only ever performed when the
-        // user explicitly opted in via --yes, and even then the
-        // least-privileged affirmative option is used, never "allow
-        // always". Without --yes, a permission request is declined rather
-        // than hanging or silently running.
         requestPermission: async (
           params: RequestPermissionRequest,
         ): Promise<RequestPermissionResponse> => {
-          if (autoApprove) {
-            // WFG-GOS-008: the comment above promised the least-privileged
-            // affirmative option and "never allow always", but the fallback
-            // chain reached for `allow_always` and then `options[0]` — which
-            // acp/server.rs orders as allow_always. `--yes` now grants a
-            // single call or nothing; a server that offers no `allow_once`
-            // falls through to the decline path below rather than being
-            // escalated to a persistent grant.
-            const option = params.options.find((o) => o.kind === "allow_once");
-            if (option) {
-              return {
-                outcome: { outcome: "selected", optionId: option.optionId },
-              };
-            }
-            return { outcome: { outcome: "cancelled" } };
+          if (requiresUserInteraction(params)) {
+            process.stderr.write(
+              "\nSecurity request declined. Reopen in interactive mode to review it.\n",
+            );
+          } else if (!autoApprove) {
+            process.stderr.write(
+              "\nPermission declined in --text mode. Use --yes to approve ordinary tool calls once.\n",
+            );
           }
-
-          process.stderr.write(
-            `\nPermission requested for ${
-              params.toolCall.title ?? params.toolCall.toolCallId
-            } — declined because --text mode is non-interactive. Pass --yes ` +
-              `to auto-approve tool calls in this mode.\n`,
-          );
-          const rejectOption =
-            params.options.find((o) => o.kind === "reject_once") ??
-            params.options[0];
-          if (rejectOption) {
-            return {
-              outcome: {
-                outcome: "selected",
-                optionId: rejectOption.optionId,
-              },
-            };
-          }
-          return { outcome: { outcome: "cancelled" } };
+          return textModePermission(params, autoApprove);
         },
         sessionUpdate: async (params: SessionNotification) => {
           const update = params.update;

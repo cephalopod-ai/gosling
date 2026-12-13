@@ -14,6 +14,25 @@ fn workspace_request_error(error: anyhow::Error) -> agent_client_protocol::Error
     }
 }
 
+fn verification_destination(profile: &crate::workspace::CredentialProfile) -> Option<&'static str> {
+    use crate::providers::google::{GOOGLE_API_HOST, GOOGLE_PROVIDER_NAME};
+    use crate::workspace::{CredentialProfileSource, CredentialProfileStatus};
+    // Some adapters return a built-in model list without authenticating.
+    // Only offer a check for a known network-backed operation and origin.
+    (profile.provider_or_service_id == GOOGLE_PROVIDER_NAME
+        && profile.source == CredentialProfileSource::WorkspaceSecureStorage
+        && profile.status == CredentialProfileStatus::Configured
+        && profile
+            .configured_secret_fields
+            .iter()
+            .any(|field| field == "GOOGLE_API_KEY")
+        && profile
+            .non_secret_fields
+            .get("GOOGLE_HOST")
+            .is_none_or(|host| host == GOOGLE_API_HOST))
+    .then_some(GOOGLE_API_HOST)
+}
+
 impl GoslingAcpAgent {
     async fn workspace_response(
         &self,
@@ -241,6 +260,17 @@ impl GoslingAcpAgent {
         &self,
         request: CredentialProfileDeleteRequest,
     ) -> Result<CredentialProfileDeleteResponse, agent_client_protocol::Error> {
+        if !request.confirm_referenced
+            && self
+                .session_manager
+                .profile_session_count(&request.profile_id)
+                .await
+                .internal_err()?
+                > 0
+        {
+            return Err(agent_client_protocol::Error::invalid_params()
+                .data("Saved chats use this profile. Review usage before deleting it."));
+        }
         self.workspace_service
             .delete_profile(&request.profile_id, request.confirm_referenced)
             .await
@@ -264,7 +294,15 @@ impl GoslingAcpAgent {
                 },
             )
             .collect();
-        Ok(CredentialProfileUsageResponse { workspaces })
+        let session_count = self
+            .session_manager
+            .profile_session_count(&request.profile_id)
+            .await
+            .internal_err()?;
+        Ok(CredentialProfileUsageResponse {
+            workspaces,
+            session_count,
+        })
     }
 
     pub(super) async fn on_credential_profile_test(
@@ -281,9 +319,57 @@ impl GoslingAcpAgent {
             .ok_or_else(|| {
                 agent_client_protocol::Error::invalid_params().data("credential profile not found")
             })?;
+        let destination = verification_destination(&profile);
+        let mut verified_at = None;
+        if let Some(revision) = request.verify_revision {
+            use crate::providers::{base::Provider, google::GoogleProvider};
+            self.require_authentication_controls()?;
+            if destination.is_none() || revision.is_empty() || profile.updated_at != revision {
+                return Err(agent_client_protocol::Error::invalid_params()
+                    .data("Profile changed or access verification is unavailable. Check saved fields again."));
+            }
+            let scope = self
+                .workspace_service
+                .config_scope(&profile.id)
+                .await
+                .internal_err()?;
+            let check = Config::with_resolution_scope(scope, async {
+                let host = Config::global()
+                    .get_param::<String>("GOOGLE_HOST")
+                    .unwrap_or_else(|_| crate::providers::google::GOOGLE_API_HOST.to_owned());
+                anyhow::ensure!(
+                    Some(host.as_str()) == destination,
+                    "Profile destination changed"
+                );
+                let provider = GoogleProvider::from_env(None).await?;
+                provider.fetch_supported_models().await?;
+                Ok::<_, anyhow::Error>(())
+            });
+            if !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(15), check).await,
+                Ok(Ok(()))
+            ) {
+                return Err(agent_client_protocol::Error::internal_error()
+                    .data("Could not verify model listing. Check your connection, profile key and provider permissions."));
+            }
+            if !self
+                .workspace_service
+                .listed_credential_profiles()
+                .await
+                .internal_err()?
+                .iter()
+                .any(|current| current == &profile)
+            {
+                return Err(agent_client_protocol::Error::invalid_params()
+                    .data("Profile changed during verification. Check saved fields again."));
+            }
+            verified_at = Some(chrono::Utc::now().to_rfc3339());
+        }
         Ok(CredentialProfileTestResponse {
             status: profile.status,
-            supported: false,
+            supported: verified_at.is_some(),
+            verification_destination: destination.map(str::to_owned),
+            verified_at,
         })
     }
 }
@@ -291,6 +377,30 @@ impl GoslingAcpAgent {
 #[cfg(test)]
 mod workspace_error_tests {
     use super::*;
+
+    #[test]
+    fn profile_verification_only_offered_for_a_scoped_key_at_the_known_origin() {
+        let mut profile = crate::workspace::CredentialProfile {
+            provider_or_service_id: "google".into(),
+            status: crate::workspace::CredentialProfileStatus::Configured,
+            configured_secret_fields: vec!["GOOGLE_API_KEY".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            verification_destination(&profile),
+            Some(crate::providers::google::GOOGLE_API_HOST)
+        );
+        profile
+            .non_secret_fields
+            .insert("GOOGLE_HOST".into(), "https://custom.invalid".into());
+        assert_eq!(verification_destination(&profile), None);
+        profile.non_secret_fields.clear();
+        profile.source = crate::workspace::CredentialProfileSource::GlobalConfigurationAlias;
+        assert_eq!(verification_destination(&profile), None);
+        profile.source = crate::workspace::CredentialProfileSource::WorkspaceSecureStorage;
+        profile.configured_secret_fields.clear();
+        assert_eq!(verification_destination(&profile), None);
+    }
 
     #[tokio::test]
     async fn workspace_service_preserves_error_classes_at_the_handler_boundary() {

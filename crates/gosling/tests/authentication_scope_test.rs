@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 fn disconnected_settings() -> AuthenticationSettings {
     AuthenticationSettings {
         provider_disconnected: true,
+        website_login_ids: Vec::new(),
         extensions: BTreeMap::from([(
             "example".into(),
             ExtensionAuthentication {

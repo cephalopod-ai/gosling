@@ -147,8 +147,28 @@ impl GoslingAcpAgent {
         &self,
         req: AddConfigExtensionRequest,
     ) -> Result<EmptyResponse, agent_client_protocol::Error> {
-        let conversion = gosling_extension_to_config(req.extension)?;
-
+        let mut conversion = gosling_extension_to_config(req.extension)?;
+        for field in req.secret_updates {
+            let declared = match &conversion.config {
+                ExtensionConfig::Stdio { env_keys, .. }
+                | ExtensionConfig::StreamableHttp { env_keys, .. } => env_keys.contains(&field.key),
+                _ => false,
+            };
+            if !declared
+                || field.key.is_empty()
+                || field.value.is_empty()
+                || conversion
+                    .secret_updates
+                    .iter()
+                    .any(|(key, _)| key == &field.key)
+            {
+                return Err(agent_client_protocol::Error::invalid_params()
+                    .data("Each credential must match one declared extension field"));
+            }
+            conversion
+                .secret_updates
+                .push((field.key, serde_json::Value::String(field.value)));
+        }
         crate::config::extensions::set_extension_with_secrets(
             ExtensionEntry {
                 enabled: req.enabled,

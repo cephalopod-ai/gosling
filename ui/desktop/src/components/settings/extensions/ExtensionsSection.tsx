@@ -8,6 +8,7 @@ import ExtensionList from './subcomponents/ExtensionList';
 import ExtensionModal from './modal/ExtensionModal';
 import {
   createExtensionConfig,
+  editedCredentials,
   ExtensionFormData,
   extensionToFormData,
   getDefaultFormData,
@@ -76,21 +77,20 @@ export default function ExtensionsSection({
   const extensions = useMemo(() => {
     if (extensionsList.length === 0) return [];
 
-    return [...extensionsList]
-      .sort((a, b) => {
-        // First sort by builtin
-        if (a.type === 'builtin' && b.type !== 'builtin') return -1;
-        if (a.type !== 'builtin' && b.type === 'builtin') return 1;
+    return [...extensionsList].sort((a, b) => {
+      // First sort by builtin
+      if (a.type === 'builtin' && b.type !== 'builtin') return -1;
+      if (a.type !== 'builtin' && b.type === 'builtin') return 1;
 
-        // Then sort by bundled (handle null/undefined cases)
-        const aBundled = 'bundled' in a && a.bundled === true;
-        const bBundled = 'bundled' in b && b.bundled === true;
-        if (aBundled && !bBundled) return -1;
-        if (!aBundled && bBundled) return 1;
+      // Then sort by bundled (handle null/undefined cases)
+      const aBundled = 'bundled' in a && a.bundled === true;
+      const bBundled = 'bundled' in b && b.bundled === true;
+      if (aBundled && !bBundled) return -1;
+      if (!aBundled && bBundled) return 1;
 
-        // Finally sort alphabetically within each group
-        return a.name.localeCompare(b.name);
-      });
+      // Finally sort alphabetically within each group
+      return a.name.localeCompare(b.name);
+    });
   }, [extensionsList]);
 
   const fetchExtensions = useCallback(async () => {
@@ -117,17 +117,13 @@ export default function ExtensionsSection({
   };
 
   const handleAddExtension = async (formData: ExtensionFormData) => {
-    // Close the modal immediately
-    handleModalClose();
-
     const extensionConfig = createExtensionConfig(formData);
     try {
       await activateExtensionDefault({
-        addToConfig: addExtension,
+        addToConfig: (name, config, enabled) =>
+          addExtension(name, config, enabled, editedCredentials(formData)),
         extensionConfig: extensionConfig,
       });
-    } catch (error) {
-      console.error('Failed to add extension:', error);
     } finally {
       await fetchExtensions();
       if (onModalClose) {
@@ -144,19 +140,27 @@ export default function ExtensionsSection({
       return;
     }
 
-    // Close the modal immediately
-    handleModalClose();
-
     const extensionConfig = createExtensionConfig(formData);
     const originalName = selectedExtension.name;
 
     try {
-      if (originalName !== extensionConfig.name) {
-        await removeExtension(originalName);
+      const renamed = nameToKey(originalName) !== nameToKey(extensionConfig.name);
+      if (
+        renamed &&
+        (formData.envVars.some((field) => !field.isEdited) ||
+          extensionsList.some((other) => nameToKey(other.name) === nameToKey(extensionConfig.name)))
+      ) {
+        throw new Error(
+          'Choose an unused extension name and re-enter credentials before renaming.'
+        );
       }
-      await addExtension(extensionConfig.name, extensionConfig, formData.enabled);
-    } catch (error) {
-      console.error('Failed to update extension:', error);
+      await addExtension(
+        extensionConfig.name,
+        extensionConfig,
+        formData.enabled,
+        editedCredentials(formData)
+      );
+      if (renamed) await removeExtension(originalName);
     } finally {
       await fetchExtensions();
     }

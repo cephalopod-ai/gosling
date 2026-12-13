@@ -207,13 +207,58 @@ describe('CredentialProfileManagerDialog', () => {
       wrapper: IntlTestWrapper,
     });
 
-    await user.click(screen.getByRole('button', { name: 'Test AFRL Anthropic' }));
+    await user.click(screen.getByRole('button', { name: 'Check saved fields for AFRL Anthropic' }));
 
     expect(acpTestCredentialProfile).toHaveBeenCalledWith('profile-1');
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'Live credential testing is not supported for anthropic. Secure profile status: configured.'
+      'Saved fields for AFRL Anthropic · configured. Live verification is unavailable for this profile.'
     );
     expect(screen.queryByText(/SENTINEL_WORKSPACE_SECRET/)).not.toBeInTheDocument();
+  });
+
+  it('only requests model listing after the destination and cost notice are shown', async () => {
+    const user = userEvent.setup();
+    const profile = {
+      id: 'key',
+      name: 'Example',
+      providerOrServiceId: 'google',
+      authKind: 'config_fields' as const,
+      configuredSecretFields: ['GOOGLE_API_KEY'],
+      nonSecretFields: {},
+      status: 'configured' as const,
+      source: 'workspace_secure_storage' as const,
+      createdAt: '',
+      updatedAt: 'revision-1',
+    };
+    const context = vi.mocked(useWorkspace)();
+    vi.mocked(useWorkspace).mockReturnValue({ ...context, credentialProfiles: [profile] });
+    const local = {
+      supported: false,
+      status: 'configured' as const,
+      verificationDestination: 'https://example.invalid',
+    };
+    vi.mocked(acpTestCredentialProfile)
+      .mockResolvedValueOnce(local)
+      .mockResolvedValueOnce({
+        ...local,
+        supported: true,
+        verifiedAt: '2026-12-13T12:05:00Z',
+      });
+    const { rerender } = render(<CredentialProfileManagerDialog open onOpenChange={vi.fn()} />, {
+      wrapper: IntlTestWrapper,
+    });
+    await user.click(screen.getByRole('button', { name: 'Check saved fields for Example' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/example.invalid.*quota/);
+    expect(acpTestCredentialProfile).toHaveBeenCalledExactlyOnceWith('key');
+    await user.click(screen.getByRole('button', { name: 'Verify access' }));
+    expect(acpTestCredentialProfile).toHaveBeenLastCalledWith('key', 'revision-1');
+    expect(await screen.findByRole('status')).toHaveTextContent('could list models');
+    vi.mocked(useWorkspace).mockReturnValue({
+      ...context,
+      credentialProfiles: [{ ...profile, updatedAt: 'revision-2' }],
+    });
+    rerender(<CredentialProfileManagerDialog open onOpenChange={vi.fn()} />);
+    expect(screen.queryByText(/could list models/)).not.toBeInTheDocument();
   });
 
   describe('initial focus', () => {
@@ -244,7 +289,9 @@ describe('CredentialProfileManagerDialog', () => {
         expect(screen.getByRole('button', { name: 'New profile' })).toHaveFocus()
       );
       expect(
-        screen.getByRole('button', { name: 'Test Current antigravity configuration' })
+        screen.getByRole('button', {
+          name: 'Check saved fields for Current antigravity configuration',
+        })
       ).not.toHaveFocus();
     });
 

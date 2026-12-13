@@ -1289,10 +1289,16 @@ export const zGetAvailableExtensionsResponse_unstable = z.object({
     extensions: z.array(zGoslingExtension)
 });
 
+export const zCredentialFieldUpdate = z.object({
+    key: z.string(),
+    value: z.string()
+});
+
 /**
  * Persist a new extension to the user's global gosling config.
  */
 export const zAddConfigExtensionRequest_unstable = z.object({
+    secretUpdates: z.array(zCredentialFieldUpdate).optional(),
     extension: zGoslingExtension,
     enabled: z.boolean().optional().default(false)
 });
@@ -1772,6 +1778,8 @@ export const zProviderSecretStatusDto = z.enum([
 ]);
 
 export const zProviderSecretDto = z.object({
+    environmentOverride: z.boolean().optional().default(false),
+    storageDetail: z.string().optional().default(''),
     id: z.string(),
     provider: z.string(),
     providerDisplayName: z.string(),
@@ -2676,7 +2684,18 @@ export const zHandoffSessionResponse_unstable = z.object({
 /**
  * Atomically change a live session's provider, model, and thinking effort.
  */
+export const zTransitionAccount = z.union([
+    z.object({
+        kind: z.literal('app_default')
+    }),
+    z.object({
+        id: z.string(),
+        kind: z.literal('profile')
+    })
+]);
+
 export const zTransitionSessionProviderRequest_unstable = z.object({
+    account: zTransitionAccount.nullish(),
     sessionId: z.string(),
     targetProvider: z.string(),
     targetModel: z.string(),
@@ -3070,6 +3089,7 @@ export const zExtensionAuthentication = z.object({
  */
 export const zAuthenticationSettings = z.object({
     providerDisconnected: z.boolean().optional().default(false),
+    websiteLoginIds: z.array(z.string()).optional(),
     extensions: z.record(zExtensionAuthentication).optional().default({})
 });
 
@@ -3269,9 +3289,12 @@ export const zAuthenticationReadRequest_unstable = z.object({
 });
 
 export const zAuthenticationExtensionSummary = z.object({
+    fieldSources: z.record(z.string()).optional().default({}),
+    fieldLabels: z.record(z.string()).optional().default({}),
     key: z.string(),
     name: z.string(),
     supportsOauth: z.boolean(),
+    running: z.boolean().nullish(),
     secretFields: z.array(z.string())
 });
 
@@ -3280,7 +3303,15 @@ export const zAuthenticationResponse_unstable = z.object({
     providerId: z.string().nullish(),
     credentialProfileId: z.string().nullish(),
     credentialProfileName: z.string().nullish(),
-    extensions: z.array(zAuthenticationExtensionSummary)
+    extensions: z.array(zAuthenticationExtensionSummary),
+    externallyManagedTools: z.boolean().optional().default(false),
+    providerFields: z.record(z.string()).optional().default({})
+});
+
+export const zAuthenticationWebsiteSetRequest_unstable = z.object({
+    sessionId: z.string(),
+    loginId: z.string(),
+    shared: z.boolean()
 });
 
 /**
@@ -3288,12 +3319,8 @@ export const zAuthenticationResponse_unstable = z.object({
  */
 export const zAuthenticationProviderSetRequest_unstable = z.object({
     target: zAuthenticationTarget,
-    profileId: z.string().nullish()
-});
-
-export const zCredentialFieldUpdate = z.object({
-    key: z.string(),
-    value: z.string()
+    profileId: z.string().nullish(),
+    useAppDefault: z.boolean().optional().default(false)
 });
 
 /**
@@ -3305,6 +3332,7 @@ export const zAuthenticationExtensionSetRequest_unstable = z.object({
     name: z.string(),
     connected: z.boolean(),
     signIn: z.boolean().optional().default(false),
+    useAppDefault: z.boolean().optional().default(false),
     secretFields: z.array(zCredentialFieldUpdate).optional().default([])
 });
 
@@ -3348,16 +3376,20 @@ export const zCredentialProfileWorkspaceReference = z.object({
 });
 
 export const zCredentialProfileUsageResponse_unstable = z.object({
+    sessionCount: z.number().int().optional().default(0),
     workspaces: z.array(zCredentialProfileWorkspaceReference)
 });
 
 export const zCredentialProfileTestRequest_unstable = z.object({
-    profileId: z.string()
+    profileId: z.string(),
+    verifyRevision: z.string().nullish()
 });
 
 export const zCredentialProfileTestResponse_unstable = z.object({
     status: zCredentialProfileStatus,
-    supported: z.boolean()
+    supported: z.boolean(),
+    verificationDestination: z.string().nullish(),
+    verifiedAt: z.string().nullish()
 });
 
 /**
@@ -3598,6 +3630,7 @@ export const zExtRequest = z.object({
             zWorkspaceCreateOutputFolderRequest_unstable,
             zCredentialProfileListRequest_unstable,
             zAuthenticationReadRequest_unstable,
+            zAuthenticationWebsiteSetRequest_unstable,
             zAuthenticationProviderSetRequest_unstable,
             zAuthenticationExtensionSetRequest_unstable,
             zCredentialProfileCreateRequest_unstable,

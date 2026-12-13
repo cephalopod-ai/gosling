@@ -5,9 +5,11 @@ import type {
 } from '@repo-makeover/gosling-sdk';
 import {
   acpReadAuthentication,
+  acpShareWebsiteLogin,
   acpSetExtensionAuthentication,
   acpSetProviderAuthentication,
 } from '../../acp/authentication';
+import { listWebsiteLogins, type WebsiteLoginDto } from '../../acp/websiteLogins';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { workspaceErrorMessage } from '../../utils/workspaceError';
 import { Button } from '../ui/button';
@@ -41,18 +43,40 @@ export function AuthenticationDialog({
   const [values, setValues] = useState<Record<string, Record<string, string>>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [logins, setLogins] = useState<WebsiteLoginDto[] | null>(null);
+  const [retryLogins, setRetryLogins] = useState(0);
+  const [retryAuthentication, setRetryAuthentication] = useState(0);
+  const [loginError, setLoginError] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const { id, type } = target;
   const generation = useRef(0);
 
   useEffect(() => {
+    setLogins(null);
+    setLoginError(false);
+    if (!open) return;
+    let cancelled = false;
+    if (type === 'session') {
+      void listWebsiteLogins()
+        .then((items) => {
+          if (!cancelled) setLogins(items);
+        })
+        .catch(() => {
+          if (!cancelled) setLoginError(true);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, id, type, retryLogins]);
+
+  useEffect(() => {
     generation.current += 1;
     setBusy(false);
+    setAuthentication(null);
     setValues({});
     if (!open) return;
     let cancelled = false;
-    setAuthentication(null);
-    setValues({});
     setError(null);
     void acpReadAuthentication({ id, type })
       .then((result) => {
@@ -66,9 +90,16 @@ export function AuthenticationDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, id, type]);
+  }, [open, id, type, retryAuthentication]);
 
-  const apply = async (action: () => Promise<AuthenticationResponse>) => {
+  const clearDraft = (name: string) =>
+    setValues((drafts) => {
+      const next = { ...drafts };
+      delete next[name];
+      return next;
+    });
+
+  const apply = async (action: () => Promise<AuthenticationResponse>, savedExtension?: string) => {
     if (busy) return;
     const startedGeneration = generation.current;
     setBusy(true);
@@ -78,7 +109,7 @@ export function AuthenticationDialog({
       if (startedGeneration !== generation.current) return;
       setAuthentication(result);
       setProfileId(result.credentialProfileId ?? '');
-      setValues({});
+      if (savedExtension) clearDraft(savedExtension);
       onChanged?.(result);
       if (type === 'workspace') {
         await refreshWorkspaces();
@@ -91,6 +122,17 @@ export function AuthenticationDialog({
         const saved = await acpReadAuthentication(target);
         if (startedGeneration !== generation.current) return;
         setAuthentication(saved);
+        if (savedExtension) {
+          const key = saved.extensions.find((item) => item.name === savedExtension)?.key;
+          const revision = key && saved.settings.extensions?.[key]?.credentialNamespace;
+          if (
+            key &&
+            revision &&
+            revision !== authentication?.settings.extensions?.[key]?.credentialNamespace
+          ) {
+            clearDraft(savedExtension);
+          }
+        }
         onChanged?.(saved);
         if (type === 'workspace') {
           await refreshWorkspaces();
@@ -136,6 +178,11 @@ export function AuthenticationDialog({
                 {error}
               </p>
             )}
+            {!authentication && error && (
+              <Button size="sm" onClick={() => setRetryAuthentication((n) => n + 1)}>
+                Retry
+              </Button>
+            )}
             {!authentication && !error && <p role="status">Loading authentication…</p>}
             {authentication && (
               <>
@@ -146,6 +193,17 @@ export function AuthenticationDialog({
                       ? 'Disconnected'
                       : (authentication.credentialProfileName ?? 'App default credentials')}
                     {authentication.providerId && ` · ${authentication.providerId}`}
+                  </p>
+                  {Object.entries(authentication.providerFields ?? {}).map(([key, source]) => (
+                    <p key={key} className="break-all text-xs text-text-secondary">
+                      {key} · {source}
+                    </p>
+                  ))}
+                  <p className="text-xs text-text-secondary">
+                    These are local settings. Remote access hasn’t been verified.
+                    {type === 'session' &&
+                      !authentication.settings.providerDisconnected &&
+                      ' To change providers, choose the model and account together in Switch models.'}
                   </p>
                   <label className="block space-y-1 text-sm">
                     <span>Credential profile</span>
@@ -181,6 +239,19 @@ export function AuthenticationDialog({
                     >
                       Disconnect provider
                     </Button>
+                    {(authentication.credentialProfileId ||
+                      authentication.settings.providerDisconnected) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          void apply(() => acpSetProviderAuthentication(target, null, true))
+                        }
+                      >
+                        Use app default
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -191,8 +262,63 @@ export function AuthenticationDialog({
                     </Button>
                   </div>
                 </section>
+                {type === 'session' && (
+                  <section aria-label="Website access" className="space-y-2">
+                    <h3 className="text-sm font-semibold">Website logins</h3>
+                    <p className="text-xs text-text-secondary">
+                      Share the login name and site with this chat. Each password use requires your
+                      approval and a tool that declares the matching URL. If the tool only fills the
+                      current page, sign in manually.
+                    </p>
+                    {loginError ? (
+                      <div className="flex items-center gap-2">
+                        <p role="alert">Unable to read website logins.</p>
+                        <Button size="sm" onClick={() => setRetryLogins((n) => n + 1)}>
+                          Retry logins
+                        </Button>
+                      </div>
+                    ) : !logins ? (
+                      <p role="status">Loading website logins…</p>
+                    ) : logins.length === 0 ? (
+                      <p className="text-xs">Add a login in Settings → Connections.</p>
+                    ) : (
+                      logins.map((login) => {
+                        const shared =
+                          authentication.settings.websiteLoginIds?.includes(login.id) ?? false;
+                        let origin: string;
+                        try {
+                          origin = new URL(login.url).origin;
+                        } catch {
+                          origin = 'Invalid URL';
+                        }
+                        return (
+                          <label key={login.id} className="flex gap-2 text-sm items-center">
+                            <input
+                              type="checkbox"
+                              checked={shared}
+                              disabled={busy || (!login.hasPassword && !shared)}
+                              onChange={() =>
+                                void apply(() => acpShareWebsiteLogin(id, login.id, !shared))
+                              }
+                            />
+                            <span className="break-all">
+                              {login.name} · {origin}
+                              {!login.hasPassword && ' · Missing password'}
+                            </span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </section>
+                )}
                 <section className="space-y-3" aria-label="Extension authentication">
                   <h3 className="text-sm font-semibold">MCP extensions</h3>
+                  {authentication.externallyManagedTools && (
+                    <p className="text-xs text-text-secondary">
+                      This provider runs its own tools. Manage their accounts in the provider app.
+                      Workspace disconnect settings apply to new chats.
+                    </p>
+                  )}
                   {authentication.extensions.length === 0 && (
                     <p className="text-xs text-text-secondary">No MCP extensions configured.</p>
                   )}
@@ -201,15 +327,24 @@ export function AuthenticationDialog({
                     const fields = Object.entries(values[extension.name] ?? {})
                       .filter(([, value]) => value.length > 0)
                       .map(([key, value]) => ({ key, value }));
-                    const update = (connected: boolean, signIn = false, supplyFields = false) =>
-                      void apply(() =>
-                        acpSetExtensionAuthentication({
-                          target,
-                          name: extension.name,
-                          connected,
-                          signIn,
-                          secretFields: supplyFields ? fields : [],
-                        })
+                    const managed = authentication.externallyManagedTools;
+                    const update = (
+                      connected: boolean,
+                      signIn = false,
+                      supplyFields = false,
+                      useAppDefault = false
+                    ) =>
+                      void apply(
+                        () =>
+                          acpSetExtensionAuthentication({
+                            target,
+                            name: extension.name,
+                            connected,
+                            signIn,
+                            secretFields: supplyFields ? fields : [],
+                            ...(useAppDefault ? { useAppDefault: true } : {}),
+                          }),
+                        supplyFields ? extension.name : undefined
                       );
                     return (
                       <div
@@ -226,33 +361,51 @@ export function AuthenticationDialog({
                                 : 'App default credentials'}
                           </span>
                         </div>
-                        {extension.secretFields.map((field) => (
-                          <label key={field} className="block space-y-1 text-xs">
-                            <span>{field}</span>
-                            <Input
-                              type="password"
-                              autoComplete="off"
-                              disabled={busy}
-                              value={values[extension.name]?.[field] ?? ''}
-                              placeholder={
-                                binding?.secretFields?.includes(field)
-                                  ? 'Saved — enter a replacement'
-                                  : 'Enter credential'
-                              }
-                              onChange={(event) =>
-                                setValues((current) => ({
-                                  ...current,
-                                  [extension.name]: {
-                                    ...current[extension.name],
-                                    [field]: event.target.value,
-                                  },
-                                }))
-                              }
-                            />
-                          </label>
-                        ))}
+                        {!binding?.disconnected && extension.running != null && (
+                          <p className="text-xs text-text-secondary">
+                            {extension.running
+                              ? 'Running · Access not verified'
+                              : 'Not running · Reconnect to start'}
+                          </p>
+                        )}
+                        {!managed &&
+                          extension.secretFields.map((field) => (
+                            <label key={field} className="block space-y-1 text-xs">
+                              <span>{extension.fieldLabels?.[field] ?? field}</span>
+                              {extension.fieldSources?.[field] && (
+                                <span className="ml-2 text-text-secondary">
+                                  {extension.fieldSources[field]}
+                                </span>
+                              )}
+                              <Input
+                                type="password"
+                                autoComplete="off"
+                                disabled={busy}
+                                value={values[extension.name]?.[field] ?? ''}
+                                placeholder={
+                                  binding?.secretFields?.includes(field)
+                                    ? 'Saved — enter a replacement'
+                                    : 'Enter credential'
+                                }
+                                onChange={(event) =>
+                                  setValues((current) => ({
+                                    ...current,
+                                    [extension.name]: {
+                                      ...current[extension.name],
+                                      [field]: event.target.value,
+                                    },
+                                  }))
+                                }
+                              />
+                            </label>
+                          ))}
+                        {fields.length > 0 && (
+                          <p className="text-xs text-text-secondary">
+                            Save or clear the edited fields before reconnecting or disconnecting.
+                          </p>
+                        )}
                         <div className="flex flex-wrap gap-2">
-                          {fields.length > 0 && (
+                          {!managed && fields.length > 0 && (
                             <Button
                               size="sm"
                               disabled={busy}
@@ -261,7 +414,7 @@ export function AuthenticationDialog({
                               Save credentials
                             </Button>
                           )}
-                          {extension.supportsOauth && (
+                          {!managed && extension.supportsOauth && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -274,7 +427,7 @@ export function AuthenticationDialog({
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={busy}
+                            disabled={busy || fields.length > 0 || (managed && type === 'session')}
                             onClick={() => update(true)}
                           >
                             Reconnect {extension.name}
@@ -282,11 +435,26 @@ export function AuthenticationDialog({
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={busy || binding?.disconnected}
+                            disabled={
+                              busy ||
+                              fields.length > 0 ||
+                              binding?.disconnected ||
+                              (managed && type === 'session')
+                            }
                             onClick={() => update(false)}
                           >
                             Disconnect {extension.name}
                           </Button>
+                          {binding?.credentialNamespace && !managed && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy || fields.length > 0}
+                              onClick={() => update(true, false, false, true)}
+                            >
+                              Use extension defaults
+                            </Button>
+                          )}
                         </div>
                       </div>
                     );

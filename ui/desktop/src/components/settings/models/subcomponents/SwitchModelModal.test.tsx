@@ -34,6 +34,17 @@ vi.mock('../../../../acp/providers', () => ({
   acpReadDefaults: vi.fn(),
 }));
 
+vi.mock('../../../../acp/workspaces', () => ({
+  acpListCredentialProfiles: async () => [
+    { id: 'old', name: 'Previous account', providerOrServiceId: 'openai', status: 'configured' },
+    { id: 'work', name: 'Work account', providerOrServiceId: 'together', status: 'configured' },
+  ],
+}));
+
+vi.mock('../../../../acp/chatSessionStore', () => ({
+  acpChatSessionStore: { getSnapshot: () => ({ session: { credential_profile_id: 'old' } }) },
+}));
+
 vi.mock('../predefinedModelsUtils', () => ({
   shouldShowPredefinedModels: () => false,
   getPredefinedModelsFromEnv: () => [],
@@ -329,7 +340,7 @@ describe('SwitchModelModal model search', () => {
     expect(changeModel.mock.lastCall?.[1].context_limit).toBeUndefined();
   });
 
-  it('requires a fresh checkpoint preview after editing the context window', async () => {
+  function mockHandoffPreview() {
     vi.mocked(acpPreviewSessionHandoff).mockResolvedValue({
       snapshot: {
         snapshotId: 'preview-1',
@@ -364,6 +375,44 @@ describe('SwitchModelModal model search', () => {
         stateHash: 'tool-state',
       },
     });
+  }
+
+  it('requires a fresh review of the chosen account when switching a pinned chat', async () => {
+    mockHandoffPreview();
+    const user = userEvent.setup();
+    render(
+      <SwitchModelModal
+        sessionId="session-1"
+        sessionProvider="openai"
+        sessionModel="gpt-4o"
+        initialProvider="together"
+        initialModel={llama}
+        onClose={vi.fn()}
+        setView={vi.fn()}
+      />,
+      { wrapper: IntlTestWrapper }
+    );
+    const account = await screen.findByRole('combobox', { name: /Account for together/ });
+    await screen.findByRole('option', { name: 'Work account' });
+    expect(screen.queryByRole('option', { name: 'Previous account' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review checkpoint' })).toBeDisabled();
+    await user.selectOptions(account, 'app_default');
+    await user.click(screen.getByRole('button', { name: 'Review checkpoint' }));
+    await screen.findByRole('button', { name: 'Confirm switch' });
+    await user.selectOptions(account, 'work');
+    expect(screen.queryByRole('button', { name: 'Confirm switch' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Review checkpoint' }));
+    await user.click(await screen.findByRole('button', { name: 'Confirm switch' }));
+    expect(acpPreviewSessionHandoff).toHaveBeenCalledTimes(2);
+    expect(changeModel).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({ provider: 'together' }),
+      expect.objectContaining({ account: { kind: 'profile', id: 'work', name: 'Work account' } })
+    );
+  });
+
+  it('requires a fresh checkpoint preview after editing the context window', async () => {
+    mockHandoffPreview();
     const user = userEvent.setup();
     render(<SwitchModelModal sessionId="session-1" onClose={vi.fn()} setView={vi.fn()} />, {
       wrapper: IntlTestWrapper,

@@ -3966,6 +3966,12 @@
     "AddConfigExtensionRequest_unstable": {
       "type": "object",
       "properties": {
+        "secretUpdates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CredentialFieldUpdate"
+          }
+        },
         "extension": {
           "$ref": "#/$defs/GoslingExtension"
         },
@@ -3980,6 +3986,21 @@
       "description": "Persist a new extension to the user's global gosling config.",
       "x-side": "agent",
       "x-method": "_gosling/unstable/config/extensions/add"
+    },
+    "CredentialFieldUpdate": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ]
     },
     "RemoveConfigExtensionRequest_unstable": {
       "type": "object",
@@ -5404,6 +5425,14 @@
     "ProviderSecretDto": {
       "type": "object",
       "properties": {
+        "environmentOverride": {
+          "type": "boolean",
+          "default": false
+        },
+        "storageDetail": {
+          "type": "string",
+          "default": ""
+        },
         "id": {
           "type": "string"
         },
@@ -8316,6 +8345,16 @@
     "TransitionSessionProviderRequest_unstable": {
       "type": "object",
       "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransitionAccount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sessionId": {
           "type": "string"
         },
@@ -8380,9 +8419,41 @@
         "targetProvider",
         "targetModel"
       ],
-      "description": "Atomically change a live session's provider, model, and thinking effort.",
       "x-side": "agent",
       "x-method": "_gosling/unstable/session/provider/transition"
+    },
+    "TransitionAccount": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "app_default"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "profile"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ]
+        }
+      ],
+      "description": "Atomically change a live session's provider, model, and thinking effort."
     },
     "TransitionSessionProviderResponse_unstable": {
       "type": "object",
@@ -9559,6 +9630,12 @@
           "type": "boolean",
           "default": false
         },
+        "websiteLoginIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "extensions": {
           "type": "object",
           "additionalProperties": {
@@ -10139,6 +10216,17 @@
           "items": {
             "$ref": "#/$defs/AuthenticationExtensionSummary"
           }
+        },
+        "externallyManagedTools": {
+          "type": "boolean",
+          "default": false
+        },
+        "providerFields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       },
       "required": [
@@ -10150,6 +10238,20 @@
     "AuthenticationExtensionSummary": {
       "type": "object",
       "properties": {
+        "fieldSources": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "fieldLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
         "key": {
           "type": "string"
         },
@@ -10158,6 +10260,12 @@
         },
         "supportsOauth": {
           "type": "boolean"
+        },
+        "running": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "secretFields": {
           "type": "array",
@@ -10173,6 +10281,27 @@
         "secretFields"
       ]
     },
+    "AuthenticationWebsiteSetRequest_unstable": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "loginId": {
+          "type": "string"
+        },
+        "shared": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "loginId",
+        "shared"
+      ],
+      "x-side": "agent",
+      "x-method": "_gosling/unstable/authentication/website/set"
+    },
     "AuthenticationProviderSetRequest_unstable": {
       "type": "object",
       "properties": {
@@ -10184,6 +10313,10 @@
             "string",
             "null"
           ]
+        },
+        "useAppDefault": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -10209,6 +10342,10 @@
           "type": "boolean",
           "default": false
         },
+        "useAppDefault": {
+          "type": "boolean",
+          "default": false
+        },
         "secretFields": {
           "type": "array",
           "items": {
@@ -10225,21 +10362,6 @@
       "description": "Secret fields are stored securely under a fresh scoped account reference.\nDisconnecting retains the reference and its credentials for reconnection.",
       "x-side": "agent",
       "x-method": "_gosling/unstable/authentication/extension/set"
-    },
-    "CredentialFieldUpdate": {
-      "type": "object",
-      "properties": {
-        "key": {
-          "type": "string"
-        },
-        "value": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "key",
-        "value"
-      ]
     },
     "CredentialProfileCreateRequest_unstable": {
       "type": "object",
@@ -10376,6 +10498,10 @@
     "CredentialProfileUsageResponse_unstable": {
       "type": "object",
       "properties": {
+        "sessionCount": {
+          "type": "integer",
+          "default": 0
+        },
         "workspaces": {
           "type": "array",
           "items": {
@@ -10409,6 +10535,12 @@
       "properties": {
         "profileId": {
           "type": "string"
+        },
+        "verifyRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -10425,6 +10557,18 @@
         },
         "supported": {
           "type": "boolean"
+        },
+        "verificationDestination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verifiedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -11955,6 +12099,15 @@
                   ],
                   "description": "Params for _gosling/unstable/authentication/read",
                   "title": "AuthenticationReadRequest_unstable"
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/AuthenticationWebsiteSetRequest_unstable"
+                    }
+                  ],
+                  "description": "Params for _gosling/unstable/authentication/website/set",
+                  "title": "AuthenticationWebsiteSetRequest_unstable"
                 },
                 {
                   "allOf": [

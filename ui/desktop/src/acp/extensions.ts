@@ -21,7 +21,9 @@ function availableToolsOrUndefined(availableTools?: string[] | null): string[] |
   return availableTools?.length ? availableTools : undefined;
 }
 
-export function goslingExtensionToExtensionConfig(extension: GoslingExtension): ExtensionConfig | null {
+export function goslingExtensionToExtensionConfig(
+  extension: GoslingExtension
+): ExtensionConfig | null {
   switch (extension.type) {
     case 'builtin':
     case 'platform':
@@ -91,7 +93,9 @@ export async function getConfiguredExtensions(): Promise<ConfiguredExtensionsRes
   };
 }
 
-export function extensionConfigToGoslingExtension(config: ExtensionConfig): GoslingExtension | null {
+export function extensionConfigToGoslingExtension(
+  config: ExtensionConfig
+): GoslingExtension | null {
   switch (config.type) {
     case 'builtin':
       return {
@@ -145,13 +149,21 @@ export function extensionConfigToGoslingExtension(config: ExtensionConfig): Gosl
   }
 }
 
-export async function addConfigExtension(config: ExtensionConfig, enabled: boolean): Promise<void> {
+export async function addConfigExtension(
+  config: ExtensionConfig,
+  enabled: boolean,
+  secretUpdates?: { key: string; value: string }[]
+): Promise<void> {
   const extension = extensionConfigToGoslingExtension(config);
   if (!extension) {
     throw new Error(`Unsupported extension type for ACP: ${config.type}`);
   }
   const client = await getAcpClient();
-  await client.gosling.configExtensionsAdd_unstable({ extension, enabled });
+  await client.gosling.configExtensionsAdd_unstable({
+    extension,
+    enabled,
+    ...(secretUpdates?.length ? { secretUpdates } : {}),
+  });
 }
 
 export async function removeConfigExtension(configKey: string): Promise<void> {

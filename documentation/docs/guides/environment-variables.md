@@ -386,6 +386,7 @@ These variables control security features, credential storage, and anonymous usa
 | Variable | Purpose | Values | Default |
 |----------|---------|---------|---------|
 | `GOSLING_ALLOWLIST` | Controls which extensions can be loaded | URL for [allowed extensions](/docs/guides/allowlist) list | Unset |
+| `GOSLING_REQUIRE_KEYRING` | Require the system keyring for the gosling secret store | Set to `1` or `true` to block file storage and fallback. Requires a build with system keyring support. Leave `GOSLING_DISABLE_KEYRING` unset. | Unset |
 | `GOSLING_DISABLE_KEYRING` | Disables the system keyring for secret storage | Set to any value (e.g., "1", "true", "yes") to disable. The actual value doesn't matter, only whether the variable is set. | Unset (keyring enabled) |
 | `SECURITY_PROMPT_ENABLED` | Enable [prompt injection detection](/docs/guides/security/prompt-injection-detection) to identify potentially harmful commands | true/false | true |
 | `SECURITY_PROMPT_THRESHOLD` | Sensitivity threshold for prompt injection detection (higher = stricter) | Float between 0.01 and 1.0 | 0.8 |

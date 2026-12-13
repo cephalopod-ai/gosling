@@ -1069,9 +1069,7 @@ fn collect_headers() -> anyhow::Result<HashMap<String, String>> {
             .placeholder("Authorization")
             .interact()?;
 
-        let value: String = cliclack::input("Header value:")
-            .placeholder("Bearer token123")
-            .interact()?;
+        let value: String = cliclack::password("Header value:").interact()?;
 
         headers.insert(key, value);
 
@@ -1218,25 +1216,28 @@ fn configure_streamable_http_extension() -> anyhow::Result<()> {
     let envs = HashMap::new();
     let env_keys = Vec::new();
 
-    set_extension(ExtensionEntry {
-        enabled: true,
-        activation_paths: None,
-        config: ExtensionConfig::StreamableHttp {
-            name: name.clone(),
-            uri,
-            envs: Envs::new(envs),
-            env_keys,
-            headers,
-            description,
-            timeout: Some(timeout),
-            socket: None,
-            client_id: None,
-            client_secret_key: None,
-            scopes: Vec::new(),
-            bundled: None,
-            available_tools: Vec::new(),
+    set_extension_with_secrets(
+        ExtensionEntry {
+            enabled: true,
+            activation_paths: None,
+            config: ExtensionConfig::StreamableHttp {
+                name: name.clone(),
+                uri,
+                envs: Envs::new(envs),
+                env_keys,
+                headers,
+                description,
+                timeout: Some(timeout),
+                socket: None,
+                client_id: None,
+                client_secret_key: None,
+                scopes: Vec::new(),
+                bundled: None,
+                available_tools: Vec::new(),
+            },
         },
-    })?;
+        &[],
+    )?;
 
     cliclack::outro(format!("Added {} extension", style(name).green()))?;
     Ok(())

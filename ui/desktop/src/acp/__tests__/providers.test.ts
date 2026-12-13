@@ -39,7 +39,8 @@ describe('ACP providers', () => {
       'session-1',
       'anthropic',
       'claude-sonnet-4-5',
-      'high'
+      'high',
+      { account: { kind: 'profile', id: 'work' } }
     );
 
     expect(client.gosling.sessionProviderTransition_unstable).toHaveBeenCalledOnce();
@@ -47,6 +48,7 @@ describe('ACP providers', () => {
       sessionId: 'session-1',
       targetProvider: 'anthropic',
       targetModel: 'claude-sonnet-4-5',
+      account: { kind: 'profile', id: 'work' },
       targetThinkingEffort: 'high',
       targetContextLimit: null,
       requestParams: null,

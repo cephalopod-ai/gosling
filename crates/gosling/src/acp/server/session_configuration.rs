@@ -21,6 +21,11 @@ fn tool_state_hash(
     tool_permissions.sort_by(|left, right| left.0.cmp(&right.0));
     let state = serde_json::to_vec(&(
         session.gosling_mode,
+        &session.credential_profile_id,
+        session
+            .extension_data
+            .extension_states
+            .get(crate::authentication::SESSION_AUTHENTICATION_KEY),
         session
             .extension_data
             .get_extension_state("enabled_extensions", "v0"),
@@ -533,8 +538,39 @@ impl GoslingAcpAgent {
             model_config = model_config.with_thinking_effort(effort);
         }
 
+        use crate::authentication::AccountChange;
+        use gosling_sdk_types::custom_requests::TransitionAccount;
+        if req.account.is_some() {
+            self.require_authentication_controls()?;
+        }
+        let account = match req.account {
+            None => None,
+            Some(TransitionAccount::AppDefault) => Some(AccountChange::AppDefault),
+            Some(TransitionAccount::Profile { id }) => {
+                let profile = self
+                    .workspace_service
+                    .listed_credential_profiles()
+                    .await
+                    .internal_err()?
+                    .into_iter()
+                    .find(|profile| {
+                        profile.id == id
+                            && profile.provider_or_service_id == target_provider
+                            && profile.status
+                                == crate::workspace::CredentialProfileStatus::Configured
+                    })
+                    .ok_or_else(|| {
+                        agent_client_protocol::Error::invalid_params()
+                            .data("Select a configured account for the target provider")
+                    })?;
+                Some(AccountChange::Profile {
+                    id,
+                    name: profile.name,
+                })
+            }
+        };
         let snapshot = agent
-            .transition_provider(
+            .transition_with_account(
                 session_id,
                 target_provider,
                 model_config,
@@ -546,6 +582,7 @@ impl GoslingAcpAgent {
                     req.expected_source_hash.as_deref()
                 },
                 req.confirm_new_context,
+                account,
             )
             .await
             .internal_err_ctx("Provider transition failed")?;

@@ -6,7 +6,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 /// Requires approval for origin-bound password use, including in Auto mode.
-pub struct WebsiteLoginInspector;
+pub struct WebsiteLoginInspector(pub std::sync::Arc<crate::session::SessionManager>);
 
 #[async_trait]
 impl ToolInspector for WebsiteLoginInspector {
@@ -24,7 +24,7 @@ impl ToolInspector for WebsiteLoginInspector {
 
     async fn inspect(
         &self,
-        _session_id: &str,
+        session_id: &str,
         tool_requests: &[ToolRequest],
         _messages: &[Message],
         _gosling_mode: GoslingMode,
@@ -40,16 +40,21 @@ impl ToolInspector for WebsiteLoginInspector {
                 continue;
             }
             if logins.is_none() {
-                logins = Some(website_logins::list()?);
+                let session = self.0.get_session(session_id, false).await?;
+                logins = Some(website_logins::shared_logins(&session.extension_data)?);
             }
             let logins = logins.as_deref().unwrap_or_default();
             let described = names
                 .iter()
                 .map(|name| match website_logins::find_by_name(logins, name) {
                     Some(login) => {
-                        format!("\"{}\" ({} as {})", login.name, login.url, login.username)
+                        format!(
+                            "\"{}\" ({})",
+                            login.name,
+                            login.safe_origin().unwrap_or_default()
+                        )
                     }
-                    None => format!("\"{name}\" (no such saved login)"),
+                    None => format!("\"{name}\" (not shared with this chat)"),
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -109,7 +114,20 @@ mod tests {
 
     #[tokio::test]
     async fn placeholder_calls_ask_with_the_login_named() {
-        let inspector = WebsiteLoginInspector;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = std::sync::Arc::new(crate::session::SessionManager::new(
+            dir.path().to_path_buf(),
+        ));
+        let session = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "test".into(),
+                crate::session::SessionType::User,
+                GoslingMode::default(),
+            )
+            .await
+            .unwrap();
+        let inspector = WebsiteLoginInspector(manager);
         let requests = [
             request("plain", json!({"value": "hello"})),
             request(
@@ -119,7 +137,7 @@ mod tests {
         ];
 
         let results = inspector
-            .inspect("session", &requests, &[], GoslingMode::SmartApprove)
+            .inspect(&session.id, &requests, &[], GoslingMode::SmartApprove)
             .await
             .unwrap();
 

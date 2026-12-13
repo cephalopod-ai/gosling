@@ -59,6 +59,10 @@ export function getDefaultFormData(): ExtensionFormData {
   };
 }
 
+function savedHeaderKey(value: string) {
+  return /^\$\{(GOSLING_HTTP_HEADER_[A-F0-9]{20})\}$/.exec(value)?.[1];
+}
+
 export function extensionToFormData(extension: FixedExtensionEntry): ExtensionFormData {
   // Type guard: Check if 'envs' property exists for this variant
   const hasEnvs = extension.type === 'streamable_http' || extension.type === 'stdio';
@@ -79,12 +83,22 @@ export function extensionToFormData(extension: FixedExtensionEntry): ExtensionFo
 
   // Add env_keys with placeholder values
   if (hasEnvs && extension.env_keys) {
+    const headerKeys = new Set(
+      extension.type === 'streamable_http'
+        ? Object.values(extension.headers ?? {}).map(savedHeaderKey)
+        : []
+    );
     envVars.push(
-      ...extension.env_keys.map((key) => ({
-        key,
-        value: '••••••••', // Placeholder for secret values
-        isEdited: false, // Mark as not edited initially
-      }))
+      ...extension.env_keys
+        .filter(
+          (key) =>
+            !headerKeys.has(key) && !Object.prototype.hasOwnProperty.call(extension.envs ?? {}, key)
+        )
+        .map((key) => ({
+          key,
+          value: '••••••••', // Placeholder for secret values
+          isEdited: false, // Mark as not edited initially
+        }))
     );
   }
 
@@ -150,6 +164,12 @@ function availableToolsConfig(availableTools?: string[] | null) {
   return normalized ? { available_tools: normalized } : undefined;
 }
 
+export function editedCredentials(form: ExtensionFormData) {
+  return form.envVars
+    .filter(({ isEdited, key }) => isEdited && key)
+    .map(({ key, value }) => ({ key, value }));
+}
+
 export function createExtensionConfig(formData: ExtensionFormData): ExtensionConfig {
   // Extract just the keys from env vars
   const env_keys = formData.envVars.map(({ key }) => key).filter((key) => key.length > 0);
@@ -169,7 +189,10 @@ export function createExtensionConfig(formData: ExtensionFormData): ExtensionCon
       ...availableToolsConfig(formData.available_tools),
     };
   } else if (formData.type === 'streamable_http') {
-    // Extract headers
+    for (const header of formData.headers) {
+      const key = savedHeaderKey(header.value);
+      if (key && !env_keys.includes(key)) env_keys.push(key);
+    }
     const headers = formData.headers
       .filter(({ key, value }) => key.length > 0 && value.length > 0)
       .reduce(

@@ -443,11 +443,21 @@ pub struct GetConfigExtensionsResponse {
 pub type GetExtensionsRequest = GetConfigExtensionsRequest;
 pub type GetExtensionsResponse = GetConfigExtensionsResponse;
 
+impl std::fmt::Debug for AddConfigExtensionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddConfigExtensionRequest")
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Persist a new extension to the user's global gosling config.
-#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
+#[derive(Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
 #[request(method = "_gosling/unstable/config/extensions/add", response = EmptyResponse)]
 #[serde(rename_all = "camelCase")]
 pub struct AddConfigExtensionRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_updates: Vec<crate::workspace::CredentialFieldUpdate>,
     pub extension: GoslingExtension,
     #[serde(default)]
     pub enabled: bool,
@@ -1659,6 +1669,13 @@ pub struct ToolContinuityPreviewDto {
 }
 
 /// Atomically change a live session's provider, model, and thinking effort.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransitionAccount {
+    AppDefault,
+    Profile { id: String },
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
 #[request(
     method = "_gosling/unstable/session/provider/transition",
@@ -1666,6 +1683,8 @@ pub struct ToolContinuityPreviewDto {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct TransitionSessionProviderRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<TransitionAccount>,
     pub session_id: String,
     pub target_provider: String,
     pub target_model: String,
@@ -1954,6 +1973,10 @@ pub enum ProviderSecretStatusDto {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSecretDto {
+    #[serde(default)]
+    pub environment_override: bool,
+    #[serde(default)]
+    pub storage_detail: String,
     pub id: String,
     pub provider: String,
     pub provider_display_name: String,

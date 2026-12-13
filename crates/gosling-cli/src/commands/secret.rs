@@ -59,6 +59,25 @@ pub fn handle_set(args: SetArgs) -> Result<()> {
     Ok(())
 }
 
+pub fn handle_status(name: &str) -> Result<()> {
+    let name = normalize_name(name);
+    anyhow::ensure!(!name.is_empty(), "server name must not be empty");
+    let config = Config::global();
+    let stored = config.all_secrets()?;
+    println!("Credential store: {}", config.secret_storage_label());
+    for field in FIELDS {
+        let key = field_key(&name, field);
+        let source = match (std::env::var(&key).is_ok(), stored.contains_key(&key)) {
+            (true, true) => "Environment (overrides saved value)",
+            (true, false) => "Environment only",
+            (false, true) => "Saved",
+            (false, false) => "Missing",
+        };
+        println!("{key}: {source}");
+    }
+    Ok(())
+}
+
 pub fn handle_get(name: &str, field: Option<&str>) -> Result<()> {
     let name = normalize_name(name);
     let config = Config::global();
@@ -107,6 +126,11 @@ pub fn handle_remove(name: &str) -> Result<()> {
         "Removed credentials for server '{name}' from {}",
         config.secret_storage_location()
     );
+    for key in FIELDS.iter().map(|field| field_key(&name, field)) {
+        if std::env::var(&key).is_ok() {
+            eprintln!("Still supplied by the environment: {key}");
+        }
+    }
     Ok(())
 }
 

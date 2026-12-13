@@ -37,6 +37,12 @@ pub struct WebsiteLogin {
 }
 
 impl WebsiteLogin {
+    pub(crate) fn safe_origin(&self) -> Result<String> {
+        Ok(url::Url::parse(&validated_url(&self.url)?)?
+            .origin()
+            .ascii_serialization())
+    }
+
     pub fn placeholder(&self) -> String {
         placeholder_for(&self.name)
     }
@@ -72,6 +78,21 @@ pub fn list() -> Result<Vec<WebsiteLogin>> {
     }
 }
 
+pub(crate) fn shared_logins(data: &crate::session::ExtensionData) -> Result<Vec<WebsiteLogin>> {
+    let ids = crate::authentication::session_authentication(data)?.website_login_ids;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(eligible_logins(list()?, &ids))
+}
+
+fn eligible_logins(logins: Vec<WebsiteLogin>, ids: &[String]) -> Vec<WebsiteLogin> {
+    logins
+        .into_iter()
+        .filter(|login| ids.contains(&login.id) && login.safe_origin().is_ok())
+        .collect()
+}
+
 /// Logins whose password is present in the secret store.
 pub fn ids_with_password() -> Result<Vec<String>> {
     let secrets = Config::global().all_secrets()?;
@@ -80,6 +101,13 @@ pub fn ids_with_password() -> Result<Vec<String>> {
         .filter(|login| secrets.contains_key(&password_key(&login.id)))
         .map(|login| login.id)
         .collect())
+}
+
+fn check_login_edit(existing_url: &str, updated_url: &str) -> Result<()> {
+    if url::Url::parse(existing_url)?.origin() != url::Url::parse(updated_url)?.origin() {
+        bail!("Add a new login to use a different site, protocol or port");
+    }
+    Ok(())
 }
 
 pub fn save(input: WebsiteLoginInput) -> Result<WebsiteLogin> {
@@ -100,9 +128,11 @@ pub fn save(input: WebsiteLoginInput) -> Result<WebsiteLogin> {
     let mut logins = list()?;
     let id = match &input.id {
         Some(id) => {
-            if !logins.iter().any(|login| &login.id == id) {
-                bail!("website login not found");
-            }
+            let existing = logins
+                .iter()
+                .find(|login| &login.id == id)
+                .ok_or_else(|| anyhow!("website login not found"))?;
+            check_login_edit(&existing.url, &url)?;
             id.clone()
         }
         None => {
@@ -129,12 +159,22 @@ pub fn save(input: WebsiteLoginInput) -> Result<WebsiteLogin> {
     logins.push(saved.clone());
     logins.sort_by_key(|login| login.name.to_lowercase());
 
+    let key = password_key(&id);
+    let previous = config.all_secrets()?.remove(&key);
     if let Some(password) = &password {
-        config.set_secret(&password_key(&id), &Value::String(password.clone()))?;
+        config.set_secret(&key, &Value::String(password.clone()))?;
+    } else if previous.is_none() {
+        bail!("Enter a password for this website login");
     }
     if let Err(error) = config.set_param(LOGINS_PARAM, &logins) {
-        if input.id.is_none() {
-            let _ = config.delete_secret(&password_key(&id));
+        if password.is_some() {
+            let restored = match previous {
+                Some(previous) => config.set_secret(&key, &previous),
+                None => config.delete_secret(&key),
+            };
+            if restored.is_err() {
+                bail!("Login details could not be saved and password rollback failed. Check the credential store before retrying.");
+            }
         }
         return Err(error.into());
     }
@@ -152,11 +192,13 @@ pub fn delete(id: &str) -> Result<()> {
     if logins.len() == before {
         bail!("website login not found");
     }
-    config.set_param(LOGINS_PARAM, &logins)?;
+    // Keep the row retryable if either store is temporarily unavailable.
     match config.delete_secret(&password_key(id)) {
-        Ok(()) | Err(ConfigError::NotFound(_)) => Ok(()),
-        Err(error) => Err(error.into()),
+        Ok(()) | Err(ConfigError::NotFound(_)) => {}
+        Err(error) => return Err(error.into()),
     }
+    config.set_param(LOGINS_PARAM, &logins)?;
+    Ok(())
 }
 
 fn validated_name(name: &str) -> Result<String> {
@@ -180,8 +222,18 @@ fn validated_url(url: &str) -> Result<String> {
     let url = url.trim();
     let parsed = url::Url::parse(url)
         .map_err(|_| anyhow!("Website must be a full URL, like https://example.com"))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        bail!("Website must be an http or https URL");
+    let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if (parsed.scheme() != "https" && !(parsed.scheme() == "http" && local))
+        || parsed.host_str().is_none()
+    {
+        bail!("Use HTTPS for website logins. HTTP is limited to localhost.");
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        bail!("Remove credentials, query parameters and fragments from the login URL");
     }
     if url.chars().count() > MAX_FIELD_CHARS {
         bail!("Website URL is too long");
@@ -373,7 +425,8 @@ fn validate_destination_values(value: &Value, origin: &url::Origin) -> Result<()
 }
 
 /// Replaces placeholders only after validating every login against the destination.
-pub fn insert_passwords(
+pub(crate) fn insert_passwords(
+    data: &crate::session::ExtensionData,
     tool_name: &str,
     arguments: &mut Map<String, Value>,
 ) -> Result<InsertedPasswords> {
@@ -381,7 +434,7 @@ pub fn insert_passwords(
     if names.is_empty() {
         return Ok(InsertedPasswords::default());
     }
-    let logins = list()?;
+    let logins = shared_logins(data)?;
     checked_destination(tool_name, arguments, &logins)?;
     let secrets = Config::global().all_secrets()?;
     let mut passwords = Vec::with_capacity(names.len());
@@ -453,6 +506,45 @@ mod tests {
                 .map(|(secret, name)| (secret.to_string(), placeholder_for(name)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn editing_a_shared_login_preserves_its_origin() {
+        let url = "https://site.example/login";
+        assert!(check_login_edit(url, "https://site.example:443/other").is_ok());
+        for different in [
+            "https://other.example/",
+            "https://site.example:444/",
+            "http://site.example/",
+        ] {
+            assert!(check_login_edit(url, different).is_err());
+        }
+    }
+
+    #[test]
+    fn only_explicitly_shared_and_safe_logins_are_eligible() {
+        let login = WebsiteLogin {
+            id: "work".into(),
+            name: "Work".into(),
+            username: "test".into(),
+            url: "https://site.example/login".into(),
+        };
+        let logins = vec![
+            login.clone(),
+            WebsiteLogin {
+                id: "other".into(),
+                ..login.clone()
+            },
+            WebsiteLogin {
+                id: "legacy".into(),
+                url: "https://site.example/?x=y".into(),
+                ..login.clone()
+            },
+        ];
+        assert!(eligible_logins(logins.clone(), &[]).is_empty());
+        let shared = eligible_logins(logins, &["work".into(), "legacy".into()]);
+        assert_eq!(shared, [login]);
+        assert_eq!(shared[0].safe_origin().unwrap(), "https://site.example");
     }
 
     #[test]
@@ -554,6 +646,15 @@ mod tests {
         assert!(validated_name("bad}}name").is_err());
         assert!(validated_name("   ").is_err());
         assert!(validated_url("https://github.com/login").is_ok());
+        assert!(validated_url("http://localhost:8000/login").is_ok());
+        for unsafe_url in [
+            "http://example.com",
+            "https://user@example.com",
+            "https://example.com/?x=y",
+            "https://example.com/#fragment",
+        ] {
+            assert!(validated_url(unsafe_url).is_err());
+        }
         assert!(validated_url("github.com").is_err());
         assert!(validated_url("file:///etc/passwd").is_err());
         assert!(validated_field("Username", "a\nb").is_err());

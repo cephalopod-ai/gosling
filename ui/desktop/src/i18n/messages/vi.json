@@ -39,7 +39,7 @@
     "defaultMessage": "Đã xóa thông tin xác thực"
   },
   "authSettings.description": {
-    "defaultMessage": "Quản lý thông tin xác thực nhà cung cấp được gosling lưu trữ cục bộ."
+    "defaultMessage": "Giá trị mặc định của ứng dụng và giá trị được đặt tên. Biến môi trường có thể ghi đè khóa đã lưu. Hồ sơ trò chuyện có thể dùng tài khoản khác."
   },
   "authSettings.empty": {
     "defaultMessage": "Không tìm thấy thông tin xác thực nhà cung cấp nào được lưu trữ cục bộ."
@@ -2286,7 +2286,7 @@
     "defaultMessage": "Ứng dụng"
   },
   "settingsView.tabAuth": {
-    "defaultMessage": "Xác thực"
+    "defaultMessage": "Kết nối"
   },
   "settingsView.tabChat": {
     "defaultMessage": "Trò chuyện"
@@ -3081,7 +3081,7 @@
     "defaultMessage": "Could not send your decision. The tool is still waiting for approval."
   },
   "authSettings.addCredentialDescription": {
-    "defaultMessage": "Store an API key, password, or login the same way you would in a .env file. To configure an AI model provider instead, use Models > Add model."
+    "defaultMessage": "Save a named value for tools that request this key. This does not export it to your shell or insert it into prompts. For a private tool credential, use Connect tools."
   },
   "authSettings.added": {
     "defaultMessage": "Credential added"
@@ -4113,7 +4113,7 @@
     "defaultMessage": "Website login deleted"
   },
   "websiteLogins.description": {
-    "defaultMessage": "Save a website with its username and password so gosling can sign in for you. The agent sees the website and username, never the password: gosling fills the password in itself, asking first unless you are in Auto mode."
+    "defaultMessage": "Use an HTTPS login URL without query parameters. Share a login from chat authentication to let the agent see its name and site. Each password use needs your approval, including in Auto mode."
   },
   "websiteLogins.edit": {
     "defaultMessage": "Edit {name}"
@@ -4308,7 +4308,7 @@
     "defaultMessage": "Handoff details"
   },
   "settings.tools.autoApprove.description": {
-    "defaultMessage": "Automatically allow each tool request that offers approval in Desktop chats."
+    "defaultMessage": "Automatically approve ordinary tool requests. Security prompts and website passwords still require your decision."
   },
   "settings.tools.autoApprove.error": {
     "defaultMessage": "Could not save the auto approve setting."

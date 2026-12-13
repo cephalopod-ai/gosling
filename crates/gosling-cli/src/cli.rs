@@ -817,8 +817,15 @@ enum SecretCommand {
         #[arg(long, help = "Login/username for the server")]
         login: Option<String>,
 
-        #[arg(long, help = "Password for the server")]
+        #[arg(long, help = "Password for the server (prefer --password-stdin)")]
         password: Option<String>,
+
+        #[arg(
+            long,
+            conflicts_with = "password",
+            help = "Read one password line from standard input"
+        )]
+        password_stdin: bool,
 
         #[arg(long, help = "Hostname or IP address of the server")]
         host: Option<String>,
@@ -827,8 +834,13 @@ enum SecretCommand {
         port: Option<String>,
     },
 
-    /// Print stored credential fields for a named server
-    #[command(about = "Print stored credential fields for a named server")]
+    /// Show which source supplies each field without revealing values
+    Status { name: String },
+
+    /// Print effective credential values in clear text, including environment overrides
+    #[command(
+        about = "Print effective credentials in clear text. Use status for safe diagnostics."
+    )]
     Get {
         /// Server name
         name: String,
@@ -2709,19 +2721,32 @@ async fn handle_skills_subcommand(command: SkillsCommand) -> Result<()> {
 
 fn handle_secret_subcommand(command: SecretCommand) -> Result<()> {
     match command {
+        SecretCommand::Status { name } => crate::commands::secret::handle_status(&name),
         SecretCommand::Set {
             name,
             login,
             password,
+            password_stdin,
             host,
             port,
-        } => crate::commands::secret::handle_set(crate::commands::secret::SetArgs {
-            name,
-            login,
-            password,
-            host,
-            port,
-        }),
+        } => {
+            let password = if password_stdin {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                let value = line.trim_end_matches(['\r', '\n']);
+                anyhow::ensure!(!value.is_empty(), "Expected a non-empty password on stdin");
+                Some(value.to_owned())
+            } else {
+                password
+            };
+            crate::commands::secret::handle_set(crate::commands::secret::SetArgs {
+                name,
+                login,
+                password,
+                host,
+                port,
+            })
+        }
         SecretCommand::Get { name, field } => {
             crate::commands::secret::handle_get(&name, field.as_deref())
         }

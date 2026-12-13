@@ -295,6 +295,27 @@ Settings are applied in the following order of precedence:
 2. Config file settings
 3. Default values (lowest priority)
 
+## Check a connection
+
+In Desktop, open **Settings → Connections** to review app credentials, configure providers or
+open tool setup. The key beside the prompt shows the selected chat account. Chat authentication
+shows field sources and tool status without displaying saved secrets. Check the environment of
+the backend process when a saved value appears to have no effect. A profile can pin specific
+fields and bypass the usual environment lookup.
+
+A named value under **Add credential** can be shared by tools requesting that name. Save private
+values in the extension editor. Edited fields go into extension-specific storage. A process
+variable can still override an ordinary unscoped field. On save, HTTP header values such as
+Authorization are replaced with references to extension secrets. Ordinary content negotiation
+headers and the user agent stay in configuration. Review legacy files and backups separately.
+Rotate any key that was previously exposed. No existing files are migrated on startup.
+
+For a named CLI server, `gosling secret status NAME` shows each field's source without printing
+values. `gosling secret list` describes stored groups. `gosling secret get NAME` prints effective
+values in clear text. Removing a stored copy leaves environment values in effect. Pipe a password
+from a trusted source into `gosling secret set NAME --password-stdin` to keep it out of command
+arguments. This reads one line. Avoid interactive typing into an unmasked terminal.
+
 ## Security Considerations
 
 - Avoid storing sensitive information (API keys, tokens) in the config file
@@ -306,6 +327,10 @@ Settings are applied in the following order of precedence:
   - Your environment does not provide a desktop keyring service (for example: headless servers, CI/CD, containers)
   - You disable the keyring explicitly (via [GOSLING_DISABLE_KEYRING](/docs/guides/environment-variables#security-and-privacy))
   - gosling cannot access the keyring and falls back to file-based secret storage
+
+  For a managed installation, set `GOSLING_REQUIRE_KEYRING=1` to refuse file storage and fallback.
+  This policy covers the gosling secret store. It does not disable process variables or control
+  independent provider caches. Keep the existing file secure and review it before switching stores.
 
   For troubleshooting keyring failures and automatic fallback behavior, see [Known Issues](/docs/troubleshooting/known-issues#keyring-cannot-be-accessed-automatic-fallback).
 

@@ -106,6 +106,71 @@ impl GoslingAcpAgent {
                 )
             }
         };
+        let config = Config::global();
+        let stored = config.all_secrets();
+        let owned = crate::agents::extension_manager::GoslingOwnedSecrets::load().await;
+        let mut provider_fields = std::collections::BTreeMap::new();
+        let mut externally_managed_tools = false;
+        if let Some(provider) = &provider_id {
+            if let Ok(entry) = crate::providers::get_from_registry(provider).await {
+                externally_managed_tools = entry.executes_tools_outside_gosling();
+                if !settings.provider_disconnected {
+                    let resolution = profile_id
+                        .as_ref()
+                        .map(|id| self.workspace_service.profile_resolution(id));
+                    for key in entry.metadata().config_keys.iter().filter(|key| key.secret) {
+                        let source = match &resolution {
+                            Some(Err(_)) => "Profile unavailable",
+                            Some(Ok(scope)) => match (&stored, scope.secret_keys.get(&key.name)) {
+                                (Err(_), _) => "Storage unavailable",
+                                (Ok(values), Some(field)) if values.contains_key(field) => {
+                                    if field == &key.name {
+                                        "Pinned app key"
+                                    } else {
+                                        "Pinned profile"
+                                    }
+                                }
+                                _ => "Missing from profile",
+                            },
+                            None if std::env::var(key.name.to_uppercase()).is_ok() => "Environment",
+                            None if matches!(
+                                key.name.as_str(),
+                                "OPENAI_CUSTOM_HEADERS" | "LITELLM_CUSTOM_HEADERS"
+                            ) && std::env::var(
+                                key.name.replace("_CUSTOM_HEADERS", "_API_KEY"),
+                            )
+                            .is_ok() =>
+                            {
+                                "Ignored without matching environment value"
+                            }
+                            None => match &stored {
+                                Ok(values) if values.contains_key(&key.name) => {
+                                    config.secret_storage_label()
+                                }
+                                Ok(_) => "No saved value",
+                                Err(_) => "Storage unavailable",
+                            },
+                        };
+                        provider_fields.insert(key.name.clone(), source.to_string());
+                    }
+                }
+            }
+        }
+        let running = match &target {
+            AuthenticationTarget::Session { id } if !externally_managed_tools => {
+                let agent = self
+                    .sessions
+                    .lock()
+                    .await
+                    .get(id)
+                    .map(|state| state.agent.clone());
+                match agent {
+                    Some(agent) => agent.extension_manager.list_extensions().await.ok(),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
         let extensions = self
             .authentication_extensions(&target)
             .await?
@@ -113,6 +178,12 @@ impl GoslingAcpAgent {
             .map(|extension| {
                 let key = extension.key();
                 let name = extension.name();
+                let inline = match &extension {
+                    ExtensionConfig::Stdio { envs, .. }
+                    | ExtensionConfig::StreamableHttp { envs, .. } => envs.get_env(),
+                    _ => unreachable!(),
+                };
+                let mut field_labels = std::collections::BTreeMap::new();
                 let (supports_oauth, secret_fields) = match extension {
                     ExtensionConfig::Stdio { env_keys, .. } => (false, env_keys),
                     ExtensionConfig::StreamableHttp {
@@ -122,6 +193,16 @@ impl GoslingAcpAgent {
                         client_secret_key,
                         ..
                     } => {
+                        for (name, value) in &headers {
+                            if let Some(field) =
+                                value.strip_prefix("${").and_then(|v| v.strip_suffix('}'))
+                            {
+                                if field.starts_with(crate::config::extensions::HEADER_FIELD_PREFIX)
+                                {
+                                    field_labels.insert(field.to_owned(), format!("{name} header"));
+                                }
+                            }
+                        }
                         if let Some(key) = client_secret_key {
                             if !env_keys.contains(&key) {
                                 env_keys.push(key);
@@ -137,7 +218,37 @@ impl GoslingAcpAgent {
                     }
                     _ => unreachable!(),
                 };
+                let binding = settings.extensions.get(&key);
+                let field_sources = secret_fields
+                    .iter()
+                    .map(|field| {
+                        let scoped = binding
+                            .filter(|b| b.secret_fields.contains(field))
+                            .and_then(|b| b.credential_namespace.as_deref());
+                        let source = if let Some(namespace) = scoped {
+                            match &stored {
+                                Ok(values)
+                                    if values.contains_key(&crate::authentication::secret_key(
+                                        namespace, field,
+                                    )) =>
+                                {
+                                    "Saved for this account"
+                                }
+                                Ok(_) => "Missing from account",
+                                Err(_) => "Storage unavailable",
+                            }
+                        } else if inline.contains_key(field) {
+                            "Inline configuration"
+                        } else {
+                            owned.field_source(config, stored.as_ref().ok(), &name, field)
+                        };
+                        (field.clone(), source.to_string())
+                    })
+                    .collect();
                 AuthenticationExtensionSummary {
+                    field_sources,
+                    field_labels,
+                    running: running.as_ref().map(|names| names.contains(&key)),
                     key,
                     name,
                     supports_oauth,
@@ -146,6 +257,8 @@ impl GoslingAcpAgent {
             })
             .collect();
         Ok(AuthenticationResponse {
+            provider_fields,
+            externally_managed_tools,
             settings,
             provider_id,
             credential_profile_id: profile_id,
@@ -154,12 +267,56 @@ impl GoslingAcpAgent {
         })
     }
 
-    fn require_authentication_controls(&self) -> Result<(), agent_client_protocol::Error> {
+    pub(super) fn require_authentication_controls(
+        &self,
+    ) -> Result<(), agent_client_protocol::Error> {
         if self.shell_runtime.is_shell_product() {
             return Err(agent_client_protocol::Error::invalid_params()
                 .data("This shell's authentication is managed by its provisioning policy"));
         }
         Ok(())
+    }
+
+    pub(super) async fn on_authentication_website_set(
+        &self,
+        req: AuthenticationWebsiteSetRequest,
+    ) -> Result<AuthenticationResponse, agent_client_protocol::Error> {
+        self.require_authentication_controls()?;
+        let id = req.session_id;
+        let _guard = self.queue_provider_transition(&id, None, true).await?;
+        let target = AuthenticationTarget::Session { id: id.clone() };
+        let mut settings = self.on_authentication_read(target.clone()).await?.settings;
+        settings
+            .website_login_ids
+            .retain(|item| item != &req.login_id);
+        if req.shared {
+            let login = crate::website_logins::list()
+                .internal_err()?
+                .into_iter()
+                .find(|login| login.id == req.login_id)
+                .ok_or_else(|| {
+                    agent_client_protocol::Error::invalid_params()
+                        .data("Website login no longer exists")
+                })?;
+            login.safe_origin().invalid_params_err()?;
+            if !crate::website_logins::ids_with_password()
+                .internal_err()?
+                .contains(&req.login_id)
+            {
+                return Err(agent_client_protocol::Error::invalid_params()
+                    .data("Save a password in Connections before sharing this login"));
+            }
+            settings.website_login_ids.push(req.login_id);
+        }
+        self.session_manager
+            .merge_extension_state(
+                &id,
+                SESSION_AUTHENTICATION_KEY,
+                serde_json::to_value(&settings).internal_err()?,
+            )
+            .await
+            .internal_err()?;
+        self.on_authentication_read(target).await
     }
 
     pub(super) async fn on_authentication_provider_set(
@@ -174,6 +331,10 @@ impl GoslingAcpAgent {
             AuthenticationTarget::Workspace { .. } => None,
         };
         let current = self.on_authentication_read(req.target.clone()).await?;
+        if req.use_app_default && req.profile_id.is_some() {
+            return Err(agent_client_protocol::Error::invalid_params()
+                .data("Choose either app defaults or a profile"));
+        }
         let profile = match req.profile_id {
             Some(id) => Some(
                 self.workspace_service
@@ -206,12 +367,12 @@ impl GoslingAcpAgent {
             AuthenticationTarget::Session { id } => self
                 .get_session_agent(id)
                 .await?
-                .set_session_credential_profile(id, profile)
+                .set_session_credential_profile(id, profile, req.use_app_default)
                 .await
                 .internal_err()?,
             AuthenticationTarget::Workspace { id } => self
                 .workspace_service
-                .set_authentication_provider(id, profile.as_ref())
+                .set_authentication_provider(id, profile.as_ref(), req.use_app_default)
                 .await
                 .internal_err()?,
         }
@@ -287,6 +448,13 @@ impl GoslingAcpAgent {
             .get(&name)
             .cloned()
             .unwrap_or_default();
+        if req.use_app_default {
+            if !req.connected || req.sign_in || !req.secret_fields.is_empty() {
+                return Err(agent_client_protocol::Error::invalid_params()
+                    .data("Restoring defaults cannot update credentials"));
+            }
+            binding = Default::default();
+        }
         binding.disconnected = !req.connected;
         let working_dir = match &req.target {
             AuthenticationTarget::Session { id } => {
@@ -337,8 +505,15 @@ impl GoslingAcpAgent {
                             .data("Scoped account reference is missing")
                     })?;
                     let value = Config::global()
-                        .get_secret::<String>(&crate::authentication::secret_key(old, field))
-                        .internal_err()?;
+                        .all_secrets()
+                        .internal_err()?
+                        .get(&crate::authentication::secret_key(old, field))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            agent_client_protocol::Error::invalid_params()
+                                .data("The saved credential is unavailable. Enter a replacement.")
+                        })?;
                     values.push((
                         crate::authentication::secret_key(&namespace, field),
                         serde_json::Value::String(value),

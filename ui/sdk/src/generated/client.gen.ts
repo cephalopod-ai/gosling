@@ -22,6 +22,7 @@ import type {
   AuthenticationProviderSetRequest_unstable,
   AuthenticationReadRequest_unstable,
   AuthenticationResponse_unstable,
+  AuthenticationWebsiteSetRequest_unstable,
   CanonicalModelInfoRequest_unstable,
   CanonicalModelInfoResponse_unstable,
   ConfigReadAllRequest_unstable,
@@ -1894,6 +1895,18 @@ export class GoslingExtClient {
   ): Promise<AuthenticationResponse_unstable> {
     const raw = await this.conn.extMethod(
       "_gosling/unstable/authentication/read",
+      params,
+    );
+    return zAuthenticationResponse_unstable.parse(
+      raw,
+    ) as AuthenticationResponse_unstable;
+  }
+
+  async authenticationWebsiteSet_unstable(
+    params: AuthenticationWebsiteSetRequest_unstable,
+  ): Promise<AuthenticationResponse_unstable> {
+    const raw = await this.conn.extMethod(
+      "_gosling/unstable/authentication/website/set",
       params,
     );
     return zAuthenticationResponse_unstable.parse(
