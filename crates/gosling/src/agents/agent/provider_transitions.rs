@@ -118,6 +118,31 @@ impl Agent {
         expected_source_hash: Option<&str>,
         confirm_new_context: bool,
     ) -> Result<gosling_sdk_types::session_handoff::SessionHandoffSnapshotV1Dto> {
+        self.transition_with_account(
+            session_id,
+            target_provider_name,
+            target_model_config,
+            trigger,
+            expected_current_generation,
+            expected_source_hash,
+            confirm_new_context,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transition_with_account(
+        &self,
+        session_id: &str,
+        target_provider_name: &str,
+        target_model_config: gosling_providers::model::ModelConfig,
+        trigger: gosling_sdk_types::session_handoff::SessionHandoffTriggerDto,
+        expected_current_generation: Option<u64>,
+        expected_source_hash: Option<&str>,
+        confirm_new_context: bool,
+        account: Option<crate::authentication::AccountChange>,
+    ) -> Result<gosling_sdk_types::session_handoff::SessionHandoffSnapshotV1Dto> {
         use gosling_sdk_types::session_handoff::{
             SessionContinuityClassDto, SessionHandoffStatusDto,
         };
@@ -128,6 +153,18 @@ impl Agent {
             .session_manager
             .get_session(session_id, false)
             .await?;
+        let mut session = session;
+        if let Some(change) = &account {
+            anyhow::ensure!(
+                session.provider_name.as_deref() != Some(target_provider_name),
+                "Use chat authentication to change accounts on the current provider"
+            );
+            (
+                session.credential_profile_id,
+                session.credential_profile_name,
+            ) = change.profile();
+            session.credential_binding_id = None;
+        }
         self.validate_session_provider_scope(&session, target_provider_name)?;
         let target_entry = crate::providers::get_from_registry(target_provider_name).await?;
         let target_model_config = target_entry.normalize_model_config(target_model_config)?;
@@ -195,7 +232,8 @@ impl Agent {
             Config::global(),
         );
         let previous_provider = self.provider().await?;
-        let reuses_provider = previous_provider.get_name() == target_provider_name
+        let reuses_provider = account.is_none()
+            && previous_provider.get_name() == target_provider_name
             && target_entry.capabilities().in_place_model_change
                 != crate::providers::base::CapabilitySupport::Unsupported;
         let candidate = if reuses_provider {
@@ -370,11 +408,12 @@ impl Agent {
         let activated = match self
             .config
             .session_manager
-            .commit_provider_transition(
+            .commit_account_transition(
                 &snapshot.snapshot_id,
                 target_provider_name,
                 target_model_config,
                 mode,
+                account.as_ref(),
             )
             .await
         {
@@ -1022,6 +1061,7 @@ impl Agent {
         &self,
         session_id: &str,
         profile: Option<crate::workspace::CredentialProfile>,
+        use_app_default: bool,
     ) -> Result<()> {
         let _transition = self.state_transition.lock().await;
         let mut session = self
@@ -1030,14 +1070,14 @@ impl Agent {
             .get_session(session_id, false)
             .await?;
         let mut settings = crate::authentication::session_authentication(&session.extension_data)?;
-        settings.provider_disconnected = profile.is_none();
+        settings.provider_disconnected = profile.is_none() && !use_app_default;
         session.credential_profile_id = profile.as_ref().map(|profile| profile.id.clone());
         session.credential_profile_name = profile.as_ref().map(|profile| profile.name.clone());
         session.extension_data.extension_states.insert(
             crate::authentication::SESSION_AUTHENTICATION_KEY.into(),
             serde_json::to_value(&settings)?,
         );
-        let candidate = if profile.is_some() {
+        let candidate = if !settings.provider_disconnected {
             let provider_name = session
                 .provider_name
                 .as_deref()

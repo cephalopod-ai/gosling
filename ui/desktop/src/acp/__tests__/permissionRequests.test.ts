@@ -124,6 +124,20 @@ describe('ACP permission requests', () => {
     }
   });
 
+  it('requires a decision for security prompts even when automation is enabled or toggled', async () => {
+    const request = permissionRequest('session-1', 'protected');
+    request.toolCall._meta = { gosling: { permission: { requiresUserInteraction: true } } };
+    const pending = requestAcpPermission(request, Promise.resolve(true));
+    await Promise.resolve();
+    autoApprovePendingAcpPermissionRequests();
+    expect(acpChatSessionActions.applyPermissionRequest).toHaveBeenCalledWith(request);
+    await expectStillPending(pending);
+    expect(resolveAcpPermissionRequest('session-1', 'protected', 'deny_once')).toBe(true);
+    await expect(pending).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject-once' },
+    });
+  });
+
   it('resolves visible pending requests when auto approve is enabled', async () => {
     const pending = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
     autoApprovePendingAcpPermissionRequests();

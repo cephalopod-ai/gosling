@@ -437,7 +437,11 @@ impl Agent {
             ToolCallResult::from(Err(error))
         } else {
             let mut dispatched_call = tool_call.clone();
-            match insert_website_login_passwords(&mut dispatched_call, dispatch_origin) {
+            match insert_website_login_passwords(
+                &mut dispatched_call,
+                dispatch_origin,
+                &session.extension_data,
+            ) {
                 Err(error) => ToolCallResult::from(Err(error)),
                 Ok(passwords) => {
                     let result = self
@@ -529,6 +533,7 @@ impl Agent {
 fn insert_website_login_passwords(
     tool_call: &mut CallToolRequestParams,
     dispatch_origin: crate::agents::interaction_policy::DispatchOrigin,
+    data: &crate::session::ExtensionData,
 ) -> Result<crate::website_logins::InsertedPasswords, ErrorData> {
     let Some(arguments) = tool_call.arguments.as_mut() else {
         return Ok(Default::default());
@@ -546,7 +551,7 @@ fn insert_website_login_passwords(
             None,
         ));
     }
-    crate::website_logins::insert_passwords(&tool_call.name, arguments)
+    crate::website_logins::insert_passwords(data, &tool_call.name, arguments)
         .map_err(|error| ErrorData::new(ErrorCode::INVALID_PARAMS, error.to_string(), None))
 }
 
@@ -600,9 +605,13 @@ mod website_login_tests {
     fn uninspected_call_never_receives_a_saved_password() {
         let mut tool_call = call(json!({"value": "{{login:Work GitHub}}"}));
 
-        let error = insert_website_login_passwords(&mut tool_call, DispatchOrigin::CodeModeNested)
-            .err()
-            .expect("uninspected placeholder must be refused");
+        let error = insert_website_login_passwords(
+            &mut tool_call,
+            DispatchOrigin::CodeModeNested,
+            &Default::default(),
+        )
+        .err()
+        .expect("uninspected placeholder must be refused");
 
         assert_eq!(error.code, ErrorCode::INVALID_REQUEST);
         assert_eq!(
@@ -615,8 +624,12 @@ mod website_login_tests {
     fn call_without_placeholder_is_left_untouched() {
         let mut tool_call = call(json!({"value": "plain text"}));
 
-        let inserted =
-            insert_website_login_passwords(&mut tool_call, DispatchOrigin::AppDirect).unwrap();
+        let inserted = insert_website_login_passwords(
+            &mut tool_call,
+            DispatchOrigin::AppDirect,
+            &Default::default(),
+        )
+        .unwrap();
 
         assert!(inserted.is_empty());
         assert_eq!(tool_call.arguments.unwrap()["value"], json!("plain text"));

@@ -12,6 +12,7 @@ import {
   getDefaultFormData,
   ExtensionFormData,
   createExtensionConfig,
+  editedCredentials,
 } from '../settings/extensions/utils';
 import { activateExtensionDefault } from '../settings/extensions';
 import { useConfig } from '../ConfigContext';
@@ -108,21 +109,19 @@ export default function ExtensionsView({
   };
 
   const handleAddExtension = async (formData: ExtensionFormData) => {
-    // Close the modal immediately
-    handleModalClose();
-
     const extensionConfig = createExtensionConfig(formData);
 
     try {
       await activateExtensionDefault({
-        addToConfig: addExtension,
+        addToConfig: (name, config, enabled) =>
+          addExtension(name, config, enabled, editedCredentials(formData)),
         extensionConfig: extensionConfig,
       });
       // Trigger a refresh of the extensions list
       setRefreshKey((prevKey) => prevKey + 1);
     } catch (error) {
-      console.error('Failed to activate extension:', error);
       setRefreshKey((prevKey) => prevKey + 1);
+      throw error;
     }
   };
 

@@ -195,6 +195,7 @@ impl SessionStorage {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn commit_provider_transition(
         &self,
         session_manager: &SessionManager,
@@ -202,6 +203,7 @@ impl SessionStorage {
         provider_name: &str,
         model_config: ModelConfig,
         mode: crate::config::GoslingMode,
+        account: Option<&crate::authentication::AccountChange>,
     ) -> Result<SessionHandoffSnapshotV1Dto> {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
@@ -240,7 +242,7 @@ impl SessionStorage {
             } else {
                 i32::try_from(snapshot.coverage.estimated_tokens).unwrap_or(i32::MAX)
             };
-        let builder = session_manager
+        let mut builder = session_manager
             .update(&snapshot.session_id)
             .provider_name(provider_name)
             .model_config(model_config)
@@ -254,6 +256,12 @@ impl SessionStorage {
             // against the incoming model's context limit.
             .last_request_tokens(None)
             .gosling_mode(mode);
+        if let Some(account) = account {
+            let (id, name) = account.profile();
+            builder.credential_profile_id = Some(id);
+            builder.credential_profile_name = Some(name);
+            builder.credential_binding_id = Some(None);
+        }
         Self::apply_update_in_tx(&mut tx, builder).await?;
 
         let superseded_at = Utc::now().to_rfc3339();

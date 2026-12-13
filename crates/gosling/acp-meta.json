@@ -691,6 +691,11 @@
       "responseType": "AuthenticationResponse_unstable"
     },
     {
+      "method": "_gosling/unstable/authentication/website/set",
+      "requestType": "AuthenticationWebsiteSetRequest_unstable",
+      "responseType": "AuthenticationResponse_unstable"
+    },
+    {
       "method": "_gosling/unstable/authentication/provider/set",
       "requestType": "AuthenticationProviderSetRequest_unstable",
       "responseType": "AuthenticationResponse_unstable"

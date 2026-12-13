@@ -403,6 +403,7 @@ export async function acpSetSessionProviderModel(
   modelId: string,
   thinkingEffort?: ThinkingEffort | null,
   options?: {
+    account?: { kind: 'app_default' } | { kind: 'profile'; id: string };
     confirmNewContext?: boolean;
     expectedCurrentGeneration?: number;
     expectedSourceHash?: string;
@@ -415,6 +416,7 @@ export async function acpSetSessionProviderModel(
   const client = await getAcpClient();
   const response = await client.gosling.sessionProviderTransition_unstable({
     sessionId,
+    ...(options?.account ? { account: options.account } : {}),
     targetProvider: providerId,
     targetModel: modelId,
     targetThinkingEffort: thinkingEffort ?? null,

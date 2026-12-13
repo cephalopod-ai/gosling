@@ -242,14 +242,65 @@ pub fn set_extension(entry: ExtensionEntry) -> anyhow::Result<()> {
     Ok(set_extension_with_config(Config::global(), entry)?)
 }
 
+pub(crate) const HEADER_FIELD_PREFIX: &str = "GOSLING_HTTP_HEADER_";
+
+fn protect_http_headers(
+    headers: &mut std::collections::HashMap<String, String>,
+    env_keys: &mut Vec<String>,
+    updates: &mut Vec<(String, Value)>,
+) -> anyhow::Result<()> {
+    let mut seen = HashSet::new();
+    for (name, value) in headers {
+        reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| anyhow::anyhow!("Invalid HTTP header name"))?;
+        reqwest::header::HeaderValue::from_bytes(value.as_bytes())
+            .map_err(|_| anyhow::anyhow!("Invalid HTTP header value"))?;
+        let normalized = name.to_ascii_lowercase();
+        anyhow::ensure!(seen.insert(normalized.clone()), "Duplicate HTTP header");
+        if matches!(
+            normalized.as_str(),
+            "accept" | "content-type" | "user-agent" | "accept-language"
+        ) || env_keys.iter().any(|key| {
+            let token = value
+                .strip_prefix("Bearer ")
+                .or_else(|| value.strip_prefix("Basic "))
+                .unwrap_or(value);
+            token == format!("${key}") || token == format!("${{{key}}}")
+        }) {
+            continue;
+        }
+        let key = format!(
+            "{HEADER_FIELD_PREFIX}{}",
+            blake3::hash(normalized.as_bytes()).to_hex()[..20].to_ascii_uppercase()
+        );
+        anyhow::ensure!(
+            !updates.iter().any(|(field, _)| field == &key),
+            "Replace the header or its saved value, not both"
+        );
+        if !env_keys.contains(&key) {
+            env_keys.push(key.clone());
+        }
+        let literal = std::mem::replace(value, format!("${{{key}}}"));
+        updates.push((key, Value::String(literal)));
+    }
+    Ok(())
+}
+
 pub fn set_extension_with_secrets(
-    entry: ExtensionEntry,
+    mut entry: ExtensionEntry,
     secret_updates: &[(String, Value)],
 ) -> anyhow::Result<()> {
     let _guard = lock_extension_mutations();
     let _file_guard = Config::global().lock_extension_transaction()?;
+    let mut updates = secret_updates.to_vec();
+    if let ExtensionConfig::StreamableHttp {
+        headers, env_keys, ..
+    } = &mut entry.config
+    {
+        protect_http_headers(headers, env_keys, &mut updates)?;
+    }
     revoke_grants_if_definition_changed(Config::global(), &entry)?;
-    set_extension_with_secrets_and_config(Config::global(), entry, secret_updates)
+    set_extension_with_secrets_and_config(Config::global(), entry, &updates)
 }
 
 /// An Always Allow grant was given to the server configured when the user chose it,
@@ -830,6 +881,41 @@ extensions:
 
         assert!(matches!(error, ConfigError::FileError(_)));
         assert!(!config_path.exists());
+    }
+
+    #[test]
+    fn invalid_headers_are_rejected_without_echoing_values() {
+        for (name, value) in [
+            ("Invalid name", "fixture-private"),
+            ("Authorization", "fixture-private\r\n"),
+        ] {
+            let mut headers =
+                std::collections::HashMap::from([(name.to_string(), value.to_string())]);
+            let error =
+                protect_http_headers(&mut headers, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+            assert!(!error.to_string().contains("fixture-private"));
+        }
+    }
+
+    #[test]
+    fn literal_headers_become_extension_secrets_and_references_round_trip() {
+        let mut headers = std::collections::HashMap::from([
+            ("Authorization".into(), "Bearer fixture-private".into()),
+            ("X-Key".into(), "${TOKEN}".into()),
+            ("Accept".into(), "application/json".into()),
+        ]);
+        let mut keys = vec!["TOKEN".into()];
+        let mut updates = Vec::new();
+        protect_http_headers(&mut headers, &mut keys, &mut updates).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].1, "Bearer fixture-private");
+        assert!(!serde_json::to_string(&headers)
+            .unwrap()
+            .contains("fixture-private"));
+        assert_eq!(headers["X-Key"], "${TOKEN}");
+        updates.clear();
+        protect_http_headers(&mut headers, &mut keys, &mut updates).unwrap();
+        assert!(updates.is_empty());
     }
 
     #[test]

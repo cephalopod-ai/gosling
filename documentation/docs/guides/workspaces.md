@@ -64,7 +64,14 @@ with their saved authentication. Wait for an active run to finish before changin
 
 **Disconnect provider** pauses provider access for the selected target. It keeps the saved profile
 available and does not fall back to app credentials. Choose a profile and **Connect profile** to
-restore access. MCP entries offer password fields for declared credentials, **Sign in** when OAuth
+restore access. **Use app default** explicitly clears the pin and restores default credentials
+for that provider. To move a connected chat to another provider, choose the destination model,
+select a compatible account or the app default, and review the checkpoint. The backend commits
+the selection with the model change after preparing the candidate provider.
+
+MCP entries show where fields come from and whether a tool is running in the chat. A running
+tool may still need authorization. Save or clear draft values before reconnecting. **Use extension
+defaults** removes the scoped selection. MCP entries offer password fields for declared credentials, **Sign in** when OAuth
 is available, and **Reconnect**/**Disconnect**. Disconnect stops that target's extension and retains
 its account for reconnection. Replacing credentials creates a separate saved account reference,
 so other chats keep their account. Imported workspace metadata requires reconnecting scoped MCP
@@ -129,7 +136,13 @@ chat only loads it once it is enabled in **Settings → Extensions**.
 
 ## Manage secure credential profiles
 
-From the workspace editor, open **Manage credential profiles**.
+Open **Settings → Connections → Manage profiles** or use **Manage credential profiles** in the workspace editor.
+**Check saved fields** reads local configuration without contacting the provider. A configured
+Google API key profile using the default Google endpoint can then offer **Verify access**.
+Review the destination and quota notice first. This separate request checks whether the profile
+can list models. A successful result shows the time and destination. Model generation or tool
+permissions may still be unavailable. Editing the profile invalidates the result. Other providers,
+custom endpoints and app aliases currently support the local check only.
 
 1. Choose **New profile**.
 2. Select a provider and enter a profile name.
@@ -153,6 +166,8 @@ Each provider you have set up on the Providers screen also appears as a read-onl
 them. Only providers with values you actually saved (and that the provider list reports as
 configured) appear; if such a provider is no longer set up, its profile is listed as missing.
 
+Editing an existing profile updates its shared values. Use **New profile** to keep existing accounts
+separate. Review workspace and saved-chat usage before replacing secrets or deleting a profile.
 Deleting a referenced profile requires confirmation and leaves affected workspaces in a visible
 relink-required state. gosling does not silently substitute another credential. Global-migration
 aliases and distribution-managed profiles are read-only in the workspace profile manager; create a

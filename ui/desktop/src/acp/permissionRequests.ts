@@ -1,4 +1,5 @@
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
+import { requiresUserInteraction } from '@repo-makeover/gosling-sdk';
 import type { Permission } from '../types/permissions';
 import { acpChatSessionActions, acpPermissionUserInputRequestId } from './chatSessionStore';
 
@@ -53,7 +54,7 @@ export async function requestAcpPermission(
       acpChatSessionActions.applyPermissionRequest(request);
       notifyPermissionRequests();
     };
-    if (!autoApprove) {
+    if (!autoApprove || requiresUserInteraction(request)) {
       showRequest();
       return;
     }
@@ -123,6 +124,7 @@ export function requestDesktopAcpPermission(
 }
 
 function approvePendingRequest(request: RequestPermissionRequest): void {
+  if (requiresUserInteraction(request)) return;
   const { sessionId, toolCall } = request;
   const action = permissionOptionIdForAction(request, 'allow_once') ? 'allow_once' : 'cancel';
   resolveAcpPermissionRequest(sessionId, toolCall.toolCallId, action);

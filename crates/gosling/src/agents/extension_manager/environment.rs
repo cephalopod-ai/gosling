@@ -167,12 +167,12 @@ fn resolve_declared_secret(
 /// dictation credentials, website-login passwords, MCP OAuth tokens, workspace
 /// credential profiles and other extensions' stored secrets. Any new namespace
 /// in the shared secret store must be added here. (GSL-PT-20260927-C20)
-struct GoslingOwnedSecrets {
+pub(crate) struct GoslingOwnedSecrets {
     names: HashSet<String>,
 }
 
 impl GoslingOwnedSecrets {
-    async fn load() -> Self {
+    pub(crate) async fn load() -> Self {
         let mut names = crate::providers::provider_secret_key_names().await;
         names.extend(
             crate::dictation::providers::PROVIDERS
@@ -182,8 +182,34 @@ impl GoslingOwnedSecrets {
         Self { names }
     }
 
+    pub(crate) fn field_source(
+        &self,
+        config: &Config,
+        stored: Option<&HashMap<String, serde_json::Value>>,
+        extension: &str,
+        key: &str,
+    ) -> &'static str {
+        let owned = self.contains(key);
+        if !owned && std::env::var(key.to_uppercase()).is_ok() {
+            return "Environment";
+        }
+        let Some(stored) = stored else {
+            return "Storage unavailable";
+        };
+        if stored.contains_key(&extension_secret_key(&name_to_key(extension), key)) {
+            "Saved for this extension"
+        } else if !owned && stored.contains_key(key) {
+            "Shared app credential"
+        } else if declared_secret_source(config, key).is_some() {
+            "External keychain (not checked)"
+        } else {
+            "Missing"
+        }
+    }
+
     fn contains(&self, key: &str) -> bool {
         self.names.contains(key)
+            || key.starts_with(crate::config::extensions::HEADER_FIELD_PREFIX)
             || crate::website_logins::is_password_secret_key(key)
             || crate::oauth::GoslingCredentialStore::is_secret_key(key)
             || crate::workspace::is_profile_secret_key(key)
@@ -327,16 +353,24 @@ pub(crate) async fn merge_authenticated_environments(
         .cloned()
         .collect::<Vec<_>>();
     let mut merged = merge_environments(envs, &inherited_keys, ext_name, config).await?;
-    if let Some(namespace) = &binding.credential_namespace {
+    if let Some(namespace) = binding
+        .credential_namespace
+        .as_ref()
+        .filter(|_| !binding.secret_fields.is_empty())
+    {
+        let stored = config
+            .all_secrets()
+            .map_err(|error| ExtensionError::ConfigError(error.to_string()))?;
         for field in &binding.secret_fields {
-            let value = config
-                .get_secret::<String>(&crate::authentication::secret_key(namespace, field))
-                .map_err(|_| {
+            let value = stored
+                .get(&crate::authentication::secret_key(namespace, field))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
                     ExtensionError::ConfigError(format!(
                         "Scoped credential '{field}' is unavailable for extension '{ext_name}'"
                     ))
                 })?;
-            merged.insert(field.clone(), value);
+            merged.insert(field.clone(), value.to_owned());
         }
     }
     Ok(merged)
@@ -734,6 +768,20 @@ secret_sources:
             ])
             .expect("store");
 
+        let owned = GoslingOwnedSecrets::load().await;
+        let stored = config.all_secrets().unwrap();
+        assert_eq!(
+            owned.field_source(&config, Some(&stored), "ext-x", "SHARED_TOKEN"),
+            "Saved for this extension"
+        );
+        assert_eq!(
+            owned.field_source(&config, Some(&stored), "ext-z", "SHARED_TOKEN"),
+            "Shared app credential"
+        );
+        assert_eq!(
+            owned.field_source(&config, Some(&stored), "ext-z", "OPENAI_API_KEY"),
+            "Missing"
+        );
         for (ext_name, expected) in [("ext-x", "token-for-x"), ("EXT-Y", "token-for-y")] {
             let merged = merge_for(&config, ext_name, &["SHARED_TOKEN"])
                 .await

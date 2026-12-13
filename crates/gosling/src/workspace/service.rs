@@ -333,6 +333,7 @@ impl WorkspaceService {
         &self,
         workspace_id: &str,
         profile: Option<&super::CredentialProfile>,
+        use_app_default: bool,
     ) -> Result<()> {
         let _guard = self.operation_lock.lock().await;
         let _transaction = self.store.lock_credential_transaction()?;
@@ -342,7 +343,7 @@ impl WorkspaceService {
                 .iter_mut()
                 .find(|item| item.id == workspace_id)
                 .ok_or_else(|| anyhow::Error::from(WorkspaceRequestError::NotFound("workspace")))?;
-            workspace.authentication.provider_disconnected = profile.is_none();
+            workspace.authentication.provider_disconnected = profile.is_none() && !use_app_default;
             for binding in &mut workspace.credential_bindings {
                 binding.is_default = false;
             }
@@ -652,6 +653,7 @@ impl WorkspaceService {
                 provider_disconnected: workspace.authentication.provider_disconnected
                     && overrides.credential_profile_id.is_none(),
                 extensions: workspace.authentication.extensions.clone(),
+                website_login_ids: Vec::new(),
             },
             context: WorkspaceSessionContext {
                 workspace_id: workspace.id.clone(),
@@ -2059,7 +2061,7 @@ mod tests {
         let workspace = service.create(mutation(root.path())).await.unwrap();
         let existing = service.prepare_session(&workspace.id).unwrap();
         service
-            .set_authentication_provider(&workspace.id, None)
+            .set_authentication_provider(&workspace.id, None, false)
             .await
             .unwrap();
         let binding = crate::authentication::ExtensionAuthentication {
@@ -2083,7 +2085,14 @@ mod tests {
         assert_eq!(future.authentication.extensions["examplemcp"], binding);
         let export = reopened.export(&workspace.id).unwrap();
         assert!(!export.contains(binding.credential_namespace.as_ref().unwrap()));
-        let imported = reopened.import(&export).await.unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let destination_store = WorkspaceStore::new(destination.path());
+        destination_store.load_or_initialize(root.path()).unwrap();
+        let importer = WorkspaceService {
+            store: destination_store,
+            operation_lock: Mutex::new(()),
+        };
+        let imported = importer.import(&export).await.unwrap();
         let imported_binding = &imported.authentication.extensions["examplemcp"];
         assert!(imported_binding.disconnected);
         assert!(imported_binding.credential_namespace.is_none());

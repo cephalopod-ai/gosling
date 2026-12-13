@@ -4,6 +4,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
+import { requiresUserInteraction } from "@repo-makeover/gosling-sdk";
 import { GOLD, TEAL, TEXT_DIM, TEXT_PRIMARY } from "../colors.js";
 import { truncateTerminalText, wrapTerminalText } from "../utils.js";
 
@@ -40,6 +41,19 @@ function serializeRawInput(rawInput: unknown): string | undefined {
   }
   if (!json || json === "{}") return undefined;
   return json;
+}
+
+export function textModePermission(
+  request: RequestPermissionRequest,
+  autoApprove: boolean,
+): RequestPermissionResponse {
+  const kind = autoApprove && !requiresUserInteraction(request)
+    ? "allow_once"
+    : "reject_once";
+  const option = request.options.find((candidate) => candidate.kind === kind);
+  return option
+    ? { outcome: { outcome: "selected", optionId: option.optionId } }
+    : { outcome: { outcome: "cancelled" } };
 }
 
 export function permissionPromptLayout(
@@ -93,12 +107,11 @@ export function PermissionPrompt({
   onRespond: (response: RequestPermissionResponse) => void;
 }) {
   const options = request.options;
-  // Never default the cursor to an "allow always"-shaped option: the user
-  // must actively navigate to it. `allow_once` is the least-persistent
-  // affirmative choice, so it is the safest default cursor position when
-  // present; otherwise fall back to the first option in the list.
+  const protectedPrompt = requiresUserInteraction(request);
   const initialIndex = Math.max(
-    options.findIndex((option) => option.kind === "allow_once"),
+    options.findIndex((option) =>
+      option.kind === (protectedPrompt ? "reject_once" : "allow_once"),
+    ),
     0,
   );
   const [selected, setSelected] = useState(initialIndex);
@@ -108,7 +121,16 @@ export function PermissionPrompt({
   const boxHeight = Math.max(height, 4);
   const contentWidth = Math.max(boxWidth - 4, 1);
   const toolName = request.toolCall.title ?? request.toolCall.toolCallId;
-  const rawInput = serializeRawInput(request.toolCall.rawInput);
+  const reason = protectedPrompt
+    ? request.toolCall.content?.flatMap((item) =>
+        item.type === "content" && item.content.type === "text"
+          ? [item.content.text]
+          : [],
+      ).join(" ")
+    : undefined;
+  const rawInput = [reason, serializeRawInput(request.toolCall.rawInput)]
+    .filter(Boolean)
+    .join(" ");
   const payloadLines = rawInput ? wrapTerminalText(rawInput, contentWidth) : [];
   const {
     showFooter,
@@ -145,7 +167,9 @@ export function PermissionPrompt({
       setSelected((i) => (i + 1) % options.length);
     } else if (key.return && optionRows > 0) {
       const option = options[selected];
-      if (option) {
+      if (protectedPrompt && (payloadLineBudget === 0 || !reason)) {
+        onRespond({ outcome: { outcome: "cancelled" } });
+      } else if (option) {
         onRespond({
           outcome: { outcome: "selected", optionId: option.optionId },
         });
@@ -165,7 +189,12 @@ export function PermissionPrompt({
       paddingX={1}
     >
       <Text bold color={GOLD} wrap="truncate">
-        {truncateTerminalText("Permission requested", contentWidth)}
+        {truncateTerminalText(
+          protectedPrompt && (payloadLineBudget === 0 || !reason)
+            ? "Cannot show approval details. Press Esc to cancel."
+            : "Permission requested",
+          contentWidth,
+        )}
       </Text>
       <Text wrap="truncate" color={TEXT_PRIMARY}>
         {truncateTerminalText(toolName, contentWidth)}

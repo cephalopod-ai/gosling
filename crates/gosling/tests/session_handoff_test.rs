@@ -287,6 +287,15 @@ async fn handoff_creation_commits_new_session_and_active_checkpoint_together() {
     let manager = SessionManager::new(temp_dir.path().to_path_buf());
     let source_session_id = source_session(&manager).await;
     manager
+        .set_authentication_profile(
+            &source_session_id,
+            Some("fixture-profile"),
+            Some("Work"),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    manager
         .add_message(
             &source_session_id,
             &Message::user().with_text("Finish the handoff implementation"),
@@ -316,6 +325,17 @@ async fn handoff_creation_commits_new_session_and_active_checkpoint_together() {
         .await
         .unwrap();
     assert_eq!(snapshot.session_id, target.id);
+    assert_eq!(
+        target.credential_profile_id.as_deref(),
+        Some("fixture-profile")
+    );
+    assert_eq!(
+        manager
+            .profile_session_count("fixture-profile")
+            .await
+            .unwrap(),
+        2
+    );
     assert_eq!(
         snapshot.source_session_id.as_deref(),
         Some(source_session_id.as_str())

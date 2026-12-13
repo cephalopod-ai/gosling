@@ -11,10 +11,16 @@ export async function acpReadAuthentication(target: AuthenticationTarget) {
 
 export async function acpSetProviderAuthentication(
   target: AuthenticationTarget,
-  profileId: string | null
+  profileId: string | null,
+  useAppDefault = false
 ) {
   const client = await getAcpClient();
-  return client.gosling.authenticationProviderSet_unstable({ target, profileId });
+  return client.gosling.authenticationProviderSet_unstable({ target, profileId, useAppDefault });
+}
+
+export async function acpShareWebsiteLogin(sessionId: string, loginId: string, shared: boolean) {
+  const client = await getAcpClient();
+  return client.gosling.authenticationWebsiteSet_unstable({ sessionId, loginId, shared });
 }
 
 export async function acpSetExtensionAuthentication(

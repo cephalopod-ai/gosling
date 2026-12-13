@@ -25,6 +25,7 @@ vi.mock('./chat/ChatSettingsSection', () => ({ default: () => <div>Chat settings
 vi.mock('./keyboard/KeyboardShortcutsSection', () => ({
   default: () => <div>Keyboard settings</div>,
 }));
+vi.mock('./auth/EmailSettingsSection', () => ({ default: () => <div>Email settings</div> }));
 vi.mock('./auth/AuthSettingsSection', () => ({ default: () => <div>Auth settings</div> }));
 vi.mock('./auth/WebsiteLoginsSection', () => ({ default: () => <div>Website logins</div> }));
 vi.mock('../skills/SkillsView', () => ({
@@ -40,6 +41,24 @@ vi.mock('../extensions/ExtensionsView', () => ({
 vi.mock('../../utils/analytics', () => ({ trackSettingsTabViewed: vi.fn() }));
 
 describe('SettingsView catalog tabs', () => {
+  it.each(['auth', 'credentials', 'connections'])(
+    'opens Connections from %s and routes tool setup',
+    async (section) => {
+      const user = userEvent.setup();
+      render(<SettingsView onClose={vi.fn()} setView={vi.fn()} viewOptions={{ section }} />, {
+        wrapper: IntlTestWrapper,
+      });
+      expect(await screen.findByRole('tab', { name: 'Connections' })).toHaveAttribute(
+        'data-state',
+        'active'
+      );
+      expect(screen.getByText('Website logins')).toBeVisible();
+      expect(screen.getByText('Email settings')).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Connect tools' }));
+      expect(await screen.findByText('Extensions catalog embedded')).toBeVisible();
+    }
+  );
+
   it('opens Skills from a settings section deep link', async () => {
     render(
       <SettingsView onClose={vi.fn()} setView={vi.fn()} viewOptions={{ section: 'skills' }} />,

@@ -31,7 +31,8 @@ const i18n = defineMessages({
   },
   autoApproveToolsDesc: {
     id: 'settings.tools.autoApprove.description',
-    defaultMessage: 'Automatically allow each tool request that offers approval in Desktop chats.',
+    defaultMessage:
+      'Automatically approve ordinary tool requests. Security prompts and website passwords still require your decision.',
   },
   appearanceTitle: { id: 'settings.appearance.title', defaultMessage: 'Appearance' },
   appearanceDesc: {

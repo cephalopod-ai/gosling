@@ -551,6 +551,8 @@ pub struct CredentialProfileWorkspaceReference {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcResponse)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialProfileUsageResponse {
+    #[serde(default)]
+    pub session_count: i64,
     pub workspaces: Vec<CredentialProfileWorkspaceReference>,
 }
 
@@ -559,6 +561,8 @@ pub struct CredentialProfileUsageResponse {
 #[serde(rename_all = "camelCase")]
 pub struct CredentialProfileTestRequest {
     pub profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_revision: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcResponse)]
@@ -566,6 +570,10 @@ pub struct CredentialProfileTestRequest {
 pub struct CredentialProfileTestResponse {
     pub status: CredentialProfileStatus,
     pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
 }
 
 #[cfg(test)]

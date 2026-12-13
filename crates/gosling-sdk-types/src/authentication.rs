@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 pub struct AuthenticationSettings {
     #[serde(default)]
     pub provider_disconnected: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub website_login_ids: Vec<String>,
     #[serde(default)]
     pub extensions: BTreeMap<String, ExtensionAuthentication>,
 }
@@ -53,6 +55,17 @@ pub struct AuthenticationReadRequest {
 pub struct AuthenticationProviderSetRequest {
     pub target: AuthenticationTarget,
     pub profile_id: Option<String>,
+    #[serde(default)]
+    pub use_app_default: bool,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
+#[request(method = "_gosling/unstable/authentication/website/set", response = AuthenticationResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticationWebsiteSetRequest {
+    pub session_id: String,
+    pub login_id: String,
+    pub shared: bool,
 }
 
 /// Secret fields are stored securely under a fresh scoped account reference.
@@ -66,6 +79,8 @@ pub struct AuthenticationExtensionSetRequest {
     pub connected: bool,
     #[serde(default)]
     pub sign_in: bool,
+    #[serde(default)]
+    pub use_app_default: bool,
     #[serde(default)]
     pub secret_fields: Vec<crate::workspace::CredentialFieldUpdate>,
 }
@@ -85,9 +100,15 @@ impl std::fmt::Debug for AuthenticationExtensionSetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthenticationExtensionSummary {
+    #[serde(default)]
+    pub field_sources: BTreeMap<String, String>,
+    #[serde(default)]
+    pub field_labels: BTreeMap<String, String>,
     pub key: String,
     pub name: String,
     pub supports_oauth: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
     pub secret_fields: Vec<String>,
 }
 
@@ -99,6 +120,10 @@ pub struct AuthenticationResponse {
     pub credential_profile_id: Option<String>,
     pub credential_profile_name: Option<String>,
     pub extensions: Vec<AuthenticationExtensionSummary>,
+    #[serde(default)]
+    pub externally_managed_tools: bool,
+    #[serde(default)]
+    pub provider_fields: BTreeMap<String, String>,
 }
 
 #[cfg(test)]

@@ -21,6 +21,70 @@ const renderWithIntl = (ui: React.ReactElement, options?: RenderOptions) =>
   render(ui, { wrapper: IntlTestWrapper, ...options });
 
 describe('ExtensionModal', () => {
+  it('requires a replacement when renaming a protected HTTP header', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    renderWithIntl(
+      <ExtensionModal
+        title="Edit extension"
+        modalType="edit"
+        submitLabel="Save"
+        initialData={{
+          name: 'Example',
+          description: '',
+          type: 'streamable_http',
+          endpoint: 'https://example.test',
+          enabled: true,
+          timeout: 300,
+          envVars: [],
+          headers: [
+            {
+              key: 'Authorization',
+              value: '${GOSLING_HTTP_HEADER_1234567890ABCDEF1234}',
+              isEdited: false,
+            },
+          ],
+        }}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />
+    );
+    await user.type(screen.getByDisplayValue('Authorization'), '2');
+    await user.click(screen.getByTestId('extension-submit-btn'));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.queryByDisplayValue(/GOSLING_HTTP_HEADER_/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the editor open when the backend rejects a save', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSubmit = vi.fn().mockRejectedValue(new Error('sensitive failure detail'));
+    renderWithIntl(
+      <ExtensionModal
+        title="Edit extension"
+        modalType="edit"
+        submitLabel="Save"
+        initialData={{
+          name: 'Example',
+          description: '',
+          type: 'stdio',
+          cmd: 'server',
+          endpoint: '',
+          enabled: true,
+          timeout: 300,
+          envVars: [],
+          headers: [],
+        }}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />
+    );
+    await user.click(screen.getByTestId('extension-submit-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not finish saving');
+    expect(screen.queryByText('sensitive failure detail')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('does not show unsaved changes dialog when closing without modifications', async () => {
     const user = userEvent.setup();
     const mockOnSubmit = vi.fn();
@@ -326,7 +390,7 @@ describe('ExtensionModal', () => {
         expect(mockOnSubmit).toHaveBeenCalled();
       });
 
-      expect(mockedUpsertConfig).toHaveBeenCalledWith('JWT_TOKEN', 'my_very_long_token', true);
+      expect(mockedUpsertConfig).not.toHaveBeenCalled();
 
       const submittedData = mockOnSubmit.mock.calls[0][0];
       expect(submittedData.envVars).toEqual(
@@ -340,7 +404,7 @@ describe('ExtensionModal', () => {
       );
     });
 
-    it('does not capture a pending env var when only the key is filled', async () => {
+    it('keeps a partially entered variable visible until it is finished or cleared', async () => {
       const user = userEvent.setup();
       const mockOnSubmit = vi.fn();
       const mockOnClose = vi.fn();
@@ -365,20 +429,11 @@ describe('ExtensionModal', () => {
 
       await user.click(screen.getByTestId('extension-submit-btn'));
 
-      await waitFor(() => {
-        expect(mockOnSubmit).toHaveBeenCalled();
-      });
-
-      expect(mockedUpsertConfig).not.toHaveBeenCalledWith(
-        'LONELY_KEY',
-        expect.anything(),
-        expect.anything()
-      );
-
-      const submittedData = mockOnSubmit.mock.calls[0][0];
-      expect(submittedData.envVars).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ key: 'LONELY_KEY' })])
-      );
+      expect(await screen.findByRole('alert')).toHaveTextContent('Finish or clear');
+      expect(envVarKeyInput).toHaveValue('LONELY_KEY');
+      expect(mockOnSubmit).not.toHaveBeenCalled();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(mockedUpsertConfig).not.toHaveBeenCalled();
     });
   });
 });

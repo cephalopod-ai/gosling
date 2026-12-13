@@ -59,7 +59,16 @@ export function CredentialProfileManagerDialog({
   } = useWorkspace();
   const [providers, setProviders] = useState<ProviderDetails[]>([]);
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
-  const [profileStatus, setProfileStatus] = useState<string | null>(null);
+  const [profileStatus, setProfileStatus] = useState<{
+    id: string;
+    revision: string;
+    message: string;
+    destination?: string;
+  } | null>(null);
+  const checkGeneration = useRef(0);
+  const checkedProfile = credentialProfiles.find(
+    (profile) => profile.id === profileStatus?.id && profile.updatedAt === profileStatus.revision
+  );
   const [testingProfileId, setTestingProfileId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +76,8 @@ export function CredentialProfileManagerDialog({
 
   useEffect(() => {
     if (!open) {
+      checkGeneration.current += 1;
+      setTestingProfileId(null);
       setDraft(null);
       setError(null);
       setProfileStatus(null);
@@ -84,6 +95,8 @@ export function CredentialProfileManagerDialog({
   const configKeys = selectedProvider?.metadata.config_keys ?? [];
 
   const beginEdit = useCallback((profile: CredentialProfile) => {
+    checkGeneration.current += 1;
+    setTestingProfileId(null);
     setDraft({
       id: profile.id,
       name: profile.name,
@@ -116,21 +129,35 @@ export function CredentialProfileManagerDialog({
     setProfileStatus(null);
   }, []);
 
-  const testProfile = useCallback(async (profile: CredentialProfile) => {
+  const testProfile = useCallback(async (profile: CredentialProfile, verify = false) => {
+    const generation = ++checkGeneration.current;
     setTestingProfileId(profile.id);
     setError(null);
     setProfileStatus(null);
     try {
-      const result = await acpTestCredentialProfile(profile.id);
-      setProfileStatus(
-        result.supported
-          ? `Credential test result: ${result.status.replace(/_/g, ' ')}.`
-          : `Live credential testing is not supported for ${profile.providerOrServiceId}. Secure profile status: ${result.status.replace(/_/g, ' ')}.`
-      );
-    } catch (cause) {
-      setError(workspaceErrorMessage(cause, 'Unable to test credential profile'));
+      const result = verify
+        ? await acpTestCredentialProfile(profile.id, profile.updatedAt)
+        : await acpTestCredentialProfile(profile.id);
+      if (generation !== checkGeneration.current) return;
+      const status = result.status.replace(/_/g, ' ');
+      const destination = result.verificationDestination ?? undefined;
+      let message = `Saved fields for ${profile.name} · ${status}. Live verification is unavailable for this profile.`;
+      if (verify && result.verifiedAt && destination) {
+        message = `${profile.name} could list models at ${destination} at ${new Date(result.verifiedAt).toLocaleString()}. Generation access was not tested.`;
+      } else if (destination) {
+        message = `Saved fields for ${profile.name} · ${status}. Verify access sends this key to ${destination} to list models. It sends no chat content and may count against your API quota.`;
+      }
+      setProfileStatus({ id: profile.id, revision: profile.updatedAt, message, destination });
+    } catch {
+      if (generation === checkGeneration.current) {
+        setError(
+          verify
+            ? 'Could not verify model listing. Check your connection, key and permissions, then check saved fields again.'
+            : 'Unable to read this profile. Check your credential store and try again.'
+        );
+      }
     } finally {
-      setTestingProfileId(null);
+      if (generation === checkGeneration.current) setTestingProfileId(null);
     }
   }, []);
 
@@ -160,6 +187,19 @@ export function CredentialProfileManagerDialog({
     setError(null);
     try {
       if (draft.id) {
+        if (secretFields.length || draft.clearFields.length) {
+          const usage = await acpCredentialProfileUsage(draft.id);
+          if (usage.workspaces.length || usage.sessionCount) {
+            const response = await window.electron.showMessageBox({
+              type: 'warning',
+              buttons: ['Cancel', 'Update shared profile'],
+              defaultId: 0,
+              title: 'Update shared credentials',
+              message: `This updates the profile used by ${usage.workspaces.length} workspaces and ${usage.sessionCount ?? 0} saved chats. Running chats may need to reconnect. To keep their current credentials, create a new profile.`,
+            });
+            if (response.response !== 1) return;
+          }
+        }
         await updateCredentialProfile({
           profileId: draft.id,
           name: draft.name.trim(),
@@ -199,12 +239,13 @@ export function CredentialProfileManagerDialog({
           defaultId: 0,
           title: 'Delete credential profile',
           message:
-            usage.workspaces.length > 0
-              ? `This profile is used by: ${names}. Those workspaces will require relinking.`
-              : `Delete “${profile.name}”?`,
+            `Delete “${profile.name}”? ${usage.sessionCount ?? 0} saved chats and ${usage.workspaces.length} workspaces will need another account. ${names}`.trim(),
         });
         if (response.response !== 1) return;
-        await deleteCredentialProfile(profile.id, usage.workspaces.length > 0);
+        await deleteCredentialProfile(
+          profile.id,
+          usage.workspaces.length > 0 || Boolean(usage.sessionCount)
+        );
       } catch (cause) {
         setError(workspaceErrorMessage(cause, 'Unable to delete credential profile'));
       }
@@ -217,7 +258,7 @@ export function CredentialProfileManagerDialog({
       <DialogContent
         className="grid max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-3xl"
         onOpenAutoFocus={(event) => {
-          // The first tabbable control would be a profile's live "Test" button.
+          // The first tabbable control would be a profile's status check.
           if (!newProfileRef.current) return;
           event.preventDefault();
           newProfileRef.current.focus();
@@ -322,9 +363,9 @@ export function CredentialProfileManagerDialog({
                       size="xs"
                       onClick={() => void testProfile(profile)}
                       disabled={testingProfileId !== null}
-                      aria-label={`Test ${profile.name}`}
+                      aria-label={`Check saved fields for ${profile.name}`}
                     >
-                      {testingProfileId === profile.id ? 'Testing…' : 'Test'}
+                      {testingProfileId === profile.id ? 'Checking…' : 'Check saved fields'}
                     </Button>
                     <Button
                       variant="ghost"
@@ -352,10 +393,21 @@ export function CredentialProfileManagerDialog({
                   {error}
                 </p>
               )}
-              {profileStatus && (
-                <p role="status" className="text-sm text-text-secondary">
-                  {profileStatus}
-                </p>
+              {profileStatus && checkedProfile && (
+                <div className="space-y-2">
+                  <p role="status" className="text-sm text-text-secondary">
+                    {profileStatus.message}
+                  </p>
+                  {profileStatus.destination && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void testProfile(checkedProfile, true)}
+                    >
+                      Verify access
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           )}

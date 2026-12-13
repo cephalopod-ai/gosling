@@ -8,14 +8,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../../ui/dialog';
-import { ExtensionFormData } from '../utils';
+import { ExtensionFormData, nameToKey } from '../utils';
 import EnvVarsSection from './EnvVarsSection';
 import HeadersSection from './HeadersSection';
 import ExtensionConfigFields from './ExtensionConfigFields';
 import { PlusIcon, Edit, Trash2, AlertTriangle, Info } from 'lucide-react';
 import ExtensionInfoFields from './ExtensionInfoFields';
 import ExtensionTimeoutField from './ExtensionTimeoutField';
-import { acpUpsertConfig } from '../../../../acp/config';
 import { ConfirmationModal } from '../../../ui/ConfirmationModal';
 import { defineMessages, useIntl } from '../../../../i18n';
 
@@ -50,7 +49,8 @@ const i18n = defineMessages({
   },
   unsavedChangesMessage: {
     id: 'extensionModal.unsavedChangesMessage',
-    defaultMessage: 'You have unsaved changes to the extension configuration. Are you sure you want to close without saving?',
+    defaultMessage:
+      'You have unsaved changes to the extension configuration. Are you sure you want to close without saving?',
   },
   closeWithoutSaving: {
     id: 'extensionModal.closeWithoutSaving',
@@ -80,6 +80,8 @@ export default function ExtensionModal({
   const intl = useIntl();
   const [formData, setFormData] = useState<ExtensionFormData>(initialData);
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
   const [hasPendingEnvVars, setHasPendingEnvVars] = useState(false);
@@ -132,6 +134,7 @@ export default function ExtensionModal({
 
   // Handle backdrop close with confirmation if needed
   const handleClose = () => {
+    if (saving) return;
     if (hasFormChanges()) {
       setShowCloseConfirmation(true);
     } else {
@@ -168,12 +171,13 @@ export default function ExtensionModal({
 
   const handleEnvVarChange = (index: number, field: 'key' | 'value', value: string) => {
     const newEnvVars = [...formData.envVars];
-    newEnvVars[index][field] = value;
-
-    // Mark as edited if it's a value change
-    if (field === 'value') {
-      newEnvVars[index].isEdited = true;
-    }
+    const current = newEnvVars[index];
+    newEnvVars[index] = {
+      ...current,
+      [field]: value,
+      isEdited: true,
+      ...(field === 'key' && !current.isEdited ? { value: '' } : {}),
+    };
 
     setFormData({
       ...formData,
@@ -212,12 +216,13 @@ export default function ExtensionModal({
       }
     }
     const newHeaders = [...formData.headers];
-    newHeaders[index][field] = value;
-
-    // Mark as edited if it's a value change
-    if (field === 'value') {
-      newHeaders[index].isEdited = true;
-    }
+    const current = newHeaders[index];
+    newHeaders[index] = {
+      ...current,
+      [field]: value,
+      isEdited: true,
+      ...(field === 'key' && !current.isEdited ? { value: '' } : {}),
+    };
 
     setFormData({
       ...formData,
@@ -241,18 +246,6 @@ export default function ExtensionModal({
     []
   );
 
-  // Function to store a secret value
-  const storeSecret = async (key: string, value: string) => {
-    try {
-      await acpUpsertConfig(key, value, true);
-      return true;
-    } catch (error) {
-      console.error('Failed to store secret:', error);
-      return false;
-    }
-  };
-
-  // Function to determine which icon to display with proper styling
   const getModalIcon = () => {
     if (showDeleteConfirmation) {
       return <AlertTriangle className="text-red-500" size={24} />;
@@ -332,48 +325,73 @@ export default function ExtensionModal({
     );
   };
 
-  // Handle submit with validation and secret storage
   const handleSubmit = async () => {
     setSubmitAttempted(true);
-
-    if (isFormValid()) {
-      const finalFormData = {
-        ...formData,
-        envVars: getFinalEnvVars(),
-        headers: getFinalHeaders(),
-      };
-
-      // Only store env vars that have been edited (which includes new)
-      const secretPromises = finalFormData.envVars
-        .filter((envVar) => envVar.isEdited)
-        .map(({ key, value }) => storeSecret(key, value));
-
-      try {
-        // Wait for all secrets to be stored
-        const results = await Promise.all(secretPromises);
-
-        if (results.every((success) => success)) {
-          // Convert timeout to number if needed
-          const dataToSubmit = {
-            ...finalFormData,
-            timeout:
-              typeof finalFormData.timeout === 'string'
-                ? Number(finalFormData.timeout)
-                : finalFormData.timeout,
-          };
-          onSubmit(dataToSubmit);
-          onClose();
-        } else {
-          console.error('Failed to store one or more secrets');
-        }
-      } catch (error) {
-        console.error('Error during submission:', error);
+    if (saving || !isFormValid()) return;
+    setSaving(true);
+    setSaveError('');
+    try {
+      const envVars = getFinalEnvVars();
+      const headers = getFinalHeaders();
+      if (
+        (hasPendingEnvVars && (!pendingEnvVar || pendingEnvVar.key.includes(' '))) ||
+        (hasPendingHeaders && !pendingHeader)
+      ) {
+        setSaveError('Finish or clear the new variable or header before saving.');
+        return;
       }
+      if (
+        new Set(headers.map((h) => h.key.trim().toLowerCase())).size !== headers.length ||
+        new Set(envVars.map((field) => field.key)).size !== envVars.length
+      ) {
+        setSaveError('Each variable and header needs a unique name.');
+        return;
+      }
+      const changedDestination =
+        modalType === 'edit' &&
+        (nameToKey(initialData.name) !== nameToKey(formData.name) ||
+          initialData.type !== formData.type ||
+          initialData.cmd !== formData.cmd ||
+          initialData.endpoint !== formData.endpoint ||
+          initialData.socket !== formData.socket);
+      if (
+        changedDestination &&
+        (envVars.some((field) => !field.isEdited || initialData.envVars.includes(field)) ||
+          headers.some(
+            (header) =>
+              !header.isEdited ||
+              initialData.headers.some(
+                (original) =>
+                  original.value === header.value &&
+                  original.value.startsWith('${GOSLING_HTTP_HEADER_')
+              )
+          ))
+      ) {
+        setSaveError(
+          'The name or destination changed. Remove or replace saved variables and headers before saving.'
+        );
+        return;
+      }
+      await onSubmit({
+        ...formData,
+        envVars,
+        headers,
+        timeout: Number(formData.timeout),
+      });
+      onClose();
+    } catch {
+      setSaveError(
+        'Could not finish saving. Check the name, destination and credential fields. When renaming, use an unused name and re-enter saved credentials.'
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
   // Update title based on current state
-  const modalTitle = showDeleteConfirmation ? intl.formatMessage(i18n.deleteExtensionTitle, { name: formData.name }) : title;
+  const modalTitle = showDeleteConfirmation
+    ? intl.formatMessage(i18n.deleteExtensionTitle, { name: formData.name })
+    : title;
 
   return (
     <>
@@ -385,17 +403,13 @@ export default function ExtensionModal({
               {modalTitle}
             </DialogTitle>
             {showDeleteConfirmation && (
-              <DialogDescription>
-                {intl.formatMessage(i18n.deleteDescription)}
-              </DialogDescription>
+              <DialogDescription>{intl.formatMessage(i18n.deleteDescription)}</DialogDescription>
             )}
           </DialogHeader>
 
           {showDeleteConfirmation ? (
             <div className="py-4">
-              <p className="text-text-primary">
-                {intl.formatMessage(i18n.deleteDescription)}
-              </p>
+              <p className="text-text-primary">{intl.formatMessage(i18n.deleteDescription)}</p>
             </div>
           ) : (
             <div className="py-4 space-y-6">
@@ -448,6 +462,10 @@ export default function ExtensionModal({
                   <hr className="border-t border-border-primary" />
 
                   <div>
+                    <p className="mb-2 text-xs text-text-secondary">
+                      Edited values are saved for this extension. A process environment variable may
+                      override a saved value. Check chat authentication to see each source.
+                    </p>
                     <EnvVarsSection
                       envVars={formData.envVars}
                       onAdd={handleAddEnvVar}
@@ -480,6 +498,11 @@ export default function ExtensionModal({
             </div>
           )}
 
+          {saveError && (
+            <p role="alert" className="text-sm text-red-600">
+              {saveError}
+            </p>
+          )}
           <DialogFooter className="pt-2">
             {showDeleteConfirmation ? (
               <>
@@ -517,7 +540,7 @@ export default function ExtensionModal({
                 <Button
                   data-testid="extension-submit-btn"
                   onClick={handleSubmit}
-                  disabled={!isFormValid()}
+                  disabled={saving || !isFormValid()}
                 >
                   {submitLabel}
                 </Button>

@@ -657,6 +657,15 @@ impl SessionManager {
             .to_path_buf()
     }
 
+    pub async fn profile_session_count(&self, profile_id: &str) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE credential_profile_id = ?")
+                .bind(profile_id)
+                .fetch_one(self.storage.pool().await?)
+                .await?,
+        )
+    }
+
     /// Cheap liveness probe for the session store: acquires the connection
     /// pool and runs a trivial query. Intended for health/readiness
     /// endpoints that need to distinguish "the process is up" from "the
@@ -911,8 +920,27 @@ impl SessionManager {
         model_config: ModelConfig,
         mode: GoslingMode,
     ) -> Result<gosling_sdk_types::session_handoff::SessionHandoffSnapshotV1Dto> {
+        self.commit_account_transition(snapshot_id, provider_name, model_config, mode, None)
+            .await
+    }
+
+    pub(crate) async fn commit_account_transition(
+        &self,
+        snapshot_id: &str,
+        provider_name: &str,
+        model_config: ModelConfig,
+        mode: GoslingMode,
+        account: Option<&crate::authentication::AccountChange>,
+    ) -> Result<gosling_sdk_types::session_handoff::SessionHandoffSnapshotV1Dto> {
         self.storage
-            .commit_provider_transition(self, snapshot_id, provider_name, model_config, mode)
+            .commit_provider_transition(
+                self,
+                snapshot_id,
+                provider_name,
+                model_config,
+                mode,
+                account,
+            )
             .await
     }
 

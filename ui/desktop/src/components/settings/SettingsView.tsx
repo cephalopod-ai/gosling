@@ -1,3 +1,5 @@
+import { CredentialProfileManagerDialog } from '../workspaces/CredentialProfileManagerDialog';
+import { Button } from '../ui/button';
 import { ScrollArea } from '../ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { View, ViewOptions } from '../../utils/navigationUtils';
@@ -58,7 +60,7 @@ const i18n = defineMessages({
   },
   tabAuth: {
     id: 'settingsView.tabAuth',
-    defaultMessage: 'Auth',
+    defaultMessage: 'Connections',
   },
   tabSkills: {
     id: 'settingsView.tabSkills',
@@ -89,6 +91,7 @@ export default function SettingsView({
   setView: (view: View, viewOptions?: ViewOptions) => void;
   viewOptions: SettingsViewOptions;
 }) {
+  const [profilesOpen, setProfilesOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('models');
   const hasTrackedInitialTab = useRef(false);
   const intl = useIntl();
@@ -114,6 +117,8 @@ export default function SettingsView({
         prompts: 'prompts',
         keyboard: 'keyboard',
         auth: 'auth',
+        connections: 'auth',
+        credentials: 'auth',
         skills: 'skills',
         extensions: 'extensions',
       };
@@ -272,8 +277,33 @@ export default function SettingsView({
                   className="mt-0 focus-visible:outline-none focus-visible:ring-0"
                 >
                   <div className="space-y-4">
-                    <WebsiteLoginsSection />
+                    <section className="space-y-3 rounded-xl border border-border-primary p-4">
+                      <h2 className="text-lg font-medium">Accounts and access</h2>
+                      <p className="text-sm text-text-secondary">
+                        Set up app defaults here. Use the key beside the prompt to change one chat,
+                        or choose Authentication on a workspace for future chats.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" onClick={() => handleTabChange('models')}>
+                          Configure providers
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => setProfilesOpen(true)}>
+                          Manage profiles
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleTabChange('extensions')}
+                        >
+                          Connect tools
+                        </Button>
+                      </div>
+                      {profilesOpen && (
+                        <CredentialProfileManagerDialog open onOpenChange={setProfilesOpen} />
+                      )}
+                    </section>
                     <AuthSettingsSection />
+                    <WebsiteLoginsSection />
                     <EmailSettingsSection setView={setView} />
                   </div>
                 </TabsContent>

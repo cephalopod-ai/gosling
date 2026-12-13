@@ -21,6 +21,7 @@ import {
   acpReadThinkingEffort,
   acpSaveThinkingEffort,
 } from '../../../../acp/providers';
+import { acpListCredentialProfiles, type CredentialProfile } from '../../../../acp/workspaces';
 import { acpChatSessionStore } from '../../../../acp/chatSessionStore';
 import { useModelAndProvider } from '../../../ModelAndProviderContext';
 import type { View } from '../../../../utils/navigationUtils';
@@ -459,6 +460,40 @@ export const SwitchModelModal = ({
   }, [handoffPreview]);
 
   const selectedProviderId = usePredefinedModels ? selectedPredefinedModel?.provider : provider;
+  const changingProvider = Boolean(
+    sessionId && currentProvider && selectedProviderId && selectedProviderId !== currentProvider
+  );
+  const pinned =
+    sessionId && acpChatSessionStore.getSnapshot(sessionId)?.session?.credential_profile_id;
+  const [accountId, setAccountId] = useState('');
+  const [profiles, setProfiles] = useState<CredentialProfile[]>([]);
+  const [profileReadFailed, setProfileReadFailed] = useState(false);
+  useEffect(() => {
+    setAccountId('');
+    setProfiles([]);
+    setProfileReadFailed(false);
+    if (!changingProvider) return;
+    let cancelled = false;
+    void acpListCredentialProfiles()
+      .then((items) => {
+        if (!cancelled)
+          setProfiles(
+            items.filter(
+              (item) =>
+                item.providerOrServiceId === selectedProviderId && item.status === 'configured'
+            )
+          );
+      })
+      .catch(() => {
+        if (!cancelled) setProfileReadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [changingProvider, selectedProviderId, sessionId]);
+  const selectedProfile = profiles.find((profile) => profile.id === accountId);
+  const needsChoice =
+    changingProvider && Boolean(pinned) && !selectedProfile && accountId !== 'app_default';
   const selectedModelId = usePredefinedModels ? selectedPredefinedModel?.name : model;
   const selectedProviderDetails = activeProvidersList.find(
     (details) => details.name === selectedProviderId
@@ -633,7 +668,8 @@ export const SwitchModelModal = ({
         };
       }
 
-      const targetKey = `${modelObj.provider}\u0000${modelObj.name}\u0000${modelObj.request_params?.thinking_effort ?? ''}\u0000${modelObj.context_limit ?? ''}`;
+      if (needsChoice) return;
+      const targetKey = selectedTargetKey;
       if (sessionId && handoffPreview?.targetKey !== targetKey) {
         setIsPreviewing(true);
         try {
@@ -659,6 +695,17 @@ export const SwitchModelModal = ({
       setIsSwitching(true);
       setTransitionActivated(false);
       const success = await changeModel(sessionId, modelObj, {
+        ...(changingProvider && selectedProfile
+          ? {
+              account: {
+                kind: 'profile' as const,
+                id: selectedProfile.id,
+                name: selectedProfile.name,
+              },
+            }
+          : changingProvider && accountId === 'app_default'
+            ? { account: { kind: 'app_default' as const } }
+            : {}),
         confirmNewContext: handoffPreview?.snapshot.continuityClass === 'new_context_only',
         expectedCurrentGeneration: handoffPreview?.expectedCurrentGeneration,
         expectedSourceHash: handoffPreview?.snapshot.coverage.sourceHash,
@@ -706,7 +753,7 @@ export const SwitchModelModal = ({
   const selectedThinkingEffort = showThinkingControl
     ? (thinkingEffort ?? selectedPredefinedModel?.request_params?.thinking_effort ?? 'off')
     : (selectedPredefinedModel?.request_params?.thinking_effort ?? '');
-  const selectedTargetKey = `${selectedProviderId ?? ''}\u0000${selectedModelId ?? ''}\u0000${
+  const selectedTargetKey = `${accountId}\u0000${selectedProviderId ?? ''}\u0000${selectedModelId ?? ''}\u0000${
     selectedThinkingEffort
   }\u0000${selectedContextLimit ?? ''}`;
 
@@ -1311,6 +1358,31 @@ export const SwitchModelModal = ({
                 </p>
               </div>
 
+              {changingProvider && (
+                <label className="mt-3 block space-y-1 text-xs">
+                  Account for {selectedProviderId}
+                  <select
+                    className="w-full rounded-md border border-border-primary bg-background-primary p-2"
+                    value={accountId}
+                    disabled={isPreviewing || isSwitching}
+                    onChange={(event) => {
+                      setAccountId(event.target.value);
+                      setHandoffPreview(null);
+                    }}
+                  >
+                    <option value="">
+                      {pinned ? 'Choose an account to replace the current profile' : 'App default'}
+                    </option>
+                    {pinned && <option value="app_default">App default</option>}
+                    {profiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.name}
+                      </option>
+                    ))}
+                  </select>
+                  {profileReadFailed && <span role="alert">Could not load saved profiles.</span>}
+                </label>
+              )}
               {handoffPreview?.queuedAfterRunId && (
                 <div className="mt-2 flex gap-2 rounded-md border border-blue-500/40 bg-blue-500/10 p-2 text-xs text-blue-800 dark:text-blue-200">
                   <LoaderCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -1411,6 +1483,7 @@ export const SwitchModelModal = ({
               onClick={handleSubmit}
               disabled={
                 !isValid ||
+                needsChoice ||
                 invalidContextOverride ||
                 loadingModels ||
                 isPreviewing ||

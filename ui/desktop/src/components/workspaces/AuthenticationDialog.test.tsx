@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthenticationResponse_unstable as AuthenticationResponse } from '@repo-makeover/gosling-sdk';
 import {
   acpReadAuthentication,
+  acpShareWebsiteLogin,
   acpSetExtensionAuthentication,
   acpSetProviderAuthentication,
 } from '../../acp/authentication';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { listWebsiteLogins } from '../../acp/websiteLogins';
 import { AuthenticationDialog } from './AuthenticationDialog';
 import { IntlTestWrapper } from '../../i18n/test-utils';
 
@@ -15,7 +17,15 @@ function render(ui: Parameters<typeof rtlRender>[0]) {
   return rtlRender(ui, { wrapper: IntlTestWrapper });
 }
 
+vi.mock('../../acp/websiteLogins', () => ({
+  listWebsiteLogins: vi
+    .fn()
+    .mockResolvedValue([
+      { id: 'site', name: 'Work site', url: 'https://example.com', hasPassword: true },
+    ]),
+}));
 vi.mock('../../acp/authentication', () => ({
+  acpShareWebsiteLogin: vi.fn(),
   acpReadAuthentication: vi.fn(),
   acpSetExtensionAuthentication: vi.fn(),
   acpSetProviderAuthentication: vi.fn(),
@@ -40,6 +50,7 @@ describe('AuthenticationDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(acpReadAuthentication).mockResolvedValue(response);
+    vi.mocked(acpShareWebsiteLogin).mockResolvedValue(response);
     vi.mocked(acpSetProviderAuthentication).mockResolvedValue(response);
     vi.mocked(acpSetExtensionAuthentication).mockResolvedValue(response);
     vi.mocked(useWorkspace).mockReturnValue({
@@ -89,6 +100,45 @@ describe('AuthenticationDialog', () => {
       deleteCredentialProfile: vi.fn(),
     });
     Object.assign(window.electron, { broadcastWorkspaceChange });
+  });
+
+  it('retries failed reads without discarding typed tool credentials', async () => {
+    const user = userEvent.setup();
+    vi.mocked(acpReadAuthentication).mockRejectedValueOnce(new Error('Offline'));
+    vi.mocked(listWebsiteLogins).mockRejectedValueOnce(new Error('Unavailable'));
+    render(<AuthenticationDialog open target={target} onOpenChange={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Retry' }));
+    const input = await screen.findByLabelText('API_TOKEN');
+    await user.type(input, 'draft');
+    await user.click(await screen.findByRole('button', { name: 'Retry logins' }));
+    expect(await screen.findByRole('checkbox', { name: /Work site/ })).toBeInTheDocument();
+    expect(input).toHaveValue('draft');
+    expect(acpReadAuthentication).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps other drafts when sharing a login or restoring app defaults', async () => {
+    const user = userEvent.setup();
+    render(<AuthenticationDialog open target={target} onOpenChange={vi.fn()} />);
+    const input = await screen.findByLabelText('API_TOKEN');
+    await user.type(input, 'draft');
+    await user.click(screen.getByRole('checkbox', { name: /Work site/ }));
+    expect(acpShareWebsiteLogin).toHaveBeenCalledWith('chat-1', 'site', true);
+    await user.click(screen.getByRole('button', { name: 'Use app default' }));
+    expect(acpSetProviderAuthentication).toHaveBeenCalledWith(target, null, true);
+    expect(input).toHaveValue('draft');
+  });
+
+  it('disables tool sign-in when a provider owns the runtime', async () => {
+    vi.mocked(acpReadAuthentication).mockResolvedValueOnce({
+      ...response,
+      externallyManagedTools: true,
+    });
+    render(<AuthenticationDialog open target={target} onOpenChange={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: 'Reconnect Example MCP' })).toBeDisabled();
+    expect(screen.queryByLabelText('API_TOKEN')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Sign in to Example MCP' })
+    ).not.toBeInTheDocument();
   });
 
   it('connects only compatible configured profiles to the selected chat', async () => {
@@ -157,7 +207,11 @@ describe('AuthenticationDialog', () => {
   it('disconnects an MCP account without supplying secret fields or signing in', async () => {
     const user = userEvent.setup();
     render(<AuthenticationDialog open target={target} onOpenChange={vi.fn()} />);
-    await user.type(await screen.findByLabelText('API_TOKEN'), 'unsaved-value');
+    const input = await screen.findByLabelText('API_TOKEN');
+    await user.type(input, 'unsaved-value');
+    expect(screen.getByRole('button', { name: 'Reconnect Example MCP' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Disconnect Example MCP' })).toBeDisabled();
+    await user.clear(input);
     await user.click(screen.getByRole('button', { name: 'Disconnect Example MCP' }));
     expect(acpSetExtensionAuthentication).toHaveBeenCalledWith({
       target,
@@ -166,6 +220,28 @@ describe('AuthenticationDialog', () => {
       signIn: false,
       secretFields: [],
     });
+  });
+
+  it('retries a saved offline account without sending the secret a second time', async () => {
+    const user = userEvent.setup();
+    const offline = {
+      ...response,
+      settings: {
+        ...response.settings,
+        extensions: { examplemcp: { credentialNamespace: 'new', secretFields: ['API_TOKEN'] } },
+      },
+    };
+    vi.mocked(acpReadAuthentication).mockResolvedValueOnce(response).mockResolvedValueOnce(offline);
+    vi.mocked(acpSetExtensionAuthentication).mockRejectedValueOnce(new Error('Saved, but offline'));
+    render(<AuthenticationDialog open target={target} onOpenChange={vi.fn()} />);
+    const input = await screen.findByLabelText('API_TOKEN');
+    await user.type(input, 'fixture');
+    await user.click(screen.getByRole('button', { name: 'Save credentials' }));
+    await waitFor(() => expect(input).toHaveValue(''));
+    await user.click(screen.getByRole('button', { name: 'Reconnect Example MCP' }));
+    expect(acpSetExtensionAuthentication).toHaveBeenLastCalledWith(
+      expect.objectContaining({ secretFields: [] })
+    );
   });
 
   it('reads persisted state after a failed reconnect and keeps the error visible', async () => {

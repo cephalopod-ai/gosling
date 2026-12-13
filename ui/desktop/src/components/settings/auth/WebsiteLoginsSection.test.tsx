@@ -82,6 +82,20 @@ describe('WebsiteLoginsSection', () => {
     expect(await screen.findByTestId('website-login-card')).toBeInTheDocument();
   });
 
+  it('blocks moving a shared login to another site and explains how to recover', async () => {
+    const user = userEvent.setup();
+    mockedList.mockResolvedValue([github]);
+    renderSection();
+    await user.click(await screen.findByRole('button', { name: 'Edit Work GitHub' }));
+    const form = within(screen.getByTestId('website-login-form'));
+    const website = form.getByLabelText('Website');
+    await user.clear(website);
+    await user.type(website, 'https://different.example/login');
+    expect(form.getByRole('alert')).toHaveTextContent('Add a new login');
+    expect(form.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(mockedSave).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved password when editing without typing a new one', async () => {
     const user = userEvent.setup();
     mockedList.mockResolvedValue([github]);

@@ -5,6 +5,8 @@ for the relationship to cephalopod-ai/gosling.
 
 ## Standard sections
 
+- [Authentication and credential assessment](cloud/2026-12-13-authentication-assessment.md) — account selection, Settings, prompts, sessions and deployment guidance
+- [Connections implementation](logs/session/2026-12-13-authentication-assessment.md#implementation) — changes, focused validation, rollout and remaining limits
 - [Coding agent optimizations](logs/session/2026-12-13-coding-agent-optimizations.md) — context, analysis and recovery validation
 - [Codebase analysis](../documentation/docs/guides/codebase-analysis.md) — Developer operations, evidence, revision checks and workspace limits
 

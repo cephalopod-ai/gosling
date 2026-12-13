@@ -308,6 +308,11 @@ impl SessionStorage {
                 original_session.credential_binding_id,
                 context,
             );
+        } else if let Some(id) = original_session.credential_profile_id {
+            builder = builder.credential_profile_snapshot(
+                id,
+                original_session.credential_profile_name.unwrap_or_default(),
+            );
         }
         builder = builder.gosling_mode(original_session.gosling_mode);
         Self::apply_update_in_tx(&mut tx, builder).await?;
@@ -442,6 +447,11 @@ impl SessionStorage {
                 original_session.credential_profile_name,
                 original_session.credential_binding_id,
                 context,
+            );
+        } else if let Some(id) = original_session.credential_profile_id {
+            builder = builder.credential_profile_snapshot(
+                id,
+                original_session.credential_profile_name.unwrap_or_default(),
             );
         }
         Self::apply_update_in_tx(&mut tx, builder).await?;

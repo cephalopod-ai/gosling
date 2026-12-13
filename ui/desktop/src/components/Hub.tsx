@@ -672,7 +672,7 @@ export default function Hub({
                     value={profile.id}
                     disabled={profile.status !== 'configured'}
                   >
-                    {profile.name}
+                    {profile.name} · {profile.providerOrServiceId}
                     {profile.status === 'configured' ? '' : ' — needs attention'}
                   </option>
                 ))}

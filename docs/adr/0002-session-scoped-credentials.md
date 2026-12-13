@@ -73,3 +73,27 @@ Import strips host authentication references, and workspace exports omit scoped 
 Retained, unreferenced account secrets are not automatically garbage-collected. These source changes
 have focused Desktop and typecheck coverage; live OAuth/native-provider replay remains a separate
 validation step.
+
+## 2026-12-13 amendment for account selection and website sharing
+
+The chat and workspace controls distinguish a selected profile, an explicit return to app
+defaults and disconnection. A connected chat can select the destination provider, model and
+account together. The backend stages the candidate using that profile scope and commits the
+selection in the handoff transaction. A trusted local copy or handoff preserves a direct profile
+even when the session has no workspace. Existing import restrictions still apply.
+
+Website login access starts empty. A session records the IDs the user chose to share. The
+listing tool supplies the name, origin, placeholder and password availability for eligible
+entries. Both inspection and dispatch check the share and declared destination. Desktop keeps
+security approvals out of automatic and bulk decisions. Noninteractive terminal mode declines
+them even with `--yes`. A third-party client must implement
+the ACP interaction requirement to offer the same assurance.
+
+The extension editor sends edited values with the extension save. Protected literal HTTP
+headers become references to extension-owned fields. Processing an edit leaves unrelated
+shared values intact. There is no startup migration. An operator may require a keyring for
+Config secrets with `GOSLING_REQUIRE_KEYRING=1`. Other provider-owned caches retain their
+own storage policies.
+
+See the [implementation record](../logs/session/2026-12-13-authentication-assessment.md#implementation)
+for test scope and operating limits.

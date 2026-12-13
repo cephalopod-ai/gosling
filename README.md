@@ -66,10 +66,11 @@ gosling also provides Desktop workspace credential profiles and a session **Outp
 inventory. In `v1.2.2`, **Hide repository files** hides files within confirmed repository directories. See [Workspaces and Outputs](documentation/docs/guides/workspaces.md#product-outputs-and-exports)
 for extension settings, previews, and filter behavior.
 
-Version `1.3.0` introduced **Website Logins** under
-**Settings → Credentials**: the agent receives a named placeholder instead of the password, while
-gosling checks the declared destination, asks for approval for each use (including Auto mode), and
-redacts it from returned tool content. Folder-specific permission prompts can also grant access for
+**Settings → Connections** brings together provider setup, profiles, tools, website logins and email.
+Use the key beside the prompt to inspect sources or change accounts in one chat. Share a website
+login there before asking the agent to sign in. The agent receives a placeholder. gosling checks
+the declared destination, asks for approval for each use (including Auto mode), and redacts the
+password from returned tool content. Folder-specific permission prompts can also grant access for
 the current session or add a durable trusted folder. See the [v1.3.0 source notes](documentation/docs/release-notes/v1.3.0.md)
 and [Website logins manual](documentation/docs/guides/website-logins.md).
 

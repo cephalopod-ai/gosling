@@ -5,6 +5,20 @@ use crate::session::ExtensionData;
 use anyhow::{bail, Result};
 pub use gosling_sdk_types::authentication::*;
 
+pub(crate) enum AccountChange {
+    AppDefault,
+    Profile { id: String, name: String },
+}
+
+impl AccountChange {
+    pub(crate) fn profile(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::AppDefault => (None, None),
+            Self::Profile { id, name } => (Some(id.clone()), Some(name.clone())),
+        }
+    }
+}
+
 pub const SESSION_AUTHENTICATION_KEY: &str = "authentication.v1";
 const SECRET_PREFIX: &str = "scoped-authentication::";
 

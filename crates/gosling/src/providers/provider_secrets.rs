@@ -309,7 +309,8 @@ fn build_secret_store_secrets(
 
     for (metadata, _) in providers {
         for config_key in metadata.config_keys.iter().filter(|key| key.secret) {
-            if !stored_secrets.contains_key(&config_key.name) {
+            let stored = stored_secrets.contains_key(&config_key.name);
+            if !stored && std::env::var(config_key.name.to_uppercase()).is_err() {
                 continue;
             }
             secrets.push(ProviderSecret {
@@ -324,8 +325,8 @@ fn build_secret_store_secrets(
                 expires_at: None,
                 status: ProviderSecretStatus::Unknown,
                 configured: true,
-                has_secret: true,
-                can_delete: true,
+                has_secret: stored,
+                can_delete: stored,
                 can_configure: false,
                 configure_provider: None,
             });
@@ -468,14 +469,19 @@ pub async fn add_custom_secret(name: &str, value: &Value) -> Result<(), AddCusto
         return Err(AddCustomSecretError::ProviderManaged(name.to_string()));
     }
 
-    config.set_secret(name, value)?;
-
     let mut names = custom_credential_names(config);
     if !names.iter().any(|existing| existing == name) {
+        if config.all_secrets()?.contains_key(name)
+            || crate::website_logins::is_password_secret_key(name)
+        {
+            return Err(AddCustomSecretError::ProviderManaged(name.to_string()));
+        }
+        // The inventory filters missing values. Registering the name first keeps a
+        // failed index write from leaving an undiscoverable secret.
         names.push(name.to_string());
         config.set_param(CUSTOM_CREDENTIAL_NAMES_PARAM, names)?;
     }
-
+    config.set_secret(name, value)?;
     Ok(())
 }
 
@@ -483,6 +489,15 @@ pub async fn delete_provider_secret(id: &str) -> Result<(), DeleteProviderSecret
     let config = Config::global();
 
     if let Some(name) = parse_custom_secret_id(id) {
+        if !is_valid_custom_credential_name(name)
+            || !custom_credential_names(config)
+                .iter()
+                .any(|item| item == name)
+            || is_any_known_provider_secret(&crate::providers::providers().await, name)
+            || crate::website_logins::is_password_secret_key(name)
+        {
+            return Err(DeleteProviderSecretError::InvalidId(id.to_string()));
+        }
         config.delete_secret(name)?;
         let names: Vec<String> = custom_credential_names(config)
             .into_iter()

@@ -120,7 +120,16 @@ export function CredentialProfileSelector({
                   )}
                 >
                   <KeyRound className={compact ? 'shrink-0' : 'mr-1 shrink-0'} />
-                  {!compact && <span className="truncate">{displayName}</span>}
+                  {!compact && (
+                    <span className="truncate">
+                      {session?.provider_name &&
+                      !currentProfile &&
+                      !session.provider_auth_disconnected
+                        ? session.provider_name + ' · '
+                        : ''}
+                      {displayName}
+                    </span>
+                  )}
                   {missingProfile && (
                     <TriangleAlert className="ml-1 shrink-0 text-amber-500" aria-hidden="true" />
                   )}

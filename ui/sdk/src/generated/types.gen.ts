@@ -1498,8 +1498,14 @@ export type GetAvailableExtensionsResponse_unstable = {
  * Persist a new extension to the user's global gosling config.
  */
 export type AddConfigExtensionRequest_unstable = {
+    secretUpdates?: Array<CredentialFieldUpdate>;
     extension: GoslingExtension;
     enabled?: boolean;
+};
+
+export type CredentialFieldUpdate = {
+    key: string;
+    value: string;
 };
 
 /**
@@ -2044,6 +2050,8 @@ export type ProviderSecretsListResponse_unstable = {
 };
 
 export type ProviderSecretDto = {
+    environmentOverride?: boolean;
+    storageDetail?: string;
     id: string;
     provider: string;
     providerDisplayName: string;
@@ -2940,10 +2948,8 @@ export type HandoffEnrichmentDto = {
     model?: string | null;
 };
 
-/**
- * Atomically change a live session's provider, model, and thinking effort.
- */
 export type TransitionSessionProviderRequest_unstable = {
+    account?: TransitionAccount | null;
     sessionId: string;
     targetProvider: string;
     targetModel: string;
@@ -2957,6 +2963,16 @@ export type TransitionSessionProviderRequest_unstable = {
     expectedActiveRunId?: string | null;
     expectedToolStateHash?: string | null;
     confirmNewContext?: boolean;
+};
+
+/**
+ * Atomically change a live session's provider, model, and thinking effort.
+ */
+export type TransitionAccount = {
+    kind: 'app_default';
+} | {
+    id: string;
+    kind: 'profile';
 };
 
 export type TransitionSessionProviderResponse_unstable = {
@@ -3441,6 +3457,7 @@ export type CredentialTargetKind = 'provider' | 'extension' | 'service';
  */
 export type AuthenticationSettings = {
     providerDisconnected?: boolean;
+    websiteLoginIds?: Array<string>;
     extensions?: {
         [key: string]: ExtensionAuthentication;
     };
@@ -3591,13 +3608,30 @@ export type AuthenticationResponse_unstable = {
     credentialProfileId?: string | null;
     credentialProfileName?: string | null;
     extensions: Array<AuthenticationExtensionSummary>;
+    externallyManagedTools?: boolean;
+    providerFields?: {
+        [key: string]: string;
+    };
 };
 
 export type AuthenticationExtensionSummary = {
+    fieldSources?: {
+        [key: string]: string;
+    };
+    fieldLabels?: {
+        [key: string]: string;
+    };
     key: string;
     name: string;
     supportsOauth: boolean;
+    running?: boolean | null;
     secretFields: Array<string>;
+};
+
+export type AuthenticationWebsiteSetRequest_unstable = {
+    sessionId: string;
+    loginId: string;
+    shared: boolean;
 };
 
 /**
@@ -3606,6 +3640,7 @@ export type AuthenticationExtensionSummary = {
 export type AuthenticationProviderSetRequest_unstable = {
     target: AuthenticationTarget;
     profileId?: string | null;
+    useAppDefault?: boolean;
 };
 
 /**
@@ -3617,12 +3652,8 @@ export type AuthenticationExtensionSetRequest_unstable = {
     name: string;
     connected: boolean;
     signIn?: boolean;
+    useAppDefault?: boolean;
     secretFields?: Array<CredentialFieldUpdate>;
-};
-
-export type CredentialFieldUpdate = {
-    key: string;
-    value: string;
 };
 
 export type CredentialProfileCreateRequest_unstable = {
@@ -3664,6 +3695,7 @@ export type CredentialProfileUsageRequest_unstable = {
 };
 
 export type CredentialProfileUsageResponse_unstable = {
+    sessionCount?: number;
     workspaces: Array<CredentialProfileWorkspaceReference>;
 };
 
@@ -3674,11 +3706,14 @@ export type CredentialProfileWorkspaceReference = {
 
 export type CredentialProfileTestRequest_unstable = {
     profileId: string;
+    verifyRevision?: string | null;
 };
 
 export type CredentialProfileTestResponse_unstable = {
     status: CredentialProfileStatus;
     supported: boolean;
+    verificationDestination?: string | null;
+    verifiedAt?: string | null;
 };
 
 /**
@@ -3774,7 +3809,7 @@ export type DomainAdapterStatus = 'ready' | 'crashed' | 'hung' | 'incompatible';
 export type ExtRequest = {
     id: string;
     method: string;
-    params?: ShellProvisioningReadRequest_unstable | ShellProvisioningValidateRequest_unstable | ShellDirectoryValidateRequest_unstable | ShellCredentialListRequest_unstable | ShellModuleListRequest_unstable | ShellArtifactListRequest_unstable | ShellLibraryListRequest_unstable | ShellLibraryAddTextRequest_unstable | ShellLibraryAddImageRequest_unstable | ShellLibraryLinkFileRequest_unstable | ShellLibraryRemoveRequest_unstable | ShellLibraryResolveRequest_unstable | ShellLibraryCompileRequest_unstable | DomainSnapshotRequest_unstable | DomainActionRequest_unstable | DomainActionConfirmRequest_unstable | ShellHandoffPrepareRequest_unstable | AddSessionExtensionRequest_unstable | RemoveSessionExtensionRequest_unstable | GetToolsRequest_unstable | SetToolPermissionsRequest_unstable | GoslingToolCallRequest_unstable | ReadResourceRequest_unstable | UpdateWorkingDirRequest_unstable | AddSessionWorkingDirRequest_unstable | RemoveSessionWorkingDirRequest_unstable | SetSessionWorkingDirRestrictionRequest_unstable | SetSessionSystemPromptRequest_unstable | SteerSessionRequest_unstable | GetSessionPlanRequest_unstable | StartSessionPlanRequest_unstable | AddSessionPlanFeedbackRequest_unstable | ApproveSessionPlanRequest_unstable | AbandonSessionPlanRequest_unstable | ExportSessionPlanRequest_unstable | RecallBriefRequest_unstable | DiagnosticsGetRequest_unstable | ListPromptsRequest_unstable | GetPromptRequest_unstable | SavePromptRequest_unstable | ResetPromptRequest_unstable | DeleteSessionRequest | GetConfigExtensionsRequest_unstable | GetAvailableExtensionsRequest_unstable | AddConfigExtensionRequest_unstable | RemoveConfigExtensionRequest_unstable | SetConfigExtensionEnabledRequest_unstable | GetSessionExtensionsRequest_unstable | ListProvidersRequest_unstable | ProviderSupportedModelsListRequest_unstable | SummarizerModelsListRequest_unstable | ProviderCatalogListRequest_unstable | ProviderSetupCatalogListRequest_unstable | ProviderCatalogTemplateRequest_unstable | CustomProviderCreateRequest_unstable | CustomProviderReadRequest_unstable | CustomProviderUpdateRequest_unstable | CustomProviderDeleteRequest_unstable | RefreshProviderInventoryRequest_unstable | ProviderConfigReadRequest_unstable | ProviderConfigStatusRequest_unstable | ProviderConfigSaveRequest_unstable | ProviderConfigDeleteRequest_unstable | ProviderConfigAuthenticateRequest_unstable | ProviderSecretsListRequest_unstable | ProviderSecretDeleteRequest_unstable | ProviderSecretCustomAddRequest_unstable | WebsiteLoginListRequest_unstable | WebsiteLoginSaveRequest_unstable | WebsiteLoginDeleteRequest_unstable | CanonicalModelInfoRequest_unstable | PreferencesReadRequest_unstable | PreferencesSaveRequest_unstable | PreferencesRemoveRequest_unstable | ConfigReadRequest_unstable | ConfigUpsertRequest_unstable | ConfigRemoveRequest_unstable | ConfigReadAllRequest_unstable | DefaultsReadRequest_unstable | DefaultsSaveRequest_unstable | DefaultsClearRequest_unstable | OnboardingImportScanRequest_unstable | OnboardingImportApplyRequest_unstable | ExportSessionRequest_unstable | ImportSessionRequest_unstable | ShareSessionNostrRequest_unstable | GetSessionInfoRequest_unstable | RecordSessionModelSwitchRequest_unstable | ListSessionMessagesRequest_unstable | ListSessionArtifactsRequest_unstable | SearchSessionMessagesRequest_unstable | ListOutputRevisionsRequest_unstable | GetOutputRevisionRequest_unstable | GetLatestOutputRevisionsRequest_unstable | RestoreOutputRevisionRequest_unstable | ListCompactionRevisionsRequest_unstable | GetCompactionRevisionRequest_unstable | SetCompactionRevisionPinnedRequest_unstable | DeleteCompactionRevisionRequest_unstable | PurgeCompactionHistoryRequest_unstable | ReadCompactionHistoryPolicyRequest_unstable | PreviewCompactionHistoryPolicyRequest_unstable | ApplyCompactionHistoryPolicyRequest_unstable | GetSessionSummaryRequest_unstable | TruncateSessionConversationRequest_unstable | UpdateSessionProjectRequest_unstable | RenameSessionRequest_unstable | HandoffSessionRequest_unstable | TransitionSessionProviderRequest_unstable | PreviewSessionHandoffRequest_unstable | ReadSessionHandoffCheckpointRequest_unstable | ArchiveSessionRequest_unstable | UnarchiveSessionRequest_unstable | CreateSourceRequest_unstable | ListSourcesRequest_unstable | ListAgentMentionsRequest_unstable | ListSlashCommandsRequest_unstable | UpdateSourceRequest_unstable | DeleteSourceRequest_unstable | ExportSourceRequest_unstable | ImportSourcesRequest_unstable | DictationTranscribeRequest_unstable | DictationConfigRequest_unstable | DictationSecretSaveRequest_unstable | DictationSecretDeleteRequest_unstable | DictationModelSelectRequest_unstable | WorkspaceListRequest_unstable | WorkspaceCreateRequest_unstable | WorkspaceUpdateRequest_unstable | WorkspaceDuplicateRequest_unstable | WorkspaceDeleteRequest_unstable | WorkspaceSetActiveRequest_unstable | WorkspaceValidateRequest_unstable | WorkspaceExportRequest_unstable | WorkspaceImportRequest_unstable | WorkspaceCreateOutputFolderRequest_unstable | CredentialProfileListRequest_unstable | AuthenticationReadRequest_unstable | AuthenticationProviderSetRequest_unstable | AuthenticationExtensionSetRequest_unstable | CredentialProfileCreateRequest_unstable | CredentialProfileUpdateRequest_unstable | CredentialProfileDeleteRequest_unstable | CredentialProfileUsageRequest_unstable | CredentialProfileTestRequest_unstable | {
+    params?: ShellProvisioningReadRequest_unstable | ShellProvisioningValidateRequest_unstable | ShellDirectoryValidateRequest_unstable | ShellCredentialListRequest_unstable | ShellModuleListRequest_unstable | ShellArtifactListRequest_unstable | ShellLibraryListRequest_unstable | ShellLibraryAddTextRequest_unstable | ShellLibraryAddImageRequest_unstable | ShellLibraryLinkFileRequest_unstable | ShellLibraryRemoveRequest_unstable | ShellLibraryResolveRequest_unstable | ShellLibraryCompileRequest_unstable | DomainSnapshotRequest_unstable | DomainActionRequest_unstable | DomainActionConfirmRequest_unstable | ShellHandoffPrepareRequest_unstable | AddSessionExtensionRequest_unstable | RemoveSessionExtensionRequest_unstable | GetToolsRequest_unstable | SetToolPermissionsRequest_unstable | GoslingToolCallRequest_unstable | ReadResourceRequest_unstable | UpdateWorkingDirRequest_unstable | AddSessionWorkingDirRequest_unstable | RemoveSessionWorkingDirRequest_unstable | SetSessionWorkingDirRestrictionRequest_unstable | SetSessionSystemPromptRequest_unstable | SteerSessionRequest_unstable | GetSessionPlanRequest_unstable | StartSessionPlanRequest_unstable | AddSessionPlanFeedbackRequest_unstable | ApproveSessionPlanRequest_unstable | AbandonSessionPlanRequest_unstable | ExportSessionPlanRequest_unstable | RecallBriefRequest_unstable | DiagnosticsGetRequest_unstable | ListPromptsRequest_unstable | GetPromptRequest_unstable | SavePromptRequest_unstable | ResetPromptRequest_unstable | DeleteSessionRequest | GetConfigExtensionsRequest_unstable | GetAvailableExtensionsRequest_unstable | AddConfigExtensionRequest_unstable | RemoveConfigExtensionRequest_unstable | SetConfigExtensionEnabledRequest_unstable | GetSessionExtensionsRequest_unstable | ListProvidersRequest_unstable | ProviderSupportedModelsListRequest_unstable | SummarizerModelsListRequest_unstable | ProviderCatalogListRequest_unstable | ProviderSetupCatalogListRequest_unstable | ProviderCatalogTemplateRequest_unstable | CustomProviderCreateRequest_unstable | CustomProviderReadRequest_unstable | CustomProviderUpdateRequest_unstable | CustomProviderDeleteRequest_unstable | RefreshProviderInventoryRequest_unstable | ProviderConfigReadRequest_unstable | ProviderConfigStatusRequest_unstable | ProviderConfigSaveRequest_unstable | ProviderConfigDeleteRequest_unstable | ProviderConfigAuthenticateRequest_unstable | ProviderSecretsListRequest_unstable | ProviderSecretDeleteRequest_unstable | ProviderSecretCustomAddRequest_unstable | WebsiteLoginListRequest_unstable | WebsiteLoginSaveRequest_unstable | WebsiteLoginDeleteRequest_unstable | CanonicalModelInfoRequest_unstable | PreferencesReadRequest_unstable | PreferencesSaveRequest_unstable | PreferencesRemoveRequest_unstable | ConfigReadRequest_unstable | ConfigUpsertRequest_unstable | ConfigRemoveRequest_unstable | ConfigReadAllRequest_unstable | DefaultsReadRequest_unstable | DefaultsSaveRequest_unstable | DefaultsClearRequest_unstable | OnboardingImportScanRequest_unstable | OnboardingImportApplyRequest_unstable | ExportSessionRequest_unstable | ImportSessionRequest_unstable | ShareSessionNostrRequest_unstable | GetSessionInfoRequest_unstable | RecordSessionModelSwitchRequest_unstable | ListSessionMessagesRequest_unstable | ListSessionArtifactsRequest_unstable | SearchSessionMessagesRequest_unstable | ListOutputRevisionsRequest_unstable | GetOutputRevisionRequest_unstable | GetLatestOutputRevisionsRequest_unstable | RestoreOutputRevisionRequest_unstable | ListCompactionRevisionsRequest_unstable | GetCompactionRevisionRequest_unstable | SetCompactionRevisionPinnedRequest_unstable | DeleteCompactionRevisionRequest_unstable | PurgeCompactionHistoryRequest_unstable | ReadCompactionHistoryPolicyRequest_unstable | PreviewCompactionHistoryPolicyRequest_unstable | ApplyCompactionHistoryPolicyRequest_unstable | GetSessionSummaryRequest_unstable | TruncateSessionConversationRequest_unstable | UpdateSessionProjectRequest_unstable | RenameSessionRequest_unstable | HandoffSessionRequest_unstable | TransitionSessionProviderRequest_unstable | PreviewSessionHandoffRequest_unstable | ReadSessionHandoffCheckpointRequest_unstable | ArchiveSessionRequest_unstable | UnarchiveSessionRequest_unstable | CreateSourceRequest_unstable | ListSourcesRequest_unstable | ListAgentMentionsRequest_unstable | ListSlashCommandsRequest_unstable | UpdateSourceRequest_unstable | DeleteSourceRequest_unstable | ExportSourceRequest_unstable | ImportSourcesRequest_unstable | DictationTranscribeRequest_unstable | DictationConfigRequest_unstable | DictationSecretSaveRequest_unstable | DictationSecretDeleteRequest_unstable | DictationModelSelectRequest_unstable | WorkspaceListRequest_unstable | WorkspaceCreateRequest_unstable | WorkspaceUpdateRequest_unstable | WorkspaceDuplicateRequest_unstable | WorkspaceDeleteRequest_unstable | WorkspaceSetActiveRequest_unstable | WorkspaceValidateRequest_unstable | WorkspaceExportRequest_unstable | WorkspaceImportRequest_unstable | WorkspaceCreateOutputFolderRequest_unstable | CredentialProfileListRequest_unstable | AuthenticationReadRequest_unstable | AuthenticationWebsiteSetRequest_unstable | AuthenticationProviderSetRequest_unstable | AuthenticationExtensionSetRequest_unstable | CredentialProfileCreateRequest_unstable | CredentialProfileUpdateRequest_unstable | CredentialProfileDeleteRequest_unstable | CredentialProfileUsageRequest_unstable | CredentialProfileTestRequest_unstable | {
         [key: string]: unknown;
     } | null;
 };

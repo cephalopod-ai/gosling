@@ -58,6 +58,7 @@ const i18n = defineMessages({
 });
 
 export interface ChangeModelOptions {
+  account?: { kind: 'app_default' } | { kind: 'profile'; id: string; name: string };
   confirmNewContext?: boolean;
   expectedCurrentGeneration?: number;
   expectedSourceHash?: string;
@@ -92,7 +93,8 @@ export { i18n as modelAndProviderMessages };
 
 function patchAcpSessionProviderModel(
   sessionId: string,
-  { providerId, modelId, thinkingEffort, contextLimit }: AppliedSessionProviderModel
+  { providerId, modelId, thinkingEffort, contextLimit }: AppliedSessionProviderModel,
+  account?: ChangeModelOptions['account']
 ) {
   if (!providerId && !modelId && !thinkingEffort) return;
 
@@ -121,6 +123,13 @@ function patchAcpSessionProviderModel(
 
   acpChatSessionActions.setSessionMetadata(sessionId, {
     ...currentSession,
+    ...(account
+      ? {
+          credential_profile_id: account.kind === 'profile' ? account.id : null,
+          credential_profile_name: account.kind === 'profile' ? account.name : null,
+          provider_auth_disconnected: false,
+        }
+      : {}),
     provider_name: providerId ?? currentSession.provider_name,
     model_config: nextModelConfig ?? currentSession.model_config,
   });
@@ -210,6 +219,14 @@ export const ModelAndProviderProvider: React.FC<ModelAndProviderProviderProps> =
             modelName,
             model.request_params?.thinking_effort ?? null,
             {
+              ...(options?.account
+                ? {
+                    account:
+                      options.account.kind === 'profile'
+                        ? { kind: 'profile' as const, id: options.account.id }
+                        : options.account,
+                  }
+                : {}),
               confirmNewContext: options?.confirmNewContext,
               expectedCurrentGeneration: options?.expectedCurrentGeneration,
               expectedSourceHash: options?.expectedSourceHash,
@@ -219,7 +236,7 @@ export const ModelAndProviderProvider: React.FC<ModelAndProviderProviderProps> =
               targetContextLimit: model.context_limit ?? null,
             }
           );
-          patchAcpSessionProviderModel(sessionId, applied);
+          patchAcpSessionProviderModel(sessionId, applied, options?.account);
           if (applied.snapshot) {
             options?.onActivated?.(applied.snapshot);
           }

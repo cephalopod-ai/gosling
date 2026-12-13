@@ -110,6 +110,24 @@ describe('Extension Utils', () => {
       });
     });
 
+    it('keeps protected header references out of variables and drops them with their header', () => {
+      const field = 'GOSLING_HTTP_HEADER_1234567890ABCDEF1234';
+      const form = extensionToFormData({
+        type: 'streamable_http',
+        name: 'Example',
+        enabled: true,
+        description: '',
+        uri: 'https://example.test',
+        env_keys: ['TOKEN', field],
+        headers: { Authorization: '${' + field + '}' },
+      });
+      expect(form.envVars.map((entry) => entry.key)).toEqual(['TOKEN']);
+      expect(createExtensionConfig(form)).toMatchObject({ env_keys: ['TOKEN', field] });
+      expect(createExtensionConfig({ ...form, headers: [] })).toMatchObject({
+        env_keys: ['TOKEN'],
+      });
+    });
+
     it('should handle legacy envs field', () => {
       const extension: FixedExtensionEntry = {
         type: 'stdio',

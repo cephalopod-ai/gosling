@@ -12,7 +12,8 @@ const i18n = defineMessages({
   },
   headersDescription: {
     id: 'headersSection.headersDescription',
-    defaultMessage: 'Add custom HTTP headers to include in requests to the MCP server. Click the "+" button to add after filling both fields.',
+    defaultMessage:
+      'Add custom HTTP headers to include in requests to the MCP server. Click the "+" button to add after filling both fields.',
   },
   headerName: {
     id: 'headersSection.headerName',
@@ -132,9 +133,12 @@ export default function HeadersSection({
   return (
     <div>
       <div className="relative mb-2">
-        <label className="text-sm font-medium text-text-primary mb-2 block">{intl.formatMessage(i18n.requestHeaders)}</label>
+        <label className="text-sm font-medium text-text-primary mb-2 block">
+          {intl.formatMessage(i18n.requestHeaders)}
+        </label>
         <p className="text-xs text-text-secondary mb-4">
-          {intl.formatMessage(i18n.headersDescription)}
+          {intl.formatMessage(i18n.headersDescription)} Authorization and custom values are stored
+          as extension secrets. Leave saved fields unchanged to keep them.
         </p>
       </div>
       <div className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
@@ -154,6 +158,9 @@ export default function HeadersSection({
             </div>
             <div className="relative">
               <Input
+                type="password"
+                autoComplete="off"
+                onFocus={(event) => event.currentTarget.select()}
                 value={header.value}
                 onChange={(e) => onChange(index, 'value', e.target.value)}
                 placeholder={intl.formatMessage(i18n.value)}
@@ -187,6 +194,8 @@ export default function HeadersSection({
           )}
         />
         <Input
+          type="password"
+          autoComplete="off"
           value={newValue}
           onChange={(e) => {
             setNewValue(e.target.value);

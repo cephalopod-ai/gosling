@@ -74,9 +74,9 @@ mod environment;
 mod lifecycle;
 
 pub use environment::extension_secret_available;
-pub(crate) use environment::merge_authenticated_environments;
 use environment::resolve_static_oauth_client;
 pub(crate) use environment::resolve_static_oauth_client as authentication_static_client;
+pub(crate) use environment::{merge_authenticated_environments, GoslingOwnedSecrets};
 pub(crate) use environment::{merge_environments, substitute_env_vars};
 
 use child_process::{
