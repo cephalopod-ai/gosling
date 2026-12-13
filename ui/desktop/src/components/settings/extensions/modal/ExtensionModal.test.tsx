@@ -21,6 +21,45 @@ const renderWithIntl = (ui: React.ReactElement, options?: RenderOptions) =>
   render(ui, { wrapper: IntlTestWrapper, ...options });
 
 describe('ExtensionModal', () => {
+  it('requires a fresh OAuth client secret when changing the endpoint', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    renderWithIntl(
+      <ExtensionModal
+        title="Edit extension"
+        modalType="edit"
+        submitLabel="Save"
+        initialData={{
+          name: 'Example',
+          description: '',
+          type: 'streamable_http',
+          endpoint: 'https://example.test',
+          client_id: 'existing',
+          client_secret_key: 'CLIENT_SECRET',
+          enabled: true,
+          timeout: 300,
+          envVars: [],
+          headers: [],
+        }}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />
+    );
+    await user.type(screen.getByDisplayValue('https://example.test'), '.invalid');
+    await user.click(screen.getByTestId('extension-submit-btn'));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('OAuth');
+    await user.type(screen.getByPlaceholderText('Variable name'), 'CLIENT_SECRET');
+    await user.type(screen.getAllByPlaceholderText('Value')[0], 'replacement');
+    await user.click(screen.getByTestId('extension-submit-btn'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client_secret_key: 'CLIENT_SECRET',
+        envVars: [{ key: 'CLIENT_SECRET', value: 'replacement', isEdited: true }],
+      })
+    );
+  });
+
   it('requires a replacement when renaming a protected HTTP header', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();

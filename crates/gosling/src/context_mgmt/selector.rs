@@ -146,9 +146,11 @@ pub(super) fn classify_scoped(
         return Vec::new();
     }
     let last_pos = indexed.len() - 1;
-    let required_start = indexed
-        .iter()
-        .rposition(|m| super::is_turn_start(m) && !m.metadata.steer)
+    let required_start = (0..=last_pos)
+        .rfind(|&pos| {
+            !indexed[pos].metadata.steer
+                && super::starts_reply(indexed[pos], indexed[..pos].last().copied())
+        })
         .unwrap_or(last_pos);
 
     let long_tool_output_threshold = long_tool_output_threshold_for(context_limit);
@@ -308,6 +310,29 @@ mod tests {
         assert!(classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT)
             .iter()
             .all(|b| b.priority == ContextPriority::Required));
+    }
+
+    #[tokio::test]
+    async fn hints_do_not_restart_a_turn_but_post_answer_nudges_do() {
+        let tc = counter().await;
+        let mut messages = vec![
+            Message::user().with_text("check this"),
+            Message::assistant().with_tool_request("a", Ok(CallToolRequestParams::new("search"))),
+            Message::user()
+                .with_tool_response("a", Ok(rmcp::model::CallToolResult::success(vec![]))),
+            Message::user().with_text("subdirectory hints").agent_only(),
+            Message::assistant().with_text("reporting progress"),
+            Message::user().with_text("also check this").with_steer(),
+        ];
+        assert!(classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT)
+            .iter()
+            .all(|block| block.priority == ContextPriority::Required));
+
+        messages.push(Message::assistant().with_text("finished"));
+        messages.push(Message::user().with_text("goal nudge").agent_only());
+        let blocks = classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT);
+        assert_ne!(blocks[0].priority, ContextPriority::Required);
+        assert_eq!(blocks.last().unwrap().priority, ContextPriority::Required);
     }
 
     #[tokio::test]

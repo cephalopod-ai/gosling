@@ -1058,6 +1058,40 @@ fn test_custom_get_extensions() {
         assert_eq!(server["args"], serde_json::json!(["--flag", "value"]));
         assert_eq!(server["env"], serde_json::json!([]));
 
+        config
+            .update_param("extensions", |mut entries: serde_json::Value| {
+                entries[config_key]["activation_paths"] = serde_json::json!(["/project"]);
+                entries[config_key]["cwd"] = serde_json::json!("/project/tools");
+                entries[config_key]["envs"] = serde_json::json!({"MODE": "local"});
+                entries
+            })
+            .unwrap();
+        let editable = list_extension().await.unwrap();
+        assert_eq!(editable["extension"], *extension);
+        send_custom(
+            conn.cx(),
+            "_gosling/unstable/config/extensions/add",
+            serde_json::json!({
+                "enabled": true,
+                "extension": editable["extension"],
+                "secretUpdates": [{"key": "INLINE_TOKEN", "value": "replacement"}]
+            }),
+        )
+        .await
+        .unwrap();
+        let saved: serde_json::Value = config.get_param("extensions").unwrap();
+        assert_eq!(
+            saved[config_key]["activation_paths"],
+            serde_json::json!(["/project"])
+        );
+        assert_eq!(saved[config_key]["cwd"], "/project/tools");
+        assert_eq!(saved[config_key]["envs"]["MODE"], "local");
+        config.invalidate_secrets_cache();
+        assert_eq!(
+            config.get_secret::<String>(&inline_token_key).unwrap(),
+            "replacement"
+        );
+
         let set_enabled_result = send_custom(
             conn.cx(),
             "_gosling/unstable/config/extensions/set-enabled",

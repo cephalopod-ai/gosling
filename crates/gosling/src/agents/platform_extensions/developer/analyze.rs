@@ -141,6 +141,11 @@ fn classify<'a>(
                     .child_by_field_name("function")
                     .or_else(|| node.child_by_field_name("constructor"))
                 {
+                    let target = if target.kind() == "generic_function" {
+                        target.child_by_field_name("function")?
+                    } else {
+                        target
+                    };
                     if target.end_byte() == end && contains(target, start, end) {
                         result.kind = "call_candidate";
                     }
@@ -551,6 +556,38 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), "x".repeat(1024 * 1024 + 1)).unwrap();
         let skipped = run("needle");
         assert!(skipped.partial && skipped.limits.iter().any(|s| s == "file_size"));
+    }
+
+    #[test]
+    fn traces_rust_generic_calls_without_counting_type_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "fn run() {\n check::<A>();\n lib::check::<B>();\n obj.check::<C>();\n use_type::<check>();\n check();\n}",
+        )
+        .unwrap();
+        let scope = WorkspaceReadScope::from_session(&crate::session::Session {
+            working_dir: dir.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let report = analyze(
+            &scope,
+            Params {
+                operation: Operation::TraceCallers,
+                query: "check".into(),
+                path: "lib.rs".into(),
+                root_id: None,
+                max_results: None,
+                expected_content_sha256: None,
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.anchors.iter().map(|a| a.line).collect::<Vec<_>>(),
+            [2, 3, 4, 6]
+        );
     }
 
     #[test]

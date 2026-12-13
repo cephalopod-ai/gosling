@@ -33,8 +33,7 @@ impl ExtensionManager {
         if let Some(replaced) = replaced {
             replaced.shutdown().await;
         }
-        let mut extension =
-            Extension::new(config.clone(), config.clone(), client, info, None, None);
+        let mut extension = Extension::new(config.clone(), Some(config), client, info, None, None);
         extension._client_temp_dir = temp_dir;
         self.extensions.lock().await.insert(normalized, extension);
         self.invalidate_tools_cache_and_bump_version().await;

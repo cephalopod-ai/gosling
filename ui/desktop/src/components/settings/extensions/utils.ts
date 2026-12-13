@@ -7,15 +7,11 @@ import { parse as parseShellQuote } from 'shell-quote';
 
 export const DEFAULT_EXTENSION_TIMEOUT = 300;
 
-/**
- * Converts an extension name to a key format
- * TODO: need to keep this in sync better with `name_to_key` on the rust side
- */
+// Rename cleanup must use the same identity as Rust's name_to_key.
 export function nameToKey(name: string): string {
   return name
-    .split('')
-    .filter((char) => !char.match(/\s/))
-    .join('')
+    .replace(/\p{White_Space}/gu, '')
+    .replace(/[^a-zA-Z0-9_-]/gu, '_')
     .toLowerCase();
 }
 
@@ -60,7 +56,7 @@ export function getDefaultFormData(): ExtensionFormData {
 }
 
 function savedHeaderKey(value: string) {
-  return /^\$\{(GOSLING_HTTP_HEADER_[A-F0-9]{20})\}$/.exec(value)?.[1];
+  return /^\$\{(GOSLING_HTTP_HEADER_(?:TEMPLATE_)?[A-F0-9]{20})\}$/.exec(value)?.[1];
 }
 
 export function extensionToFormData(extension: FixedExtensionEntry): ExtensionFormData {

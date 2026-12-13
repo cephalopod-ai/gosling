@@ -169,7 +169,7 @@ impl GoslingAcpAgent {
                 .secret_updates
                 .push((field.key, serde_json::Value::String(field.value)));
         }
-        crate::config::extensions::set_extension_with_secrets(
+        crate::config::extensions::set_extension_from_acp(
             ExtensionEntry {
                 enabled: req.enabled,
                 activation_paths: None,

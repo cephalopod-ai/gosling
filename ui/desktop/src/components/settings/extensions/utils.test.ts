@@ -27,6 +27,11 @@ describe('Extension Utils', () => {
       expect(nameToKey('Extension With Spaces')).toBe('extensionwithspaces');
       expect(nameToKey('  Multiple   Spaces  ')).toBe('multiplespaces');
     });
+
+    it('identifies renames that share a backend configuration and credential key', () => {
+      expect(nameToKey('My.Tool')).toBe(nameToKey('my_tool'));
+      expect(nameToKey('A\u0085B 🚀/é')).toBe('ab___');
+    });
   });
 
   describe('getDefaultFormData', () => {
@@ -110,8 +115,10 @@ describe('Extension Utils', () => {
       });
     });
 
-    it('keeps protected header references out of variables and drops them with their header', () => {
-      const field = 'GOSLING_HTTP_HEADER_1234567890ABCDEF1234';
+    it.each([
+      'GOSLING_HTTP_HEADER_1234567890ABCDEF1234',
+      'GOSLING_HTTP_HEADER_TEMPLATE_1234567890ABCDEF1234',
+    ])('keeps %s out of variables and drops it with its header', (field) => {
       const form = extensionToFormData({
         type: 'streamable_http',
         name: 'Example',

@@ -173,6 +173,12 @@ fn is_final_answer(msg: &Message) -> bool {
         })
 }
 
+fn starts_reply(message: &Message, previous_visible: Option<&Message>) -> bool {
+    is_turn_start(message)
+        && ((message.is_user_visible() && !message.metadata.steer)
+            || previous_visible.is_none_or(is_final_answer))
+}
+
 /// Index of the prompt whose reply is still in progress: the newest prompt a
 /// person sent (mid-turn steers stay part of the turn they steer), or a host
 /// prompt such as a goal kickoff or nudge sent after the model had answered.
@@ -184,9 +190,7 @@ fn in_flight_turn_start(messages: &[Message]) -> Option<usize> {
         if !message.is_agent_visible() {
             continue;
         }
-        let starts_reply = (message.is_user_visible() && !message.metadata.steer)
-            || previous_visible.is_none_or(is_final_answer);
-        if is_turn_start(message) && starts_reply {
+        if starts_reply(message, previous_visible) {
             start = Some(index);
         }
         previous_visible = Some(message);

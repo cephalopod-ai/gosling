@@ -386,6 +386,29 @@ pub async fn extension_secret_available(config: &Config, ext_name: &str, key: &s
     )
 }
 
+pub(crate) fn has_env_reference(value: &str) -> bool {
+    RE_ENV_REFERENCE.is_match(value)
+}
+
+pub(crate) fn resolve_http_header(
+    value: &str,
+    env_map: &HashMap<String, String>,
+    scoped_fields: &[String],
+) -> String {
+    // Only a saved template is an input to interpolation. Other secret
+    // values can contain dollar signs and must never be expanded again.
+    let template = value
+        .strip_prefix("${")
+        .and_then(|key| key.strip_suffix('}'))
+        .filter(|key| {
+            key.starts_with(crate::config::extensions::HEADER_TEMPLATE_PREFIX)
+                && !scoped_fields.iter().any(|field| field == *key)
+        })
+        .and_then(|key| env_map.get(key))
+        .map_or(value, String::as_str);
+    substitute_env_vars(template, env_map)
+}
+
 /// Substitute environment variables in a string. Supports both ${VAR} and $VAR syntax.
 pub(crate) fn substitute_env_vars(value: &str, env_map: &HashMap<String, String>) -> String {
     RE_ENV_REFERENCE

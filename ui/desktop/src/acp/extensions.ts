@@ -57,6 +57,9 @@ export function goslingExtensionToExtensionConfig(
           env_keys: extension.envKeys ?? [],
           timeout: extension.timeout,
           socket: extension.socket,
+          client_id: extension.client_id,
+          client_secret_key: extension.client_secret_key,
+          scopes: extension.scopes,
           bundled: extension.bundled,
           available_tools: availableToolsOrUndefined(extension.available_tools),
         };
@@ -139,6 +142,9 @@ export function extensionConfigToGoslingExtension(
         description: config.description,
         timeout: config.timeout,
         socket: config.socket,
+        client_id: config.client_id,
+        client_secret_key: config.client_secret_key,
+        scopes: config.scopes ?? undefined,
         bundled: config.bundled,
         available_tools: availableToolsOrUndefined(config.available_tools),
       };
