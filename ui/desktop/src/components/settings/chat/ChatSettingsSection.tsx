@@ -34,7 +34,7 @@ const i18n = defineMessages({
   summarizerDescription: {
     id: 'chatSettings.summarizerDescription',
     defaultMessage:
-      'Use a local LLM to summarize older context and extract durable facts to memory. Falls back to deterministic truncation whenever the endpoint is unavailable.',
+      'Use a local LLM to summarize older context and retain facts within the session. Falls back to deterministic truncation whenever the endpoint is unavailable.',
   },
 });
 

@@ -43,7 +43,7 @@ pub enum ContextPriority {
     High,
     /// Summarized first when over budget.
     Medium,
-    /// Dropped first when over budget (duplicates, stale/failed attempts).
+    /// Redundant successful exchanges removed before budgeting.
     Low,
 }
 

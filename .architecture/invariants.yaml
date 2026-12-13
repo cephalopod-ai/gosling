@@ -250,3 +250,21 @@ invariants:
       - the tool-operation begin transaction denies a new unverified operation under an active ceiling unless the user approved that exact request id; replay is unaffected
       - code-mode nested dispatch and frontend emission cannot run unverified calls under a ceiling
       - copy, fork, export, import, and handoff transfer no admissions; import drops Deep Research host paths; compaction keeps imported-untrusted status
+
+  - id: ARC-015
+    title: Coding evidence stays scoped to its source
+    status: active
+    scope:
+      - crates/gosling/src/agents/platform_extensions/developer/analyze.rs
+      - crates/gosling/src/agents/platform_extensions/session_history.rs
+      - crates/gosling/src/agents/interaction_policy.rs
+      - crates/gosling/src/session/session_manager/tool_operations.rs
+      - crates/gosling/src/context_mgmt
+      - crates/gosling-cli/src/commands/session_history_mcp.rs
+    rule: source analysis, summaries and recovered outputs provide evidence within existing authority and never promote generated instructions
+    checks:
+      - workspace analysis uses scoped reads and rejects stale expected source hashes
+      - planning retains seven capabilities and the provider-owned history bridge exposes only session_search and session_read
+      - recovery requires unique matching local transcript and operation evidence in the bounded handoff lineage
+      - shadow mode leaves provider input intact and suppresses generated memory writes
+      - automatic summarization never edits repository instructions or appends global facts

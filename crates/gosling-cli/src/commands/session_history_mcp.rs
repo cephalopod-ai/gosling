@@ -15,6 +15,10 @@ use rmcp::{RoleServer, ServerHandler};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+fn bridge_tool(name: &str) -> bool {
+    matches!(name, "session_search" | "session_read")
+}
+
 struct SessionHistoryServer {
     client: SessionHistoryClient,
     session_id: String,
@@ -31,14 +35,17 @@ impl ServerHandler for SessionHistoryServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        self.client
+        let mut result = self
+            .client
             .list_tools(
                 &self.session_id,
                 request.and_then(|request| request.cursor),
                 context.ct,
             )
             .await
-            .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        result.tools.retain(|tool| bridge_tool(&tool.name));
+        Ok(result)
     }
 
     async fn call_tool(
@@ -46,6 +53,12 @@ impl ServerHandler for SessionHistoryServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        if !bridge_tool(&request.name) {
+            return Err(ErrorData::invalid_request(
+                "Unsupported session history tool",
+                None,
+            ));
+        }
         self.client
             .call_tool(
                 &ToolCallContext::new(

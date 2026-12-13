@@ -211,8 +211,8 @@ The default read-only Session History platform extension provides bounded, redac
 handoff-source ancestors; every handoff generation carries the ancestor pointer forward, so a later
 provider switch on a handed-off session does not orphan its source. This is the recovery path for details omitted by a checkpoint; it neither
 replays raw history into context nor accepts an arbitrary session ID. Search omits the active turn
-and centers excerpts on matching text. Provider-owned tool runtimes receive the same client through
-a private session-and-store-scoped stdio MCP bridge. A revisioned extension-state migration adds the
+and centers excerpts on matching text. Provider-owned tool runtimes receive only these two tools
+through a private session-and-store-scoped stdio MCP bridge. A revisioned extension-state migration adds the
 new default to legacy sessions without repeatedly restoring intentionally removed extensions. Reply
 bookkeeping receives the exact pending snapshot ID from handoff resolution, so a historical
 checkpoint message cannot be mistaken for an active snapshot acknowledgement.
@@ -261,6 +261,41 @@ identities and store every transferred generation as stale history, so approval 
 cross a session boundary. The surfaces are the `_gosling/unstable/session/plan/*` ACP methods, the
 CLI `/plan` command family, and the first-party Desktop review workflow. ARC-011 and ARC-012 are
 active review gates rather than shipped-conformance claims.
+
+## Coding evidence and recovery
+
+The Developer extension's [analyze tool](../documentation/docs/guides/codebase-analysis.md)
+uses the same scoped read and search implementation as planning. It reloads the session roots
+and ranks matches from redacted source in memory. The normal Developer catalog owns this tool.
+The seven planning capabilities are unchanged. Syntax evidence is local to each file revision.
+No index, background scan, external service or project annotation is required.
+
+The Context Manager derives observations from tool requests and results. A scoped digest of
+the tool and normalized arguments identifies the operation. A separate digest covers the
+result, including structured exit state and any returned revision information. The working
+directory is the session scope at packet construction. It cannot establish a complete historical
+checkout. Only adjacent identical successful lookups in one historical turn qualify for removal.
+An intervening operation breaks the match. Required exchanges stay together. Under pressure,
+recent diagnostic excerpts and message IDs accompany the summary. A later successful run of
+the same operation moves prior failures into handoff mitigation history. All such observations
+are untrusted historical evidence. Their presence cannot authorize a retry or confirm current state.
+
+Normal Session History calls can use `session_read_tool_output` with a message ID. The database
+lookup requires one user-visible, locally recorded, single-response row in the continuity lineage
+and a matching completed, conversation-bound operation with the same result. Item-level audience
+filtering and redaction precede pagination. A read covers at most 12,000 characters from the first
+100,000 redacted characters. Missing, ambiguous, imported or unbound evidence stays unavailable.
+The tool cannot recover bytes discarded before persistence or resolve arbitrary files. Neither
+planning nor the provider-owned stdio bridge exposes this call.
+
+`GOSLING_CONTEXT_MANAGER=shadow` leaves provider input intact and caps the summarizer at shadow,
+including when provider ownership forces an active packet into shadow. Shadow can still call a
+configured summarizer endpoint. It stores no generated digests or session facts. With the Context
+Manager off, the independently enabled session rollup can still run. Active digests are cached per
+session. Persistent generated facts use existing session summary records. Automatic summarization
+does not edit instruction files or append to global JSONL memory. Existing files stay in place.
+Legacy `summarizer:*` JSONL rows require a matching session ID. Manual entries keep their prior scope.
+Packet debug telemetry reports counts and token estimates without tool arguments or result bodies.
 
 ## Context compaction history
 

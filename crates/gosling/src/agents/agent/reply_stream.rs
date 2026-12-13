@@ -1730,8 +1730,12 @@ impl Agent {
             }
 
             if configured_context_side_channels_allowed {
+                let context_mode = match context_manager_mode() {
+                    ContextManagerMode::On if active_provider.capabilities().context_ownership != crate::providers::base::ContextOwnership::Gosling => ContextManagerMode::Shadow,
+                    mode => mode,
+                };
                 summarizer::spawn_session_rollup(
-                    summarizer::summarizer_mode(),
+                    summarizer::summarizer_mode().for_context(context_mode),
                     session_manager.clone(),
                     session_config.id.clone(),
                     session_config.tail_limit.unwrap_or(DEFAULT_SESSION_TAIL_LIMIT),

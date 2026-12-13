@@ -87,6 +87,7 @@ async fn session_scoped_mcp_bridge_searches_and_reads_prior_messages() {
                 "arguments": {"message_id": "prior-message"}
             }
         }),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"session_read_tool_output","arguments":{"message_id":"prior-message"}}}),
     ];
     for request in requests {
         writeln!(stdin, "{}", request).unwrap();
@@ -119,6 +120,10 @@ async fn session_scoped_mcp_bridge_searches_and_reads_prior_messages() {
         .iter()
         .any(|tool| tool["name"] == "session_read"));
 
+    assert_eq!(tools.as_array().unwrap().len(), 2);
+    assert!(responses
+        .iter()
+        .any(|r| r["id"] == 5 && r.get("error").is_some()));
     let search = responses
         .iter()
         .find(|response| response["id"] == 3)

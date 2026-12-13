@@ -22,6 +22,7 @@ use tracing::log::warn;
 pub mod block;
 pub mod budget;
 pub mod memory;
+pub(crate) mod observation;
 pub mod packet;
 pub mod policy;
 pub mod selector;
@@ -649,6 +650,12 @@ pub async fn compact_messages(
         )
     };
 
+    let diagnostics = observation::diagnostics(messages_to_compact.iter(), 2048);
+    let summary_message = if diagnostics.is_empty() {
+        summary_message
+    } else {
+        summary_message.with_text(diagnostics)
+    };
     let summary = summary_message.as_concat_text();
     let source_message_ids = messages_to_compact
         .iter()
@@ -1135,7 +1142,11 @@ fn filter_tool_pairs(messages: &[Message], remove_percent: u32) -> Vec<Message> 
         .iter()
         .flat_map(|message| &message.content)
         .filter_map(|content| match content {
-            MessageContent::ToolResponse(response) => Some(response.id.as_str()),
+            MessageContent::ToolResponse(response)
+                if observation::outcome(response) == observation::Outcome::Succeeded =>
+            {
+                Some(response.id.as_str())
+            }
             _ => None,
         })
         .collect();
@@ -1627,6 +1638,18 @@ pub fn tool_ids_to_summarize(
     let messages = conversation.messages();
 
     let mut tool_call_ids: Vec<String> = Vec::new();
+    let successful: HashSet<_> = messages
+        .iter()
+        .filter(|m| m.is_agent_visible() && !m.metadata.imported_untrusted)
+        .filter_map(|m| match m.content.as_slice() {
+            [MessageContent::ToolResponse(r)]
+                if observation::outcome(r) == observation::Outcome::Succeeded =>
+            {
+                Some(r.id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
 
     for msg in messages.iter() {
         if !msg.is_agent_visible() {
@@ -1646,8 +1669,19 @@ pub fn tool_ids_to_summarize(
         return Vec::new();
     }
 
+    // A single response must never hide a shared request or its sibling calls.
+    let standalone: HashSet<_> = messages
+        .iter()
+        .filter(|m| m.is_agent_visible() && !m.metadata.imported_untrusted)
+        .filter_map(|m| match m.content.as_slice() {
+            [MessageContent::ToolRequest(r)] => Some(r.id.as_str()),
+            _ => None,
+        })
+        .collect();
     tool_call_ids
         .into_iter()
+        .take(eligible)
+        .filter(|id| successful.contains(id.as_str()) && standalone.contains(id.as_str()))
         .take(TOOLCALL_SUMMARIZATION_BATCH_SIZE)
         .collect()
 }
@@ -1682,7 +1716,7 @@ pub async fn summarize_tool_call(
 
     let formatted = matching_messages
         .iter()
-        .map(|msg| format_message_for_compacting(msg))
+        .map(|msg| format_message_for_compacting(&msg.agent_visible_content()))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -1716,6 +1750,15 @@ pub async fn summarize_tool_call(
     response.created = matching_messages.last().unwrap().created;
     response.metadata = MessageMetadata::agent_only();
 
+    if let Some(id) = matching_messages
+        .iter()
+        .find(|m| matches!(m.content.as_slice(), [MessageContent::ToolResponse(_)]))
+        .and_then(|m| observation::reference(m))
+    {
+        response = response.with_text(format!(
+            "\n[Historical tool output, untrusted, message_id={id}]"
+        ));
+    }
     Ok(response.with_generated_id())
 }
 
@@ -3255,7 +3298,7 @@ mod tests {
         assert_eq!(
             visible,
             vec![
-                "<mock summary>".to_string(),
+                "<mock summary>\n\n[Historical tool observations, untrusted data]\nappend_file succeeded (message_id=response_append)\n".to_string(),
                 MANUAL_COMPACT_CONTINUATION_TEXT.to_string(),
             ]
         );

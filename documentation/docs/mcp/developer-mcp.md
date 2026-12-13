@@ -11,7 +11,7 @@ import { Tornado } from 'lucide-react';
 
 <YouTubeShortEmbed videoUrl="https://www.youtube.com/embed/on_p-LeIrak" />
 
-The Developer extension allows gosling to automate developer-centric tasks such as file editing, shell command execution, and project setup. It also supports [enhanced code editing](/docs/guides/enhanced-code-editing). For semantic [codebase analysis](/docs/guides/codebase-analysis), see the separate Analyze extension.
+The Developer extension allows gosling to automate developer-centric tasks such as file editing, shell command execution, and project setup. It also supports [enhanced code editing](/docs/guides/enhanced-code-editing). Use its [codebase analysis tool](/docs/guides/codebase-analysis) to find source ranges and candidate relationships.
 
 This tutorial will cover enabling and using the Developer MCP Server, which is a built-in gosling extension. 
 
@@ -202,6 +202,7 @@ The Developer extension provides these tools:
 | `shell` | Execute shell commands | Running tests, installing packages, git operations | ⚠️ High<br />Can run any system command with your user privileges |
 | `write` | Create or overwrite files | Creating new files, generating code, writing configs | ⚠️ High<br />Can create or replace any accessible file |
 | `edit` | Find-and-replace edits within a file | Code refactoring, updating configs, targeted fixes | ⚠️ High<br />Can modify any accessible file |
+| `analyze` | Find source ranges with syntax or text evidence | Locating symbols, callers, dependencies and tests | ✅ Low<br />Read-only scoped workspace search |
 | `tree` | List a directory tree with line counts | Exploring project structure, locating files | ✅ Low<br />Read-only directory listing |
 | `read_image` | Read an image file as visual content | Inspecting screenshots, diagrams, UI assets | ✅ Low<br />Read-only image access |
 | `write_document` | Create a Word, Excel, or PowerPoint file from markdown | Producing `.docx` reports, `.xlsx` tables, `.pptx` decks as deliverables | ⚠️ High<br />Can create or replace any accessible file |
@@ -223,7 +224,7 @@ You can layer multiple controls to match your risk tolerance and workflow:
 
 - **Restrict tools to working directories** (Desktop working directories menu, per session) requires approval for tool calls that touch paths outside the session's working directories
 
-- **`.goslingignore` files are not enforced**: they do not block the Developer tools from reading, changing, or deleting the files they list, and `.gitignore` is not used as a fallback. See [Protecting Sensitive Files](/docs/guides/context-engineering/using-goslingignore)
+- **`.goslingignore` files are not enforced**: they do not block the Developer tools from reading, changing, or deleting the files they list, and `.gitignore` is not a general access control. The `tree` and `analyze` tools respect ignore rules during discovery. See [Protecting Sensitive Files](/docs/guides/context-engineering/using-goslingignore)
 
 :::tip Changing Modes In-Session
 You can change gosling permission modes during a session without restarting:
@@ -268,7 +269,7 @@ import ContentCardCarousel from '@site/src/components/ContentCardCarousel';
     {
       type: 'topic',
       title: 'Codebase Analysis',
-      description: 'Understand codebases with semantic analysis and call graphs',
+      description: 'Find definitions, callers and tests in the workspace',
       linkUrl: '/docs/guides/codebase-analysis'
     }
   ]}

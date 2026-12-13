@@ -1035,3 +1035,46 @@ async fn retention_and_session_delete_keep_checkpoint_storage_bounded() {
             .unwrap();
     assert_eq!(remaining, 0);
 }
+
+#[tokio::test]
+async fn structured_failures_remain_current_until_the_same_check_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(dir.path().to_path_buf());
+    let session = source_session(&manager).await;
+    for (id, cmd, code) in [
+        ("first", "check", 7),
+        ("other", "lint", 2),
+        ("retry", "check", 0),
+    ] {
+        let call =
+            CallToolRequestParams::new("shell").with_arguments(rmcp::object!({"command": cmd}));
+        let mut result = CallToolResult::success(vec![Content::text("done")]);
+        result.structured_content = Some(serde_json::json!({"exit_code":code}));
+        for msg in [
+            Message::assistant().with_tool_request(id, Ok(call)),
+            Message::user().with_tool_response(id, Ok(result)),
+        ] {
+            manager
+                .add_message(&session, &msg.with_generated_id())
+                .await
+                .unwrap();
+        }
+    }
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &session,
+            "anthropic",
+            "claude-sonnet",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::ProviderFailure,
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.current_errors.len(), 1);
+    assert!(snapshot.current_errors[0].content.contains("exit 2"));
+    assert_eq!(snapshot.attempted_mitigations.len(), 1);
+    assert!(snapshot.attempted_mitigations[0].content.contains("exit 7"));
+    assert_eq!(snapshot.commands_and_checks.len(), 1);
+    assert_eq!(snapshot.commands_and_checks[0].content, "check — succeeded");
+}

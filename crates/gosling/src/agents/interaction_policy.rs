@@ -506,6 +506,17 @@ mod tests {
     fn capability_registry_has_exactly_seven_typed_host_identities() {
         let allowed = PlanningCapability::fixed_v1_capabilities().collect::<Vec<_>>();
         assert_eq!(allowed.len(), 7);
+        for (extension, tool) in [
+            ("developer", "analyze"),
+            (SESSION_HISTORY_EXTENSION_NAME, "session_read_tool_output"),
+        ] {
+            assert!(PlanningCapability::from_host_identity(&identity(
+                HostExtensionKind::Platform,
+                extension,
+                tool
+            ))
+            .is_none());
+        }
         for (_, extension, tool) in allowed {
             assert!(PlanningCapability::from_host_identity(&identity(
                 HostExtensionKind::Platform,

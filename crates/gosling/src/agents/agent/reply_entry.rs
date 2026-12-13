@@ -838,9 +838,7 @@ impl Agent {
         // A self-managing backend (Claude Code, Codex/ACP, Gemini CLI) runs
         // its own agent loop and compaction, so a Gosling-curated packet
         // driving its input is wasted or counterproductive. Cap `on` to
-        // shadow — still build and log the packet, but hand the backend its
-        // own prompt/messages — and route the summarizer's extracted facts to
-        // the backend's durable file instead of the (unused) packet.
+        // shadow and keep the backend’s own prompt and instructions intact.
         let self_managing = provider.capabilities().context_ownership
             != crate::providers::base::ContextOwnership::Gosling;
         let summarizer_target = summarizer::target_for_provider(provider, working_dir);
@@ -887,10 +885,17 @@ impl Agent {
             retrieved_memory,
         };
 
-        match ContextManager::build(request).await {
+        let summarizer_mode = summarizer::summarizer_mode().for_context(effective_mode);
+        let digest_session = (summarizer_mode == SummarizerMode::On).then_some(session_id);
+        match ContextManager::build_for_session(request, digest_session, working_dir).await {
             Ok(packet) => {
                 crate::context_mgmt::telemetry::log_context_packet(effective_mode, &packet);
-                self.maybe_dispatch_summarizer(session_id, &packet, summarizer_target);
+                self.maybe_dispatch_summarizer(
+                    session_id,
+                    &packet,
+                    summarizer_target,
+                    summarizer_mode,
+                );
                 resolve_provider_input(
                     effective_mode,
                     &packet,
@@ -905,23 +910,13 @@ impl Agent {
         }
     }
 
-    /// Fires the local-LLM summarizer worker (`GOSLING_SUMMARIZER`) over any
-    /// blocks the packet just rendered with the naive truncation stub.
-    /// Spawned rather than awaited so it never sits on the critical path to
-    /// the provider call. `target` (chosen from the current provider) decides
-    /// where the output lands: a raw API provider caches a better digest for
-    /// the *next* turn's packet (see `summarize_group` in
-    /// `context_mgmt::packet`) and appends facts to `memories.jsonl`; a
-    /// self-managing backend takes no digest handoff and routes facts to its
-    /// durable file (`CLAUDE.md` / `AGENTS.md`). In `shadow` mode it only
-    /// logs; a no-op in `off` mode and whenever nothing needed summarizing.
     pub(super) fn maybe_dispatch_summarizer(
         &self,
         session_id: &str,
         packet: &crate::context_mgmt::ContextPacket,
         target: summarizer::SummarizerTarget,
+        mode: SummarizerMode,
     ) {
-        let mode = summarizer::summarizer_mode();
         if mode == SummarizerMode::Off || packet.metadata.pending_summaries.is_empty() {
             return;
         }

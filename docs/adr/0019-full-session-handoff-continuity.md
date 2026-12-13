@@ -68,8 +68,10 @@ and uses a bounded default result set so the request itself and later failed rec
 not displace the older source material.
 
 Providers that execute tools in their own runtime receive Session History through a private stdio
-MCP bridge bound to the active session and its store. The bridge reuses the same implementation and
-does not broaden the model-visible scope. Persisted extension state carries a platform-catalog
+MCP bridge bound to the active session and its store. The bridge allowlists only `session_search` and
+`session_read` for both discovery and calls. In normal host-managed sessions,
+`session_read_tool_output` separately recovers redacted text from a unique, locally recorded
+response matching a completed operation in that lineage. Planning excludes this capability. Persisted extension state carries a platform-catalog
 revision so legacy sessions inherit this new default once while later intentional removals remain
 stable.
 

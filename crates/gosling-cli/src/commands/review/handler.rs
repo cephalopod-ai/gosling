@@ -483,20 +483,23 @@ fn collect_diff(
             chunks.len()
         );
     }
-    Ok(paths
+    paths
         .into_iter()
         .enumerate()
         .map(|(index, (path, source))| {
             let end = chunks.get(index + 1).copied().unwrap_or(patch.len());
-            ReviewFile {
+            Ok(ReviewFile {
                 path,
                 source,
-                patch: patch[chunks[index]..end].to_string(),
+                patch: patch
+                    .get(chunks[index]..end)
+                    .context("invalid Git patch section boundaries")?
+                    .to_string(),
                 selected: true,
                 scoped_path: None,
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 type GitPaths = Vec<(String, Option<String>)>;

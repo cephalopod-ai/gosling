@@ -1,3 +1,4 @@
+mod analyze;
 pub mod document;
 pub mod edit;
 pub mod image;
@@ -28,6 +29,7 @@ use tree::{TreeParams, TreeTool};
 pub static EXTENSION_NAME: &str = "developer";
 
 pub struct DeveloperClient {
+    session_manager: Arc<crate::session::SessionManager>,
     info: InitializeResult,
     shell_tool: Arc<ShellTool>,
     edit_tools: Arc<EditTools>,
@@ -47,7 +49,8 @@ fn developer_instructions() -> &'static str {
             cost the user money.
 
             For editing software, prefer the flow of using tree to understand the codebase structure
-            and file sizes. When you need to search, prefer findstr or Select-String (via shell).
+            and file sizes. Use analyze for candidate definitions, callers and tests. For text search,
+            prefer findstr or Select-String (via shell).
             Then use type or Get-Content to gather the context you need, always reading before
             editing. Use write and edit to efficiently make changes. Test and verify as appropriate.
 
@@ -64,8 +67,8 @@ fn developer_instructions() -> &'static str {
             cost the user money.
 
             For editing software, prefer the flow of using tree to understand the codebase structure
-            and file sizes. When you need to search, prefer rg which correctly respects gitignored
-            content. Then use cat or sed to gather the context you need, always reading before editing.
+            and file sizes. Use analyze for candidate definitions, callers and tests. For text search,
+            prefer rg. Read the relevant source with cat or sed before editing.
             Use write and edit to efficiently make changes. Test and verify as appropriate.
 
             When running Python scripts or commands, always use `python3` instead of `python`.
@@ -84,6 +87,7 @@ impl DeveloperClient {
 
         Ok(Self {
             info,
+            session_manager: context.session_manager,
             shell_tool: Arc::new(ShellTool::new(context.use_login_shell_path)?),
             edit_tools: Arc::new(EditTools::new()),
             tree_tool: Arc::new(TreeTool::new()),
@@ -168,6 +172,18 @@ impl DeveloperClient {
                 Some(false),
             )),
             Tool::new(
+                "analyze".to_string(),
+                "Locate symbols, references, candidate callers, imports, tests, configuration and issue locations. Returns bounded, untrusted file ranges and hashes. Use a narrow relative path for large trees.".to_string(),
+                Self::schema::<analyze::Params>(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Analyze code".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
                 "read_image".to_string(),
                 "Read an image from a local file path or http(s) URL and return it as image content for the model to inspect. Supports png, jpeg, gif, and webp.".to_string(),
                 Self::schema::<ImageReadParams>(),
@@ -242,6 +258,34 @@ impl McpClientTrait for DeveloperClient {
                 ))
                 .with_priority(0.0)])),
             },
+            "analyze" => {
+                let result: Result<String> = async {
+                    let params = Self::parse_args::<analyze::Params>(arguments)
+                        .map_err(anyhow::Error::msg)?;
+                    let session = self
+                        .session_manager
+                        .get_session(&ctx.session_id, false)
+                        .await
+                        .map_err(|_| anyhow::anyhow!("Workspace session unavailable"))?;
+                    tokio::task::spawn_blocking(move || {
+                        let scope =
+                            crate::workspace::planning_access::WorkspaceReadScope::from_session(
+                                &session,
+                            )?;
+                        Ok(serde_json::to_string(&analyze::analyze(
+                            &scope,
+                            params,
+                            &cancel_token,
+                        )?)?)
+                    })
+                    .await?
+                }
+                .await;
+                Ok(match result {
+                    Ok(text) => CallToolResult::success(vec![Content::text(text)]),
+                    Err(error) => CallToolResult::error(vec![Content::text(error.to_string())]),
+                })
+            }
             "tree" => match Self::parse_args::<TreeParams>(arguments) {
                 Ok(params) => Ok(self.tree_tool.tree_with_cwd(params, working_dir)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
@@ -302,6 +346,7 @@ mod tests {
                 "edit",
                 "shell",
                 "tree",
+                "analyze",
                 "read_image",
                 "write_document"
             ]
@@ -323,6 +368,102 @@ mod tests {
             RawContent::Text(text) => &text.text,
             _ => panic!("expected text content"),
         }
+    }
+
+    #[tokio::test]
+    async fn analyze_exploration_token_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = format!("{}fn goal() {{}}\n", "fn unrelated() {}\n".repeat(500));
+        fs::write(dir.path().join("lib.rs"), &source).unwrap();
+        let session = crate::session::Session {
+            working_dir: dir.path().into(),
+            ..Default::default()
+        };
+        let scope =
+            crate::workspace::planning_access::WorkspaceReadScope::from_session(&session).unwrap();
+        let report = analyze::analyze(
+            &scope,
+            serde_json::from_value(serde_json::json!({
+                "operation": "locate_symbol", "query": "goal"
+            }))
+            .unwrap(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        assert_eq!(report["anchors"][0]["line"], 501);
+        let counter = crate::token_counter::create_token_counter().await.unwrap();
+        let tools = DeveloperClient::get_tools();
+        let full = counter.count_tokens_for_tools(&tools);
+        let analysis = tools.iter().find(|tool| tool.name == "analyze").unwrap();
+        let single = counter.count_tokens_for_tools(std::slice::from_ref(analysis));
+        let raw = counter.count_tokens(&source);
+        let selected = counter.count_tokens(&report.to_string());
+        println!("developer_schema={full} analyze_schema={single} raw={raw} selected={selected}");
+        assert!(single < full);
+        assert!(selected + single < raw);
+    }
+
+    #[tokio::test]
+    async fn analyze_uses_saved_roots_and_checks_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("src");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("lib.rs"),
+            "fn work() {}\n// work()\nfn caller() { work(); }\n",
+        )
+        .unwrap();
+        fs::write(root.join(".env"), "work=secret").unwrap();
+        fs::write(root.join(".gitignore"), "ignored.rs\n").unwrap();
+        fs::write(root.join("ignored.rs"), "fn work() {}").unwrap();
+        let context = test_context(dir.path().join("data"));
+        let session = context
+            .session_manager
+            .create_session(
+                root.clone(),
+                "analysis".into(),
+                crate::session::SessionType::User,
+                crate::config::GoslingMode::default(),
+            )
+            .await
+            .unwrap();
+        let ctx = ToolCallContext::new(session.id, Some(dir.path().into()), None);
+        let client = DeveloperClient::new(context).unwrap();
+        let query = |args| client.call_tool(&ctx, "analyze", Some(args), CancellationToken::new());
+        let output = query(object!({"operation":"trace_callers","query":"work"}))
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_str(first_text(&output)).unwrap();
+        let anchors = report["anchors"].as_array().unwrap();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0]["line"], 3);
+        assert_eq!(anchors[0]["enclosing_symbol"], "caller");
+        let hash = &anchors[0]["content_sha256"];
+        fs::write(root.join("lib.rs"), "fn renamed() {}").unwrap();
+        let stale = query(object!({
+            "operation":"locate_symbol", "query":"work", "path":"lib.rs",
+            "expected_content_sha256":hash
+        }))
+        .await
+        .unwrap();
+        assert_eq!(stale.is_error, Some(true));
+        let outside = query(object!({"operation":"locate_symbol","query":"work","path":"../"}))
+            .await
+            .unwrap();
+        assert_eq!(outside.is_error, Some(true));
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let result = client
+            .call_tool(
+                &ctx,
+                "analyze",
+                Some(object!({"operation":"locate_symbol","query":"work"})),
+                cancelled,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
     }
 
     #[tokio::test]

@@ -1080,6 +1080,14 @@ impl SessionManager {
             .await
     }
 
+    pub(crate) async fn recoverable_output(
+        &self,
+        lineage: &[String],
+        message_id: &str,
+    ) -> Result<Option<String>> {
+        self.storage.recoverable_output(lineage, message_id).await
+    }
+
     pub async fn recover_tool_operations(&self, session_id: &str) -> Result<usize> {
         self.storage.recover_tool_operations(session_id).await
     }

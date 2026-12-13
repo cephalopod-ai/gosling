@@ -23,19 +23,18 @@ const SUMMARIZER_MODES: SummarizerModeOption[] = [
   {
     key: 'off',
     label: 'Off',
-    description: 'Disabled; no summarizer runs, no memory writes (default, zero cost).',
+    description: 'Disabled by default. No summarizer requests or writes.',
   },
   {
     key: 'shadow',
     label: 'Shadow',
-    description:
-      'Observe only; logs the digest and would-be memory writes without changing what the model sees or writing to disk.',
+    description: 'Run the summarizer without saving summaries or facts or changing model input.',
   },
   {
     key: 'on',
     label: 'On',
     description:
-      'Active; real summaries replace truncation and facts are written to memories.jsonl for durable recall.',
+      'Save summaries and facts in this session. Context Manager shadow mode prevents writes. Repository instructions stay unchanged.',
   },
 ];
 
