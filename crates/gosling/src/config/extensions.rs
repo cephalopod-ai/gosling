@@ -243,6 +243,7 @@ pub fn set_extension(entry: ExtensionEntry) -> anyhow::Result<()> {
 }
 
 pub(crate) const HEADER_FIELD_PREFIX: &str = "GOSLING_HTTP_HEADER_";
+pub(crate) const HEADER_TEMPLATE_PREFIX: &str = "GOSLING_HTTP_HEADER_TEMPLATE_";
 
 fn protect_http_headers(
     headers: &mut std::collections::HashMap<String, String>,
@@ -269,10 +270,15 @@ fn protect_http_headers(
         }) {
             continue;
         }
-        let key = format!(
-            "{HEADER_FIELD_PREFIX}{}",
-            blake3::hash(normalized.as_bytes()).to_hex()[..20].to_ascii_uppercase()
-        );
+        // Protect any literal parts of a template, but resolve its references
+        // at connection time so rotated or session-scoped values still work.
+        let prefix = if crate::agents::extension_manager::has_env_reference(value) {
+            HEADER_TEMPLATE_PREFIX
+        } else {
+            HEADER_FIELD_PREFIX
+        };
+        let digest = blake3::hash(normalized.as_bytes()).to_hex();
+        let key = format!("{prefix}{:.20}", digest.as_str()).to_ascii_uppercase();
         anyhow::ensure!(
             !updates.iter().any(|(field, _)| field == &key),
             "Replace the header or its saved value, not both"
@@ -287,11 +293,91 @@ fn protect_http_headers(
 }
 
 pub fn set_extension_with_secrets(
+    entry: ExtensionEntry,
+    secret_updates: &[(String, Value)],
+) -> anyhow::Result<()> {
+    let _guard = lock_extension_mutations();
+    let _file_guard = Config::global().lock_extension_transaction()?;
+    save_extension_locked(entry, secret_updates)
+}
+
+pub(crate) fn set_extension_from_acp(
     mut entry: ExtensionEntry,
     secret_updates: &[(String, Value)],
 ) -> anyhow::Result<()> {
     let _guard = lock_extension_mutations();
     let _file_guard = Config::global().lock_extension_transaction()?;
+    if let Some(previous) = get_extensions_map().shift_remove(&entry.config.key()) {
+        preserve_acp_settings(&mut entry, previous, secret_updates)?;
+    }
+    save_extension_locked(entry, secret_updates)
+}
+
+// ACP omits folder restrictions, stdio cwd and inline values. An editor
+// round trip must neither erase them nor forward them to a different server.
+fn preserve_acp_settings(
+    entry: &mut ExtensionEntry,
+    previous: ExtensionEntry,
+    updates: &[(String, Value)],
+) -> anyhow::Result<()> {
+    entry.activation_paths = previous.activation_paths;
+    let (envs, saved) = match (&mut entry.config, previous.config) {
+        (
+            ExtensionConfig::Stdio {
+                cmd,
+                args,
+                cwd,
+                envs,
+                ..
+            },
+            ExtensionConfig::Stdio {
+                cmd: old_cmd,
+                args: old_args,
+                cwd: old_cwd,
+                envs: saved,
+                ..
+            },
+        ) if *cmd == old_cmd && *args == old_args => {
+            *cwd = old_cwd;
+            (envs, saved)
+        }
+        (
+            ExtensionConfig::StreamableHttp {
+                uri,
+                socket,
+                client_id,
+                envs,
+                ..
+            },
+            ExtensionConfig::StreamableHttp {
+                uri: old_uri,
+                socket: old_socket,
+                client_id: old_client,
+                envs: saved,
+                ..
+            },
+        ) if *uri == old_uri && *socket == old_socket && *client_id == old_client => (envs, saved),
+        (_, ExtensionConfig::Stdio { envs, .. } | ExtensionConfig::StreamableHttp { envs, .. }) => {
+            anyhow::ensure!(
+                envs.get_env().is_empty(),
+                "Remove inline variables before changing the extension destination"
+            );
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
+    let mut values = saved.get_env();
+    for (key, _) in updates {
+        values.remove(key);
+    }
+    *envs = crate::agents::extension::Envs::new(values);
+    Ok(())
+}
+
+fn save_extension_locked(
+    mut entry: ExtensionEntry,
+    secret_updates: &[(String, Value)],
+) -> anyhow::Result<()> {
     let mut updates = secret_updates.to_vec();
     if let ExtensionConfig::StreamableHttp {
         headers, env_keys, ..
@@ -351,7 +437,11 @@ fn set_extension_with_secrets_and_config(
 
     let persisted = get_extensions_map_with_config(config)
         .get(&key)
-        .is_some_and(|saved| saved.enabled == entry.enabled && saved.config == entry.config);
+        .is_some_and(|saved| {
+            saved.enabled == entry.enabled
+                && saved.activation_paths == entry.activation_paths
+                && saved.config == entry.config
+        });
     if persisted {
         return Ok(());
     }
@@ -908,6 +998,7 @@ extensions:
         let mut updates = Vec::new();
         protect_http_headers(&mut headers, &mut keys, &mut updates).unwrap();
         assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, "GOSLING_HTTP_HEADER_36072E4B746EA9B3295B");
         assert_eq!(updates[0].1, "Bearer fixture-private");
         assert!(!serde_json::to_string(&headers)
             .unwrap()
@@ -959,6 +1050,103 @@ extensions:
                 bundled: None,
                 available_tools: Vec::new(),
             },
+        }
+    }
+
+    #[test]
+    fn credential_edit_keeps_settings_absent_from_the_acp_form() {
+        let (config, _config_file, _secrets_file) = test_config("extensions: {}\n");
+        let mut original = stdio_entry("project", &["TOKEN"]);
+        original.activation_paths = Some(vec!["/project".into()]);
+        let ExtensionConfig::Stdio { cwd, envs, .. } = &mut original.config else {
+            unreachable!()
+        };
+        *cwd = Some("/project/subdir".into());
+        *envs = crate::agents::extension::Envs::new(std::collections::HashMap::from([
+            ("MODE".into(), "local".into()),
+            ("TOKEN".into(), "old".into()),
+        ]));
+        set_extension_with_config(&config, original).unwrap();
+        let mut edit = stdio_entry("project", &["TOKEN"]);
+        let updates = [("TOKEN".to_string(), Value::String("new".into()))];
+        let previous = get_extensions_map_with_config(&config)
+            .shift_remove("project")
+            .unwrap();
+        let mut moved = edit.clone();
+        moved.config = moved.config.with_args(["--different"]);
+        assert!(preserve_acp_settings(&mut moved, previous.clone(), &updates).is_err());
+        preserve_acp_settings(&mut edit, previous, &updates).unwrap();
+        set_extension_with_secrets_and_config(&config, edit, &updates).unwrap();
+        let saved = get_extensions_map_with_config(&config)
+            .shift_remove("project")
+            .unwrap();
+        assert!(!saved.is_active_for_cwd(Path::new("/elsewhere")));
+        let ExtensionConfig::Stdio { cwd, envs, .. } = saved.config else {
+            unreachable!()
+        };
+        assert_eq!(cwd.as_deref(), Some("/project/subdir"));
+        assert_eq!(envs.get_env()["MODE"], "local");
+        assert!(!envs.get_env().contains_key("TOKEN"));
+        assert_eq!(
+            config.all_secrets().unwrap()[&extension_secret_key("project", "TOKEN")],
+            "new"
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_header_templates_resolve_declared_fields_once() {
+        let (config, _config_file, _secrets_file) = test_config("extensions: {}\n");
+        let mut http =
+            ExtensionConfig::streamable_http("example", "https://example.test", "", 5u64);
+        let ExtensionConfig::StreamableHttp {
+            headers, env_keys, ..
+        } = &mut http
+        else {
+            unreachable!()
+        };
+        headers.insert(
+            "Authorization".into(),
+            "Bearer ${ TEST_HEADER_TOKEN }".into(),
+        );
+        headers.insert(
+            "X-Key".into(),
+            "private-prefix $TEST_HEADER_PART:${TEST_HEADER_TOKEN}".into(),
+        );
+        env_keys.extend(["TEST_HEADER_TOKEN".into(), "TEST_HEADER_PART".into()]);
+        let mut updates = vec![
+            (
+                "TEST_HEADER_TOKEN".to_string(),
+                Value::String("value$TEST_HEADER_PART".into()),
+            ),
+            ("TEST_HEADER_PART".to_string(), Value::String("one".into())),
+        ];
+        protect_http_headers(headers, env_keys, &mut updates).unwrap();
+        assert!(!serde_json::to_string(headers)
+            .unwrap()
+            .contains("private-prefix"));
+        let entry = ExtensionEntry {
+            enabled: true,
+            activation_paths: None,
+            config: http,
+        };
+        set_extension_with_secrets_and_config(&config, entry, &updates).unwrap();
+        for other in ["one", "two"] {
+            config
+                .set_secret(&extension_secret_key("example", "TEST_HEADER_PART"), &other)
+                .unwrap();
+            let saved = get_extensions_map_with_config(&config)
+                .shift_remove("example")
+                .unwrap();
+            let ExtensionConfig::StreamableHttp { headers, .. } =
+                saved.config.resolve(&config).await.unwrap()
+            else {
+                unreachable!()
+            };
+            assert_eq!(headers["Authorization"], "Bearer value$TEST_HEADER_PART");
+            assert_eq!(
+                headers["X-Key"],
+                format!("private-prefix {other}:value$TEST_HEADER_PART")
+            );
         }
     }
 

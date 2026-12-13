@@ -573,7 +573,9 @@ impl ExtensionConfig {
     }
 
     pub async fn resolve(self, config: &Config) -> ExtensionResult<Self> {
-        use crate::agents::extension_manager::{merge_environments, substitute_env_vars};
+        use crate::agents::extension_manager::{
+            merge_environments, resolve_http_header, substitute_env_vars,
+        };
 
         match self {
             Self::Stdio {
@@ -620,10 +622,7 @@ impl ExtensionConfig {
                 let merged = merge_environments(&envs, &env_keys, &name, config).await?;
                 let headers = headers
                     .into_iter()
-                    .map(|(k, v)| {
-                        let v = substitute_env_vars(&v, &merged);
-                        (k, v)
-                    })
+                    .map(|(k, v)| (k, resolve_http_header(&v, &merged, &[])))
                     .collect();
                 let socket = socket.map(|s| substitute_env_vars(&s, &merged));
                 let client_id = client_id.map(|value| substitute_env_vars(&value, &merged));

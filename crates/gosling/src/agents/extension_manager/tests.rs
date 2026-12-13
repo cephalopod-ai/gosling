@@ -140,7 +140,7 @@ impl ExtensionManager {
         };
         let extension = Extension::new(
             config.clone(),
-            config.clone(),
+            Some(config),
             client,
             None,
             None,
@@ -958,6 +958,27 @@ async fn test_substitute_env_vars_no_recursive_expansion() {
 
     let result = substitute_env_vars("$TOKEN", &env_map);
     assert_eq!(result, "abc$KEY");
+}
+
+#[test]
+fn scoped_header_override_is_literal_even_when_it_replaces_a_template() {
+    let key = format!(
+        "{}1234567890ABCDEF1234",
+        crate::config::extensions::HEADER_TEMPLATE_PREFIX
+    );
+    let reference = format!("${{{key}}}");
+    let values = HashMap::from([
+        (key.clone(), "token$PART".to_owned()),
+        ("PART".to_owned(), "fixture".to_owned()),
+    ]);
+    assert_eq!(
+        resolve_http_header(&reference, &values, &[]),
+        "tokenfixture"
+    );
+    assert_eq!(
+        resolve_http_header(&reference, &values, &[key]),
+        "token$PART"
+    );
 }
 
 #[test]
@@ -2447,6 +2468,75 @@ fn initialize_errors_without_a_transport_cause_keep_their_message() {
         error.to_string(),
         "failed to initialize MCP client: connection closed: initialize response"
     );
+}
+
+#[tokio::test]
+async fn returning_to_app_defaults_replaces_the_scoped_oauth_client_once() {
+    use crate::authentication::{extension_destination, SESSION_AUTHENTICATION_KEY};
+    use serde_json::json;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = request.body_json().unwrap();
+            if body["method"] == "notifications/initialized" {
+                return ResponseTemplate::new(202);
+            }
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": body["id"],
+                "result": {
+                    "protocolVersion": "2025-03-26", "capabilities": {},
+                    "serverInfo": {"name": "fixture", "version": "1"}
+                }
+            }))
+        })
+        .mount(&server)
+        .await;
+    let dir = tempdir().unwrap();
+    let manager = Arc::new(ExtensionManager::new_without_provider(dir.path().into()));
+    let sessions = &manager.context.session_manager;
+    let session = sessions
+        .create_session(
+            dir.path().into(),
+            "fixture".into(),
+            crate::session::SessionType::User,
+            crate::config::GoslingMode::default(),
+        )
+        .await
+        .unwrap();
+    let config = ExtensionConfig::streamable_http("fixture", &server.uri(), "", 5u64);
+    let scoped = json!({"extensions": {"fixture": {
+        "credentialNamespace": uuid::Uuid::now_v7().to_string(),
+        "destination": extension_destination(&config, dir.path()).unwrap()
+    }}});
+    let start = || {
+        manager.add_extension(
+            config.clone(),
+            Some(dir.path().into()),
+            None,
+            Some(&session.id),
+        )
+    };
+    sessions
+        .merge_extension_state(&session.id, SESSION_AUTHENTICATION_KEY, scoped)
+        .await
+        .unwrap();
+    start().await.unwrap();
+    sessions
+        .merge_extension_state(&session.id, SESSION_AUTHENTICATION_KEY, json!({}))
+        .await
+        .unwrap();
+    start().await.unwrap();
+    start().await.unwrap();
+    manager.shutdown().await;
+    let requests = server.received_requests().await.unwrap();
+    let initializations = requests
+        .iter()
+        .filter_map(|r| r.body_json::<Value>().ok())
+        .filter(|body| body["method"] == "initialize")
+        .count();
+    assert_eq!(initializations, 2);
 }
 
 #[tokio::test]

@@ -356,6 +356,17 @@ export default function ExtensionModal({
           initialData.socket !== formData.socket);
       if (
         changedDestination &&
+        formData.type === 'streamable_http' &&
+        initialData.client_secret_key &&
+        !envVars.some((field) => field.key === initialData.client_secret_key && field.isEdited)
+      ) {
+        setSaveError(
+          `The name or destination changed. Enter a new OAuth client secret in the ${initialData.client_secret_key} variable before saving.`
+        );
+        return;
+      }
+      if (
+        changedDestination &&
         (envVars.some((field) => !field.isEdited || initialData.envVars.includes(field)) ||
           headers.some(
             (header) =>

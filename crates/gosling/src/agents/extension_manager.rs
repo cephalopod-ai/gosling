@@ -76,8 +76,10 @@ mod lifecycle;
 pub use environment::extension_secret_available;
 use environment::resolve_static_oauth_client;
 pub(crate) use environment::resolve_static_oauth_client as authentication_static_client;
+pub(crate) use environment::{
+    has_env_reference, merge_environments, resolve_http_header, substitute_env_vars,
+};
 pub(crate) use environment::{merge_authenticated_environments, GoslingOwnedSecrets};
-pub(crate) use environment::{merge_environments, substitute_env_vars};
 
 use child_process::{
     apply_minimal_child_environment, apply_minimal_docker_client_environment, child_process_client,
@@ -184,11 +186,9 @@ impl ExtensionTimeouts {
 
 struct Extension {
     pub config: ExtensionConfig,
-    /// Resolved config snapshot (with secrets from keyring substituted)
-    /// captured at client-creation time. Used to detect secret rotation
-    /// without re-reading the keyring on every comparison. Only held in
-    /// memory — never serialized to disk.
-    resolved_config: ExtensionConfig,
+    /// Only app-default clients have a reusable, in-memory snapshot. A scoped
+    /// OAuth client can have identical settings but a different token store.
+    resolved_config: Option<ExtensionConfig>,
 
     client: McpClientBox,
     server_info: Option<ServerInfo>,
@@ -204,7 +204,7 @@ struct Extension {
 impl Extension {
     fn new(
         config: ExtensionConfig,
-        resolved_config: ExtensionConfig,
+        resolved_config: Option<ExtensionConfig>,
         client: McpClientBox,
         server_info: Option<ServerInfo>,
         temp_dir: Option<OwnedTempDir>,
@@ -464,9 +464,9 @@ impl ExtensionManager {
         // detect secret rotation where only keyring values changed). Only skip
         // restart if both match.
         let resolved_config = if auth_binding.credential_namespace.is_some() {
-            config.clone()
+            None
         } else {
-            config.clone().resolve(Config::global()).await?
+            Some(config.clone().resolve(Config::global()).await?)
         };
 
         let _lifecycle_guard = self.lifecycle_lock.lock().await;
@@ -474,7 +474,7 @@ impl ExtensionManager {
         let stopped_docker_extension = {
             let mut extensions = self.extensions.lock().await;
             if let Some(existing) = extensions.get(&sanitized_name) {
-                if auth_binding.credential_namespace.is_none()
+                if resolved_config.is_some()
                     && existing.config == config
                     && existing.resolved_config == resolved_config
                 {
@@ -537,7 +537,12 @@ impl ExtensionManager {
                 let resolved_uri = substitute_env_vars(uri, &all_envs);
                 let resolved_headers = headers
                     .iter()
-                    .map(|(k, v)| (k.clone(), substitute_env_vars(v, &all_envs)))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            resolve_http_header(v, &all_envs, &auth_binding.secret_fields),
+                        )
+                    })
                     .collect();
                 let resolved_socket = socket.as_ref().map(|s| substitute_env_vars(s, &all_envs));
                 let static_oauth_client = resolve_static_oauth_client(
