@@ -1133,33 +1133,55 @@ pub async fn auto_compact_reduction_budget(
     Ok(Some(usage.current_tokens.saturating_sub(target_tokens)))
 }
 
+// Both reduction paths act by ID across the whole transcript. Only an
+// unambiguous request followed by one successful response can be reduced.
+fn successful_tool_pairs(messages: &[Message], standalone: bool) -> HashSet<&str> {
+    let mut requests = HashSet::new();
+    let mut paired = HashSet::new();
+    let mut excluded = HashSet::new();
+    for message in messages {
+        let eligible = message.is_agent_visible()
+            && !message.metadata.imported_untrusted
+            && (!standalone || message.content.len() == 1);
+        for content in &message.content {
+            match content {
+                MessageContent::ToolRequest(request) => {
+                    let id = request.id.as_str();
+                    if !eligible || request.tool_call.is_err() || !requests.insert(id) {
+                        excluded.insert(id);
+                    }
+                }
+                MessageContent::ToolResponse(response) => {
+                    let id = response.id.as_str();
+                    if !eligible
+                        || !requests.contains(id)
+                        || observation::outcome(response) != observation::Outcome::Succeeded
+                        || !paired.insert(id)
+                    {
+                        excluded.insert(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    paired.retain(|id| !excluded.contains(id));
+    paired
+}
+
 fn filter_tool_pairs(messages: &[Message], remove_percent: u32) -> Vec<Message> {
     if remove_percent == 0 {
         return messages.to_vec();
     }
 
-    let response_ids: HashSet<&str> = messages
+    let response_ids = successful_tool_pairs(messages, false);
+    let matched_ids: Vec<_> = messages
         .iter()
         .flat_map(|message| &message.content)
-        .filter_map(|content| match content {
-            MessageContent::ToolResponse(response)
-                if observation::outcome(response) == observation::Outcome::Succeeded =>
-            {
-                Some(response.id.as_str())
-            }
-            _ => None,
-        })
+        .filter_map(MessageContent::as_tool_request)
+        .map(|request| request.id.as_str())
+        .filter(|id| response_ids.contains(id))
         .collect();
-    let mut matched_ids = Vec::new();
-    for content in messages.iter().flat_map(|message| &message.content) {
-        if let MessageContent::ToolRequest(request) = content {
-            if response_ids.contains(request.id.as_str())
-                && !matched_ids.iter().any(|id| id == &request.id)
-            {
-                matched_ids.push(request.id.clone());
-            }
-        }
-    }
 
     if matched_ids.is_empty() {
         return messages.to_vec();
@@ -1174,7 +1196,7 @@ fn filter_tool_pairs(messages: &[Message], remove_percent: u32) -> Vec<Message> 
     candidate_order.sort_by_key(|&i| (i.abs_diff(middle), i));
     let ids_to_remove: HashSet<&str> = candidate_order[..num_to_remove]
         .iter()
-        .map(|&i| matched_ids[i].as_str())
+        .map(|&i| matched_ids[i])
         .collect();
 
     messages
@@ -1638,18 +1660,6 @@ pub fn tool_ids_to_summarize(
     let messages = conversation.messages();
 
     let mut tool_call_ids: Vec<String> = Vec::new();
-    let successful: HashSet<_> = messages
-        .iter()
-        .filter(|m| m.is_agent_visible() && !m.metadata.imported_untrusted)
-        .filter_map(|m| match m.content.as_slice() {
-            [MessageContent::ToolResponse(r)]
-                if observation::outcome(r) == observation::Outcome::Succeeded =>
-            {
-                Some(r.id.as_str())
-            }
-            _ => None,
-        })
-        .collect();
 
     for msg in messages.iter() {
         if !msg.is_agent_visible() {
@@ -1670,18 +1680,11 @@ pub fn tool_ids_to_summarize(
     }
 
     // A single response must never hide a shared request or its sibling calls.
-    let standalone: HashSet<_> = messages
-        .iter()
-        .filter(|m| m.is_agent_visible() && !m.metadata.imported_untrusted)
-        .filter_map(|m| match m.content.as_slice() {
-            [MessageContent::ToolRequest(r)] => Some(r.id.as_str()),
-            _ => None,
-        })
-        .collect();
+    let successful = successful_tool_pairs(messages, true);
     tool_call_ids
         .into_iter()
         .take(eligible)
-        .filter(|id| successful.contains(id.as_str()) && standalone.contains(id.as_str()))
+        .filter(|id| successful.contains(id.as_str()))
         .take(TOOLCALL_SUMMARIZATION_BATCH_SIZE)
         .collect()
 }
@@ -2502,6 +2505,32 @@ mod tests {
                     .any(|c| matches!(c, MessageContent::ToolResponse(_)))
             })
             .count()
+    }
+
+    #[test]
+    fn reused_tool_ids_never_discard_failed_or_protected_exchanges() {
+        let mut messages = create_tool_pair("reused", "ok", "read_file", "content");
+        for i in 0..12 {
+            messages.extend(create_tool_pair(
+                &format!("call{i}"),
+                &format!("resp{i}"),
+                "read_file",
+                "other",
+            ));
+        }
+        messages.push(
+            Message::assistant()
+                .with_tool_request("reused", Ok(CallToolRequestParams::new("shell"))),
+        );
+        messages.push(
+            Message::user()
+                .with_tool_response("reused", Ok(rmcp::model::CallToolResult::error(vec![]))),
+        );
+        let filtered = filter_tool_pairs(&messages, 100);
+        let ids = tool_ids_to_summarize(&Conversation::new_unvalidated(messages), 0, 1);
+        assert!(!ids.is_empty());
+        assert!(!ids.iter().any(|id| id == "reused"));
+        assert_eq!(tool_response_count(&filtered), 2);
     }
 
     #[test]

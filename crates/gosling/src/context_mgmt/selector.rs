@@ -36,6 +36,10 @@ fn align_exchanges(blocks: &mut [ContextBlock], scope: &str) {
             if super::is_turn_start(request) || has_tool_content(request) {
                 previous = None;
             }
+            // A noncontiguous response may answer a request retained as unresolved.
+            if request.is_tool_response() {
+                blocks[pos].priority = ContextPriority::Required;
+            }
             pos += 1;
             continue;
         }
@@ -144,7 +148,7 @@ pub(super) fn classify_scoped(
     let last_pos = indexed.len() - 1;
     let required_start = indexed
         .iter()
-        .rposition(|m| super::is_turn_start(m))
+        .rposition(|m| super::is_turn_start(m) && !m.metadata.steer)
         .unwrap_or(last_pos);
 
     let long_tool_output_threshold = long_tool_output_threshold_for(context_limit);
@@ -287,6 +291,44 @@ mod tests {
         let blocks = classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT);
 
         assert!(blocks
+            .iter()
+            .all(|b| b.priority == ContextPriority::Required));
+    }
+
+    #[tokio::test]
+    async fn mid_turn_steer_keeps_the_original_prompt_and_checks_required() {
+        let tc = counter().await;
+        let messages = vec![
+            Message::user().with_text("check this"),
+            Message::assistant().with_tool_request("a", Ok(CallToolRequestParams::new("search"))),
+            Message::user()
+                .with_tool_response("a", Ok(rmcp::model::CallToolResult::success(vec![]))),
+            Message::user().with_text("also check this").with_steer(),
+        ];
+        assert!(classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT)
+            .iter()
+            .all(|b| b.priority == ContextPriority::Required));
+    }
+
+    #[tokio::test]
+    async fn mixed_historical_response_stays_with_its_retained_request() {
+        let tc = counter().await;
+        let messages = vec![
+            Message::user().with_text("look it up"),
+            Message::assistant().with_tool_request("a", Ok(CallToolRequestParams::new("search"))),
+            Message::user()
+                .with_tool_response(
+                    "a",
+                    Ok(rmcp::model::CallToolResult::success(vec![
+                        rmcp::model::Content::text("data ".repeat(2000)),
+                    ])),
+                )
+                .with_text("now compare the results"),
+            Message::assistant().with_text("comparing"),
+            Message::user().with_text("next task"),
+        ];
+        let blocks = classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT);
+        assert!(blocks[1..3]
             .iter()
             .all(|b| b.priority == ContextPriority::Required));
     }

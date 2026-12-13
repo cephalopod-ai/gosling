@@ -481,6 +481,9 @@ fn rolling_summary_prompt(summary: Option<&SessionSummary>, rows: &[(i64, Messag
     );
     rendered.push_str("\n\nNew messages:\n");
     for (row_id, message) in rows {
+        if !message.is_agent_visible() {
+            continue;
+        }
         let role = match message.role {
             rmcp::model::Role::User => "user",
             rmcp::model::Role::Assistant => "assistant",
@@ -490,7 +493,7 @@ fn rolling_summary_prompt(summary: Option<&SessionSummary>, rows: &[(i64, Messag
             message.agent_visible_content().as_concat_text()
         ));
     }
-    rendered
+    gosling_providers::secret_redaction::redact_secrets(&rendered)
 }
 
 fn source_hash_for_summary_chunk(
@@ -556,6 +559,23 @@ mod tests {
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn rollup_excludes_hidden_messages_and_redacts_credentials() {
+        let rows = [
+            (
+                1,
+                Message::user()
+                    .with_text("private note")
+                    .with_visibility(true, false),
+            ),
+            (2, Message::user().with_text("keep this password=hunter2")),
+        ];
+        let prompt = rolling_summary_prompt(None, &rows);
+        assert!(prompt.contains("keep this"));
+        assert!(!prompt.contains("private note"));
+        assert!(!prompt.contains("hunter2"));
+    }
 
     // The cache is process-lifetime and was insert-only, so a long-running
     // server grew it without limit (MEM-GSL-001). Exercised on a local
