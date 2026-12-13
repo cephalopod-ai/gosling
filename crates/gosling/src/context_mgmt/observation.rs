@@ -161,7 +161,12 @@ fn excerpt(response: &ToolResponse) -> String {
 
 pub(super) fn reference(message: &Message) -> Option<&str> {
     message.id.as_deref().filter(|id| {
-        !message.metadata.imported_untrusted
+        message.is_user_visible()
+            && !message.metadata.imported_untrusted
+            && matches!(
+                message.content.as_slice(),
+                [MessageContent::ToolResponse(_)]
+            )
             && !id.is_empty()
             && id.len() <= 128
             && id
@@ -202,7 +207,7 @@ pub(crate) fn diagnostics<'a>(messages: impl Iterator<Item = &'a Message>, limit
                     let adjacent = adjacent_failure;
                     adjacent_failure = status != Outcome::Succeeded;
                     if status == Outcome::Succeeded {
-                        if let Some(id) = reference(msg).filter(|_| msg.content.len() == 1) {
+                        if let Some(id) = reference(msg) {
                             if successes.len() == 4 {
                                 successes.pop_front();
                             }
@@ -312,6 +317,25 @@ mod tests {
             );
             assert_eq!(serde_json::to_value(record).unwrap()["version"], 1);
         }
+    }
+
+    #[test]
+    fn parallel_failures_do_not_reuse_a_merged_message_id() {
+        let messages = [
+            Message::assistant()
+                .with_tool_request("a", Ok(CallToolRequestParams::new("build")))
+                .with_tool_request("b", Ok(CallToolRequestParams::new("lint"))),
+            Message::user()
+                .with_id("out-a")
+                .with_tool_response("a", Ok(CallToolResult::success(vec![])))
+                .with_tool_response(
+                    "b",
+                    Ok(CallToolResult::error(vec![Content::text("lint issue")])),
+                ),
+        ];
+        let report = diagnostics(messages.iter(), 2048);
+        assert!(report.contains("lint issue"));
+        assert!(!report.contains("message_id=out-a"));
     }
 
     #[test]

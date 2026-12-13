@@ -9,7 +9,7 @@ use crate::session::Session;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
-use gosling_providers::secret_redaction::redact_secrets;
+use gosling_providers::secret_redaction::{redact_secrets, REDACTED, SECRET_PATTERNS};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -393,6 +393,29 @@ impl WorkspaceReadScope {
         request: &ReadTextRequest,
         cancel: &CancellationToken,
     ) -> Result<(String, String, bool), WorkspaceAccessError> {
+        self.read_redacted(request, cancel, |text| {
+            // A multiline credential must not shift the source lines of later anchors.
+            let mut source = text.to_owned();
+            for (_, pattern) in SECRET_PATTERNS.iter() {
+                if pattern.is_match(&source) {
+                    source = pattern
+                        .replace_all(&source, |captures: &regex::Captures<'_>| {
+                            let lines = captures[0].matches('\n').count();
+                            format!("{REDACTED}{}", "\n".repeat(lines))
+                        })
+                        .into_owned();
+                }
+            }
+            source
+        })
+    }
+
+    fn read_redacted(
+        &self,
+        request: &ReadTextRequest,
+        cancel: &CancellationToken,
+        redact: impl FnOnce(&str) -> String,
+    ) -> Result<(String, String, bool), WorkspaceAccessError> {
         let root = self.root(&request.root_id)?;
         let path = validate_relative_path(&request.path)?;
         if path.segments.is_empty() {
@@ -418,7 +441,7 @@ impl WorkspaceReadScope {
         {
             return Err(WorkspaceAccessError::StaleContent);
         }
-        let redacted_text = redact_secrets(text);
+        let redacted_text = redact(text);
         let redacted = redacted_text != text;
         Ok((redacted_text, content_sha256, redacted))
     }
@@ -428,7 +451,8 @@ impl WorkspaceReadScope {
         request: ReadTextRequest,
         cancel: &CancellationToken,
     ) -> Result<ReadTextResult, WorkspaceAccessError> {
-        let (redacted_text, content_sha256, redacted) = self.read_source(&request, cancel)?;
+        let (redacted_text, content_sha256, redacted) =
+            self.read_redacted(&request, cancel, redact_secrets)?;
         let total_chars = redacted_text.chars().count();
         let offset = request.offset_chars.unwrap_or(0);
         if offset > total_chars {

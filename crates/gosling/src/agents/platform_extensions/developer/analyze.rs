@@ -114,7 +114,10 @@ fn classify<'a>(
         return Some(result);
     };
     let mut node = tree.root_node().descendant_for_byte_range(start, end)?;
-    if node.kind().ends_with("identifier") && node.byte_range() == (start..end) {
+    if node.kind().ends_with("identifier") {
+        if node.byte_range() != (start..end) {
+            return None;
+        }
         result.kind = "reference_candidate";
     }
     loop {
@@ -331,6 +334,9 @@ pub(super) fn analyze(
         )?;
         report.scanned_files = found.scanned_files;
         report.partial = found.partial;
+        if found.skipped.oversized > 0 {
+            report.limits.push("file_size".into());
+        }
         report
             .limits
             .extend(found.truncation_reasons.iter().map(|r| format!("{r:?}")));
@@ -365,7 +371,11 @@ pub(super) fn analyze(
             report.limits.push("bytes".into());
             break;
         }
-        let tree = parse(&path, &text, &stop)?;
+        let tree = if issue {
+            None
+        } else {
+            parse(&path, &text, &stop)?
+        };
         if tree.as_ref().is_some_and(|t| t.root_node().has_error()) || redacted {
             report.limits.push("partial_syntax".into());
         }
@@ -431,7 +441,7 @@ pub(super) fn analyze(
                 if issue {
                     score += matcher.find_iter(line).take(8).count() * 10;
                 }
-                let excerpt = line.trim().chars().take(240).collect();
+                let excerpt = match_excerpt(line, &hit);
                 report.anchors.push(Anchor {
                     path: path.clone(),
                     line: idx + 1,
@@ -478,9 +488,103 @@ pub(super) fn analyze(
     Ok(report)
 }
 
+fn match_excerpt(line: &str, hit: &regex::Match<'_>) -> String {
+    const WIDTH: usize = 240;
+    let before = line.get(..hit.start()).expect("regex match boundary");
+    let context = WIDTH
+        .saturating_sub(hit.as_str().chars().count())
+        .min(WIDTH / 3);
+    let start = before
+        .char_indices()
+        .rev()
+        .nth(context)
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    line.get(start..)
+        .expect("character boundary")
+        .trim()
+        .chars()
+        .take(WIDTH)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_anchors_survive_redaction_and_long_unicode_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = WorkspaceReadScope::from_session(&crate::session::Session {
+            working_dir: dir.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            format!(
+                "-----BEGIN PRIVATE KEY-----\nprivate body\n-----END PRIVATE KEY-----\n{}needle\n",
+                "é".repeat(400)
+            ),
+        )
+        .unwrap();
+        let run = |query: &str| {
+            analyze(
+                &scope,
+                Params {
+                    operation: Operation::LocateIssue,
+                    query: query.into(),
+                    path: "notes.txt".into(),
+                    root_id: None,
+                    max_results: None,
+                    expected_content_sha256: None,
+                },
+                &CancellationToken::new(),
+            )
+            .unwrap()
+        };
+        let report = run("needle");
+        let anchor = &report.anchors[0];
+        assert_eq!((anchor.line, anchor.end_line), (4, 4));
+        assert!(anchor.excerpt.contains("needle"));
+        assert!(anchor.excerpt.chars().count() <= 240);
+        assert!(run("body").anchors.is_empty());
+        std::fs::write(dir.path().join("notes.txt"), "x".repeat(1024 * 1024 + 1)).unwrap();
+        let skipped = run("needle");
+        assert!(skipped.partial && skipped.limits.iter().any(|s| s == "file_size"));
+    }
+
+    #[test]
+    fn syntax_queries_ignore_partial_imports_and_find_issue_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "use crate::checkAgain;\n// broken behavior\n",
+        )
+        .unwrap();
+        let scope = WorkspaceReadScope::from_session(&crate::session::Session {
+            working_dir: dir.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let run = |operation, query: &str| {
+            analyze(
+                &scope,
+                Params {
+                    operation,
+                    query: query.into(),
+                    path: "lib.rs".into(),
+                    root_id: None,
+                    max_results: None,
+                    expected_content_sha256: None,
+                },
+                &CancellationToken::new(),
+            )
+            .unwrap()
+        };
+        assert!(run(Operation::FindReferences, "check").anchors.is_empty());
+        assert_eq!(run(Operation::LocateIssue, "broken").anchors[0].line, 2);
+    }
+
     #[test]
     fn analyze_bounds_results_and_respects_unicode_ranges() {
         let dir = tempfile::tempdir().unwrap();
