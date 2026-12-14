@@ -25,7 +25,8 @@ pub(crate) use plan_storage::NATIVE_PLAN_HISTORY_KEY;
 use plan_storage::{NativePlanHistoryV1, PlanHistorySelection};
 pub(crate) use session_leases::{LocalTurnClaim, SessionTurnLease};
 pub(crate) use skill_admission_storage::SkillScopeGate;
-pub(crate) use tool_operations::ToolOperationStart;
+pub(crate) use summary_storage::SummarySource;
+pub(crate) use tool_operations::{RecoveredToolOutput, ToolOperationStart};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HandoffToolOperation {
@@ -256,7 +257,7 @@ impl std::str::FromStr for SessionSummaryStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SessionSummary {
     pub session_id: String,
     pub summary: String,
@@ -268,6 +269,18 @@ pub struct SessionSummary {
     pub status: SessionSummaryStatus,
     pub error: Option<String>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl SessionSummary {
+    pub(crate) const ATTRIBUTED_PREFIX: &str = "rollup-v2:";
+
+    pub(crate) fn has_attributed_format(&self) -> bool {
+        self.source_hash
+            .strip_prefix(Self::ATTRIBUTED_PREFIX)
+            .is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -882,7 +895,14 @@ impl SessionManager {
     }
 
     pub async fn get_session_summary_facts(&self, id: &str) -> Result<Vec<SessionSummaryFact>> {
-        self.storage.get_session_summary_facts(id).await
+        Ok(self.get_session_summary_state(id).await?.1)
+    }
+
+    pub(crate) async fn get_session_summary_state(
+        &self,
+        id: &str,
+    ) -> Result<(Option<SessionSummary>, Vec<SessionSummaryFact>)> {
+        self.storage.get_session_summary_state(id).await
     }
 
     pub async fn prepare_handoff_snapshot(
@@ -969,17 +989,19 @@ impl SessionManager {
             .await
     }
 
-    pub async fn upsert_session_summary(&self, summary: &SessionSummary) -> Result<()> {
-        self.storage.upsert_session_summary(summary).await
+    pub(crate) async fn summary_source(&self, id: &str) -> Result<SummarySource> {
+        self.storage.summary_source(id).await
     }
 
-    pub async fn replace_session_summary_facts(
+    pub(crate) async fn commit_session_summary(
         &self,
-        session_id: &str,
-        facts: &[SessionSummaryFact],
-    ) -> Result<()> {
+        source: &SummarySource,
+        expected: Option<&SessionSummary>,
+        summary: &SessionSummary,
+        facts: Option<&[SessionSummaryFact]>,
+    ) -> Result<bool> {
         self.storage
-            .replace_session_summary_facts(session_id, facts)
+            .commit_session_summary(source, expected, summary, facts)
             .await
     }
 
@@ -1112,7 +1134,7 @@ impl SessionManager {
         &self,
         lineage: &[String],
         message_id: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<RecoveredToolOutput>> {
         self.storage.recoverable_output(lineage, message_id).await
     }
 

@@ -231,6 +231,16 @@ pub const LLM_LOG_SESSION_ID_KEY: &str = "session_id";
 static INIT_LOGGER: OnceLock<Result<()>> = OnceLock::new();
 static LOCAL_TRANSCRIPT_SUPPRESSIONS: AtomicUsize = AtomicUsize::new(0);
 
+tokio::task_local! {
+    static REQUEST_LOG_SUPPRESSED: ();
+}
+
+/// Auxiliary summaries can contain excerpts from multiple earlier turns. Skip
+/// their payload logs without suppressing unrelated requests running alongside.
+pub(crate) async fn without_request_log<F: std::future::Future>(call: F) -> F::Output {
+    REQUEST_LOG_SUPPRESSED.scope((), call).await
+}
+
 /// Process-wide so provider calls spawned by tools and subagents cannot escape a
 /// `--no-session` run's retention boundary when Tokio task-local context is lost.
 pub struct LocalTranscriptSuppressionGuard;
@@ -308,7 +318,9 @@ impl RequestLogHandle for SuppressedLogHandle {
 
 impl RequestLogger for RequestLog {
     fn start(&self) -> Result<Box<dyn RequestLogHandle>, Box<dyn Error + Send + Sync>> {
-        if !local_transcript_persistence_enabled() {
+        if !local_transcript_persistence_enabled()
+            || REQUEST_LOG_SUPPRESSED.try_with(|_| ()).is_ok()
+        {
             return Ok(Box::new(SuppressedLogHandle));
         }
         let logs_dir = Paths::in_state_dir("logs");
@@ -390,6 +402,33 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::method;
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn auxiliary_request_log_suppression_is_scoped_to_one_future() {
+        use crate::config::paths::RuntimePaths;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+        );
+        Paths::scope(paths, async {
+            let logger = RequestLog::new(2).unwrap();
+            tokio::join!(
+                without_request_log(async {
+                    tokio::task::yield_now().await;
+                    logger.start().unwrap().write("auxiliary").unwrap();
+                }),
+                async { logger.start().unwrap().write("primary").unwrap() }
+            );
+            let logs = Paths::in_state_dir("logs");
+            assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 1);
+            let saved = std::fs::read_to_string(logs.join("llm_request.0.jsonl")).unwrap();
+            assert_eq!(saved.trim(), "primary");
+        })
+        .await;
+    }
 
     #[cfg(unix)]
     #[test]

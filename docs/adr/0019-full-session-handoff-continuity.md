@@ -41,6 +41,20 @@ Restoring a provider-owned session creates a fresh `SessionResume` checkpoint; o
 gosling-managed API sessions can continue from their ledger directly. The ACP compatibility path is
 also redacted and capped, but normal switches and resumes use the core checkpoint.
 
+The December 2026 implementation also checks the message revision and saved workspace scope
+at activation for versioned source hashes. Older snapshots retain the row high-water check.
+Activation clears the pre-boundary rolling summary and its facts in the same transaction.
+The approved checkpoint and original ledger remain available under their existing visibility
+rules. A fresh-context switch injects no checkpoint. Paged resume scans at most one additional
+page for agent-visible diagnostic and workflow evidence.
+
+Handoff checks up to 200 recent rows for operation outcomes and the most recent recognized
+compound request. It carries the requested sequence as historical evidence with progress
+unverified. The provider-sized recent tail and approval window stay bounded independently.
+An exact decision citation refers to its original row. A generated objective has no exact
+row by default. An analysis invocation can return useful matches while the failure it
+investigated remains open.
+
 Checkpoint compression is a bounded delivery mechanism, not the only route to persisted context.
 The structured checkpoint includes a backward-compatible `referencedContext` section. At the
 16,000-token baseline, core derives up to six redacted excerpts from distinctive terms and quoted

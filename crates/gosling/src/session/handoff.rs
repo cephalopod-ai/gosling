@@ -1,4 +1,4 @@
-use crate::context_mgmt::observation::{self, Observation, Outcome};
+use crate::context_mgmt::observation::{self, Observation};
 use crate::conversation::message::{ActionRequiredData, Message, MessageContent};
 use crate::conversation::Conversation;
 use crate::providers::base::{CapabilitySupport, ContextOwnership, ProviderCapabilities};
@@ -340,7 +340,13 @@ fn visible_text(message: &Message) -> String {
         .content
         .iter()
         .filter_map(|content| match content {
-            MessageContent::Text(text) => Some(text.text.as_str()),
+            MessageContent::Text(text)
+                if text
+                    .audience()
+                    .is_none_or(|roles| roles.contains(&Role::Assistant)) =>
+            {
+                Some(text.text.as_str())
+            }
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -498,6 +504,8 @@ fn referenced_context(
         .iter()
         .filter(|(row_id, message)| {
             row_id < latest_user_row_id
+                && !message.metadata.incomplete
+                && (!message.metadata.steer || message.is_agent_visible())
                 && message.metadata.user_visible
                 && !visible_text(message).trim().is_empty()
         })
@@ -602,13 +610,31 @@ fn command_text(arguments: &serde_json::Value) -> Option<&str> {
         .find_map(|key| object.get(*key).and_then(serde_json::Value::as_str))
 }
 
+type PendingCalls = HashMap<String, Option<rmcp::model::CallToolRequestParams>>;
+
+fn track_request(
+    requests: &mut PendingCalls,
+    id: &str,
+    call: Option<&rmcp::model::CallToolRequestParams>,
+) {
+    // Simultaneous requests with a reused ID cannot be paired reliably.
+    requests
+        .entry(id.to_string())
+        .and_modify(|slot| *slot = None)
+        .or_insert_with(|| call.cloned());
+}
+
 fn summarize_message(
     redactor: &mut Redactor,
     row_id: i64,
     message: &Message,
+    requests: &mut PendingCalls,
 ) -> HandoffConversationItemDto {
     let mut parts = Vec::new();
-    for content in &message.content {
+    if message.metadata.imported_untrusted {
+        requests.clear();
+    }
+    for content in &message.agent_visible_content().content {
         match content {
             MessageContent::Text(text) => parts.push(redactor.text(&text.text, 1_000)),
             MessageContent::Image(image) => {
@@ -616,6 +642,9 @@ fn summarize_message(
                 parts.push(format!("[image omitted: {}]", image.mime_type));
             }
             MessageContent::ToolRequest(request) => {
+                if !message.metadata.imported_untrusted {
+                    track_request(requests, &request.id, request.tool_call.as_ref().ok());
+                }
                 let name = request
                     .tool_call
                     .as_ref()
@@ -624,12 +653,28 @@ fn summarize_message(
                 parts.push(format!("[tool request: {name}]"));
             }
             MessageContent::ToolResponse(response) => {
-                let result = if message.metadata.imported_untrusted {
-                    "unknown"
-                } else {
-                    observation::outcome(response).label()
+                let call = requests.remove(&response.id).flatten();
+                let result = call
+                    .as_ref()
+                    .filter(|_| !message.metadata.imported_untrusted)
+                    .map(|call| observation::classify(call, response))
+                    .unwrap_or(observation::Outcome::Unknown);
+                let status = match result {
+                    observation::Outcome::Succeeded
+                        if call
+                            .as_ref()
+                            .is_some_and(|call| observation::is_analysis_tool(&call.name)) =>
+                    {
+                        "historical analysis, verify current revision"
+                    }
+                    observation::Outcome::Succeeded => "completed",
+                    status => status.label(),
                 };
-                parts.push(format!("[tool response: {result}]"));
+                parts.push(format!("[tool response: {status}]"));
+                if let Some(call) = call.filter(|call| observation::is_analysis_tool(&call.name)) {
+                    let observation = Observation::new("", &call, message, response);
+                    parts.push(redactor.text(&observation.description(), 800));
+                }
             }
             MessageContent::ToolConfirmationRequest(request) => {
                 parts.push(format!("[approval requested: {}]", request.tool_name));
@@ -675,10 +720,17 @@ fn summarize_message(
     }
 }
 
-pub(crate) fn safe_handoff_message_summary(message: &Message) -> String {
+pub(crate) fn safe_handoff_message_summaries(messages: &[Message]) -> Vec<String> {
     let mut redactor = Redactor::default();
-    let item = summarize_message(&mut redactor, 0, message);
-    format!("[{}]: {}", item.role, item.content)
+    let mut requests = HashMap::new();
+    messages
+        .iter()
+        .filter(|m| m.is_agent_visible() && !m.metadata.incomplete)
+        .map(|message| {
+            let item = summarize_message(&mut redactor, 0, message, &mut requests);
+            format!("[{}]: {}", item.role, item.content)
+        })
+        .collect()
 }
 
 fn canonical_json_bytes<T: serde::Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
@@ -730,6 +782,7 @@ impl<'a> SessionHandoffBuilder<'a> {
             MAX_REFERENCED_CONTEXT_ITEMS,
             max_tokens,
         );
+        let version = self.session_manager.summary_source(session_id).await?;
         let session = self.session_manager.get_session(session_id, false).await?;
         // Parentage lives only in the snapshot body, and `latest_handoff_snapshot`
         // reads the newest generation, so every new generation must carry the
@@ -741,15 +794,17 @@ impl<'a> SessionHandoffBuilder<'a> {
             .await?
             .and_then(|previous| previous.source_session_id)
             .filter(|source| source != session_id);
-        let summary = self.session_manager.get_session_summary(session_id).await?;
-        let facts = self
+        let (summary, facts) = self
             .session_manager
-            .get_session_summary_facts(session_id)
+            .get_session_summary_state(session_id)
             .await?;
-        let (rows, total_message_count) = self
+        // Only the bounded ledger and workflow lookup may look beyond the
+        // provider-sized recent tail. Do not expand the raw replay window.
+        let (candidates, total_message_count) = self
             .session_manager
-            .get_session_tail_rows(session_id, tail_message_limit)
+            .get_session_tail_rows(session_id, MAX_TAIL_MESSAGES)
             .await?;
+        let rows = &candidates[candidates.len().saturating_sub(tail_message_limit)..];
         let artifacts = self
             .session_manager
             .list_session_artifacts(session_id, None, MAX_ITEMS_PER_SECTION)
@@ -783,14 +838,16 @@ impl<'a> SessionHandoffBuilder<'a> {
             hasher.update(&[0]);
             hasher.update(operation.state.as_bytes());
         }
-        for (row_id, message) in &rows {
+        for (row_id, message) in &candidates {
             hasher.update(&row_id.to_le_bytes());
             hasher.update(&canonical_json_bytes(message)?);
         }
 
-        let latest_user = rows.iter().rev().find(|(_, message)| {
+        let latest_user = candidates.iter().rev().find(|(_, message)| {
             message.role == Role::User
                 && message.metadata.user_visible
+                && !message.metadata.incomplete
+                && (!message.metadata.steer || message.is_agent_visible())
                 && !message.metadata.imported_untrusted
                 && !visible_text(message).trim().is_empty()
         });
@@ -803,44 +860,77 @@ impl<'a> SessionHandoffBuilder<'a> {
                 Some(message),
             )
         });
-        let current_objective = summary
+        let current_summary = summary
             .as_ref()
             .filter(|summary| summary.status == SessionSummaryStatus::Current)
-            .filter(|summary| !summary.summary.trim().is_empty())
+            .filter(|summary| !summary.summary.trim().is_empty());
+        let current_objective = current_summary
             .map(|summary| HandoffEvidenceItemDto {
                 content: redactor.text(&summary.summary, MAX_ITEM_CHARS),
                 evidence: HandoffEvidenceClassDto::Summarized,
                 source_message_id: None,
-                source_row_id: Some(summary.covered_through_row_id),
-                timestamp: Some(summary.covered_through_timestamp),
+                source_row_id: None,
+                timestamp: None,
             })
             .or_else(|| latest_user_intent.clone());
         let referenced_context =
-            referenced_context(&mut redactor, &rows, latest_user, referenced_context_limit);
+            referenced_context(&mut redactor, rows, latest_user, referenced_context_limit);
 
+        let next_actions = candidates
+            .iter()
+            .rev()
+            .find_map(|(row_id, message)| {
+                let request = crate::context_mgmt::workflow_request(message)?;
+                Some(evidence(
+                    &mut redactor,
+                    &format!(
+                        "Requested sequence (verify remaining steps, no authorization): {request}"
+                    ),
+                    HandoffEvidenceClassDto::Observed,
+                    Some(*row_id),
+                    Some(message),
+                ))
+            })
+            .into_iter()
+            .collect();
         let mut decisions = facts
             .iter()
-            .filter(|fact| fact.fact_type == "decision")
+            .filter(|fact| current_summary.is_some() && fact.fact_type == "decision")
             .map(|fact| HandoffEvidenceItemDto {
                 content: redactor.text(&fact.content, MAX_ITEM_CHARS),
                 evidence: HandoffEvidenceClassDto::Summarized,
                 source_message_id: None,
-                source_row_id: fact.source_end_row_id,
-                timestamp: Some(fact.created_at.timestamp()),
+                source_row_id: fact.source_start_row_id.filter(|start| {
+                    Some(*start) == fact.source_end_row_id
+                        && *start > 0
+                        && current_summary.is_some_and(|s| *start <= s.covered_through_row_id)
+                }),
+                timestamp: None,
             })
             .collect::<Vec<_>>();
         keep_latest(&mut decisions, MAX_ITEMS_PER_SECTION);
 
         let mut requests = HashMap::new();
-        let mut failures = HashMap::<String, Vec<usize>>::new();
-        let mut recovered = std::collections::HashSet::new();
-        let mut completed_work = Vec::new();
+        let mut observations = Vec::new();
         let mut commands_and_checks = Vec::new();
-        let mut current_errors = Vec::new();
+        let mut unresolved = Vec::new();
         let mut approvals = BTreeMap::new();
-        for (row_id, message) in &rows {
-            if let Some(error) = message.metadata.terminal_error.as_deref() {
-                current_errors.push(evidence(
+        for (row_id, message) in &candidates {
+            if message.metadata.incomplete
+                || message.metadata.imported_untrusted
+                || !(message.is_agent_visible() || message.is_user_visible())
+            {
+                requests.clear();
+                continue;
+            }
+            let in_tail = rows.first().is_some_and(|(first, _)| row_id >= first);
+            if let Some(error) = message
+                .metadata
+                .terminal_error
+                .as_deref()
+                .filter(|_| in_tail)
+            {
+                unresolved.push(evidence(
                     &mut redactor,
                     error,
                     HandoffEvidenceClassDto::Observed,
@@ -852,25 +942,19 @@ impl<'a> SessionHandoffBuilder<'a> {
             for content in &visible.content {
                 match content {
                     MessageContent::ToolRequest(request) => {
-                        if !message.metadata.imported_untrusted {
-                            if let Ok(call) = &request.tool_call {
-                                requests.insert(request.id.clone(), call.clone());
-                            }
-                        }
+                        track_request(&mut requests, &request.id, request.tool_call.as_ref().ok());
                     }
                     MessageContent::ToolResponse(response) => {
-                        let Some(call) = requests.remove(&response.id) else {
+                        let Some(call) = requests.remove(&response.id).flatten() else {
                             continue;
                         };
-                        if message.metadata.imported_untrusted {
-                            continue;
-                        }
-                        let record = Observation::new(
+                        let mut record = Observation::new(
                             &session.working_dir.to_string_lossy(),
                             &call,
                             message,
                             response,
                         );
+                        record.check_session_scope(&session);
                         let output = observation::text(response);
                         let content = format!("{}: {output}", record.description());
                         let item = evidence(
@@ -880,11 +964,7 @@ impl<'a> SessionHandoffBuilder<'a> {
                             Some(*row_id),
                             Some(message),
                         );
-                        if record.outcome == Outcome::Succeeded {
-                            completed_work.push(item);
-                            if let Some(indices) = failures.remove(&record.operation) {
-                                recovered.extend(indices);
-                            }
+                        if in_tail && record.is_complete() && !record.is_analysis() {
                             let arguments =
                                 serde_json::to_value(&call.arguments).unwrap_or_default();
                             if let Some(command) = command_text(&redactor.json(&arguments)) {
@@ -896,16 +976,11 @@ impl<'a> SessionHandoffBuilder<'a> {
                                     Some(message),
                                 ));
                             }
-                        } else {
-                            failures
-                                .entry(record.operation)
-                                .or_default()
-                                .push(current_errors.len());
-                            current_errors.push(item);
                         }
+                        observations.push((record, item));
                         approvals.remove(&response.id);
                     }
-                    MessageContent::ToolConfirmationRequest(request) => {
+                    MessageContent::ToolConfirmationRequest(request) if in_tail => {
                         approvals.insert(
                             request.id.clone(),
                             evidence(
@@ -917,7 +992,7 @@ impl<'a> SessionHandoffBuilder<'a> {
                             ),
                         );
                     }
-                    MessageContent::ActionRequired(action) => {
+                    MessageContent::ActionRequired(action) if in_tail => {
                         if let ActionRequiredData::ToolConfirmation { id, tool_name, .. } =
                             &action.data
                         {
@@ -937,25 +1012,57 @@ impl<'a> SessionHandoffBuilder<'a> {
                 }
             }
         }
-        keep_latest(&mut completed_work, MAX_ITEMS_PER_SECTION);
-        keep_latest(&mut commands_and_checks, MAX_ITEMS_PER_SECTION);
+        // A retry that was once complete can itself be superseded. Check
+        // revisions first so it cannot silently clear an outstanding error.
+        let stale: Vec<_> = observations
+            .iter()
+            .enumerate()
+            .map(|(index, (record, _))| {
+                record.is_analysis()
+                    && observations[index + 1..]
+                        .iter()
+                        .any(|(later, _)| later.supersedes_revision_of(record))
+            })
+            .collect();
+        let mut completed_work = Vec::new();
         let mut attempted_mitigations = Vec::new();
-        let mut unresolved = Vec::new();
-        for (index, mut error) in current_errors.into_iter().enumerate() {
-            if recovered.contains(&index) {
-                error.content.push_str(" [later run succeeded]");
-                attempted_mitigations.push(error);
+        for (index, (record, item)) in observations.iter().enumerate() {
+            let mut item = item.clone();
+            if stale[index] {
+                item.content
+                    .insert_str(0, "[superseded revision, historical only] ");
+            }
+            if record.is_complete() && !stale[index] {
+                if item.source_row_id >= rows.first().map(|(id, _)| *id) || record.is_analysis() {
+                    completed_work.push(item);
+                }
+            } else if observations
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .any(|(i, (later, _))| !stale[i] && later.can_resolve(record))
+            {
+                item.content.push_str(" [later run succeeded]");
+                attempted_mitigations.push(item);
+            } else if record.is_complete() {
+                attempted_mitigations.push(item);
             } else {
-                unresolved.push(error);
+                unresolved.push(item);
             }
         }
+        unresolved.sort_by_key(|item| item.source_row_id);
+        keep_latest(&mut completed_work, MAX_ITEMS_PER_SECTION);
+        keep_latest(&mut commands_and_checks, MAX_ITEMS_PER_SECTION);
         keep_latest(&mut attempted_mitigations, MAX_ITEMS_PER_SECTION);
         keep_latest(&mut unresolved, MAX_ITEMS_PER_SECTION);
 
+        requests.clear();
         let mut recent_conversation_tail = rows
             .iter()
-            .filter(|(_, message)| message.metadata.agent_visible)
-            .map(|(row_id, message)| summarize_message(&mut redactor, *row_id, message))
+            .filter(|(_, message)| message.metadata.agent_visible && !message.metadata.incomplete)
+            .map(|(row_id, message)| {
+                summarize_message(&mut redactor, *row_id, message, &mut requests)
+            })
             .filter(|item| !item.content.trim().is_empty())
             .collect::<Vec<_>>();
         let files_touched = artifacts
@@ -1001,9 +1108,7 @@ impl<'a> SessionHandoffBuilder<'a> {
             .as_ref()
             .map(|summary| summary.status.to_string())
             .unwrap_or_else(|| "absent".to_string());
-        let summary_covered = summary
-            .as_ref()
-            .filter(|summary| summary.status == SessionSummaryStatus::Current)
+        let summary_covered = current_summary
             .map(|summary| summary.covered_message_count)
             .unwrap_or(0);
         let first_row_id = rows.first().map(|(row_id, _)| *row_id);
@@ -1064,7 +1169,7 @@ impl<'a> SessionHandoffBuilder<'a> {
                 covered_through_row_id,
                 covered_message_count: 0,
                 total_message_count: total_message_count as u64,
-                source_hash: hasher.finalize().to_hex().to_string(),
+                source_hash: version.handoff_hash(hasher.finalize().to_hex().as_str())?,
                 summary_status,
                 recent_tail_message_count: recent_conversation_tail.len() as u64,
                 estimated_tokens: 0,
@@ -1083,7 +1188,7 @@ impl<'a> SessionHandoffBuilder<'a> {
             attempted_mitigations,
             pending_approvals: approvals.into_values().collect(),
             unresolved_questions: Vec::new(),
-            next_actions: Vec::new(),
+            next_actions,
             recent_conversation_tail: Vec::new(),
             redaction_report: HandoffRedactionReportDto::default(),
             enrichment: HandoffEnrichmentDto {
@@ -1158,6 +1263,10 @@ impl<'a> SessionHandoffBuilder<'a> {
         anyhow::ensure!(
             final_estimate <= max_tokens,
             "checkpoint exceeded the target handoff budget"
+        );
+        anyhow::ensure!(
+            self.session_manager.summary_source(session_id).await? == version,
+            "session changed during handoff selection"
         );
         Ok(snapshot)
     }

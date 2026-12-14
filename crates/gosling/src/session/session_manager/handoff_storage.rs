@@ -236,6 +236,18 @@ impl SessionStorage {
             "session changed after the handoff checkpoint was prepared"
         );
 
+        // MAX(id) alone misses edits in place. Existing unversioned
+        // snapshots retain their original high-water check.
+        let hash = &snapshot.coverage.source_hash;
+        if hash.starts_with("v2:") {
+            let source = super::SummarySource::read(&mut tx, &snapshot.session_id).await?;
+            let content = hash.rsplit(':').next().unwrap_or_default();
+            anyhow::ensure!(
+                source.handoff_hash(content)? == *hash,
+                "session changed after the handoff checkpoint was prepared"
+            );
+        }
+
         let current_context_tokens =
             if snapshot.delivery_strategy == HandoffDeliveryStrategyDto::NewContext {
                 0
@@ -307,6 +319,9 @@ impl SessionStorage {
             .bind(covered_through_row_id)
             .execute(&mut *tx)
             .await?;
+            // The approved checkpoint owns continuity across this visibility
+            // boundary. A prior rollup must not reintroduce the hidden prefix.
+            Self::invalidate_edited_summary(&mut tx, &snapshot.session_id, 0).await?;
         }
         if snapshot.delivery_strategy
             != gosling_sdk_types::session_handoff::HandoffDeliveryStrategyDto::NewContext

@@ -8,7 +8,7 @@ Skills are reusable sets of instructions and resources that teach gosling how to
 
 Skills are provided by gosling's built-in Skills extension.
 
-When a session starts, gosling adds any skills that it discovers to its instructions. During the session, gosling automatically loads a skill when:
+When a session starts, gosling provides skill discovery instructions. The model can load an applicable skill when
 - Your request clearly matches a skill's purpose
 - You explicitly ask to use a skill, for example:
   - "Use the code-review skill to review this PR"
@@ -19,6 +19,10 @@ You can also ask gosling what skills are available, or use the `/skills` command
 
 For large catalogs, gosling exposes `find_skills` and advertises the searchable
 catalog instead of placing every skill description in the model prompt.
+
+Give the whole request, including exclusions. For “Audit the MCP server, repair the accepted defect, then audit the patch,” discovery can return three stages in order. The same review skill can appear twice with different subjects. “Review Node.js code without repairing it” excludes repair.
+
+The matcher uses common English action words and local catalog metadata. It can abstain on unclear conditions or weak matches. A tie between scopes or authorities stays ambiguous even when only one result is displayed. Clarify the target or choose a known skill ID. Discovery does not start work or authorize edits. On resume, verify which requested steps remain before continuing.
 
 :::info Claude Compatibility
 gosling skills are compatible with Claude Desktop and other [agents that support Agent Skills](https://agentskills.io/home#adoption).
@@ -120,7 +124,7 @@ Skills can include supporting files like scripts, templates, or configuration fi
         └── config.template.json
 ```
 
-When gosling loads the skill, it sees the supporting files and can access them using the [Developer extension's](/docs/mcp/developer-mcp) file tools.
+Use `load_skill` with a listed path such as `api-setup/templates/config.template.json` to read a supporting file as reference material. Normal path restrictions apply. The recorded digest covers only the loaded file. Reload a changed reference before relying on it. A verified `SKILL.md` digest alone cannot confirm the revision of the whole package.
 
 <details>
 <summary>Example Skill with Supporting Files</summary>

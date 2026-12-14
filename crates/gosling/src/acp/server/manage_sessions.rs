@@ -710,25 +710,21 @@ impl GoslingAcpAgent {
                 agent_client_protocol::Error::invalid_params().data("sessionId cannot be empty")
             );
         }
-        let summary = self
+        let (summary, facts) = self
             .session_manager
-            .get_session_summary(session_id)
+            .get_session_summary_state(session_id)
             .await
-            .internal_err()?
-            .map(|summary| SessionSummaryDto {
-                summary: summary.summary,
-                covered_through_row_id: summary.covered_through_row_id,
-                covered_through_timestamp: summary.covered_through_timestamp,
-                covered_message_count: summary.covered_message_count,
-                status: summary.status.to_string(),
-                error: summary.error,
-                updated_at: summary.updated_at.to_rfc3339(),
-            });
-        let facts = self
-            .session_manager
-            .get_session_summary_facts(session_id)
-            .await
-            .internal_err()?
+            .internal_err()?;
+        let summary = summary.map(|summary| SessionSummaryDto {
+            summary: summary.summary,
+            covered_through_row_id: summary.covered_through_row_id,
+            covered_through_timestamp: summary.covered_through_timestamp,
+            covered_message_count: summary.covered_message_count,
+            status: summary.status.to_string(),
+            error: summary.error,
+            updated_at: summary.updated_at.to_rfc3339(),
+        });
+        let facts = facts
             .into_iter()
             .map(|fact| SessionSummaryFactDto {
                 id: fact.id,

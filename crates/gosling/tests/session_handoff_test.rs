@@ -1098,3 +1098,155 @@ async fn structured_failures_remain_current_until_the_same_check_succeeds() {
     assert_eq!(snapshot.commands_and_checks.len(), 1);
     assert_eq!(snapshot.commands_and_checks[0].content, "check — succeeded");
 }
+
+#[tokio::test]
+async fn paged_resume_and_handoff_keep_the_prior_workflow_and_failure_without_raw_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(dir.path().to_path_buf());
+    let id = source_session(&manager).await;
+    let request = "Audit the MCP server, repair the accepted defect, then audit the patch.";
+    let failed = Message::user().with_generated_id().with_tool_response(
+        "attempt",
+        Ok(CallToolResult::error(vec![Content::text(
+            "E_PREVIOUS_TEST password=hunter2",
+        )])),
+    );
+    for message in [
+        Message::user().with_text(request),
+        Message::assistant().with_tool_request(
+            "attempt",
+            Ok(CallToolRequestParams::new("developer__analyze")),
+        ),
+        failed.clone(),
+        Message::assistant().with_tool_request(
+            "legacy",
+            Ok(CallToolRequestParams::new("developer__analyze")),
+        ),
+        Message::user().with_tool_response(
+            "legacy",
+            Ok(CallToolResult::success(vec![Content::text(
+                "coverage unverified",
+            )])),
+        ),
+    ] {
+        manager.add_message(&id, &message).await.unwrap();
+    }
+    for i in 0..85 {
+        manager
+            .add_message(
+                &id,
+                &Message::assistant().with_text(format!("Intervening row {i}")),
+            )
+            .await
+            .unwrap();
+    }
+    let mut unfinished = Message::assistant().with_text("audit UNFINISHED_LEAK");
+    unfinished.metadata.incomplete = true;
+    let mut undelivered = Message::user()
+        .with_text("audit HIDDEN_STEER_LEAK")
+        .with_visibility(true, false);
+    undelivered.metadata.steer = true;
+    for message in [
+        unfinished,
+        Message::user().with_text("continue the audit"),
+        undelivered,
+    ] {
+        manager.add_message(&id, &message).await.unwrap();
+    }
+    let resumed = manager
+        .get_session_for_compacted_resume(&id, 2)
+        .await
+        .unwrap()
+        .conversation
+        .unwrap();
+    let text = resumed
+        .agent_visible_messages()
+        .iter()
+        .map(Message::as_concat_text)
+        .collect::<String>();
+    assert_eq!(text.matches("continue the audit").count(), 1);
+    for expected in [
+        request,
+        "E_PREVIOUS_TEST",
+        "unknown",
+        failed.id.as_deref().unwrap(),
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(!text.contains("hunter2") && !text.contains("Intervening row"));
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &id,
+            "mock",
+            "target",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::UserRequestedSwitch,
+        )
+        .await
+        .unwrap();
+    assert!(snapshot.next_actions[0].content.contains(request));
+    assert_eq!(
+        snapshot.latest_user_intent.as_ref().unwrap().content,
+        "continue the audit"
+    );
+    assert!(snapshot.current_errors.iter().any(
+        |item| item.source_message_id == failed.id && item.content.contains("E_PREVIOUS_TEST")
+    ));
+    assert!(snapshot.completed_work.is_empty());
+    let rendered = serde_json::to_string(&snapshot).unwrap();
+    for excluded in ["UNFINISHED_LEAK", "HIDDEN_STEER_LEAK", "hunter2"] {
+        assert!(!rendered.contains(excluded));
+    }
+}
+
+#[tokio::test]
+async fn activation_rejects_an_in_place_edit_after_preparation() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(dir.path().to_path_buf());
+    let id = source_session(&manager).await;
+    let message = Message::user()
+        .with_generated_id()
+        .with_text("Original request");
+    manager.add_message(&id, &message).await.unwrap();
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &id,
+            "mock",
+            "target",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::UserRequestedSwitch,
+        )
+        .await
+        .unwrap();
+    let prepared = manager
+        .prepare_handoff_snapshot(snapshot, None)
+        .await
+        .unwrap();
+    manager
+        .update_handoff_status(
+            &prepared.snapshot_id,
+            SessionHandoffStatusDto::Activating,
+            None,
+        )
+        .await
+        .unwrap();
+    let changed = message.with_text("Keep the extra review");
+    manager.upsert_message(&id, &changed).await.unwrap();
+    let error = manager
+        .commit_provider_transition(
+            &prepared.snapshot_id,
+            "mock",
+            ModelConfig::new("target"),
+            GoslingMode::Approve,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("session changed"), "{error}");
+    let source = manager.get_session(&id, true).await.unwrap();
+    assert_eq!(source.provider_name.as_deref(), Some("openai"));
+    assert!(source.conversation.unwrap().agent_visible_messages()[0]
+        .as_concat_text()
+        .contains("extra review"));
+}

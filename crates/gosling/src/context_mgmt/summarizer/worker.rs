@@ -13,8 +13,11 @@ use gosling_providers::base::Provider;
 use gosling_providers::model::ModelConfig;
 use gosling_providers::openai_compatible::OpenAiCompatibleProvider;
 use indoc::indoc;
+use tracing::instrument::WithSubscriber;
 
+use crate::context_mgmt::telemetry::{SummarizerAttempt, SummarizerTask, WorkerOutcome};
 use crate::conversation::message::Message;
+use crate::providers::utils::without_request_log;
 
 use super::schema::WorkerResponse;
 
@@ -54,17 +57,49 @@ pub struct SummarizerConfig {
 /// caller to do with a worker failure except fall back to the deterministic
 /// path, so failures are collapsed to `None` here.
 pub async fn summarize(text: &str, config: &SummarizerConfig) -> Option<WorkerResponse> {
-    let provider = build_provider(&config.endpoint).ok()?;
+    summarize_for(text, config, SummarizerTask::Direct).await
+}
+
+pub(super) async fn summarize_for(
+    text: &str,
+    config: &SummarizerConfig,
+    task: SummarizerTask,
+) -> Option<WorkerResponse> {
+    let mut attempt = SummarizerAttempt::start(task);
+    let Ok(provider) = build_provider(&config.endpoint) else {
+        attempt.outcome = WorkerOutcome::SetupFailed;
+        return None;
+    };
     let model_config = ModelConfig::new(&config.model).with_max_tokens(Some(MAX_RESPONSE_TOKENS));
     let messages = [Message::user().with_text(text)];
 
-    let call = provider.complete(&model_config, SYSTEM_PROMPT, &messages, &[]);
-    let (response, _usage) = tokio::time::timeout(Duration::from_millis(config.timeout_ms), call)
-        .await
-        .ok()?
-        .ok()?;
-
-    parse_response(&response.as_concat_text())
+    // Transport errors can include an endpoint's echo of the original
+    // request. Report just the outcome outside this future's logging scope.
+    let call = provider
+        .complete(&model_config, SYSTEM_PROMPT, &messages, &[])
+        .with_subscriber(tracing::Dispatch::none());
+    let deadline = Duration::from_millis(config.timeout_ms);
+    match tokio::time::timeout(deadline, without_request_log(call)).await {
+        Ok(Ok((response, usage))) => {
+            // Inference was consumed even if the model ignored the JSON contract.
+            attempt.usage = usage.usage;
+            let result = parse_response(&response.as_concat_text());
+            attempt.outcome = if result.is_some() {
+                WorkerOutcome::Succeeded
+            } else {
+                WorkerOutcome::Malformed
+            };
+            result
+        }
+        Ok(Err(_)) => {
+            attempt.outcome = WorkerOutcome::ProviderFailed;
+            None
+        }
+        Err(_) => {
+            attempt.outcome = WorkerOutcome::TimedOut;
+            None
+        }
+    }
 }
 
 pub(crate) fn build_provider(endpoint: &str) -> anyhow::Result<OpenAiCompatibleProvider> {
@@ -89,7 +124,9 @@ pub(crate) fn build_provider(endpoint: &str) -> anyhow::Result<OpenAiCompatibleP
 
 fn parse_response(raw: &str) -> Option<WorkerResponse> {
     let cleaned = strip_code_fence(raw.trim());
-    serde_json::from_str(cleaned).ok()
+    serde_json::from_str::<WorkerResponse>(cleaned)
+        .ok()
+        .filter(|response| !response.summary.trim().is_empty())
 }
 
 /// The worker is instructed to never wrap its JSON in a code fence, but
@@ -131,6 +168,11 @@ mod tests {
     #[test]
     fn parse_response_rejects_prose() {
         assert!(parse_response("Sure, here's a summary: the user did stuff.").is_none());
+    }
+
+    #[test]
+    fn blank_summary_cannot_advance_rollup() {
+        assert!(parse_response(r#"{"summary":"  ","facts":[]}"#).is_none());
     }
 
     #[tokio::test]

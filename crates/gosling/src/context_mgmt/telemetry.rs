@@ -1,8 +1,92 @@
+use std::time::Instant;
+
+use gosling_providers::conversation::token_usage::Usage;
+use serde::Serialize;
 use serde_json::json;
 use tracing::debug;
 
 use super::packet::ContextPacket;
 use super::policy::ContextManagerMode;
+use super::summarizer::SummarizerMode;
+
+pub(super) enum SummarizerTask {
+    PacketDigest(SummarizerMode),
+    SessionRollup(SummarizerMode),
+    Direct,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WorkerOutcome {
+    Cancelled,
+    SetupFailed,
+    TimedOut,
+    ProviderFailed,
+    Malformed,
+    Succeeded,
+}
+
+/// One logical worker invocation, including any transport retries. A dropped
+/// future still counts once. No provider model, endpoint or content is retained.
+pub(super) struct SummarizerAttempt {
+    task: SummarizerTask,
+    started: Instant,
+    pub outcome: WorkerOutcome,
+    pub usage: Usage,
+}
+
+impl SummarizerAttempt {
+    pub fn start(task: SummarizerTask) -> Self {
+        Self {
+            task,
+            started: Instant::now(),
+            outcome: WorkerOutcome::Cancelled,
+            usage: Usage::default(),
+        }
+    }
+
+    fn payload(&self) -> serde_json::Value {
+        let (kind, mode) = match self.task {
+            SummarizerTask::PacketDigest(mode) => ("packet_digest", Some(mode.as_str())),
+            SummarizerTask::SessionRollup(mode) => ("session_rollup", Some(mode.as_str())),
+            SummarizerTask::Direct => ("direct", None),
+        };
+        let input = self.usage.input_tokens.filter(|n| *n >= 0);
+        let output = self.usage.output_tokens.filter(|n| *n >= 0);
+        let total = self.usage.total_tokens.filter(|n| *n >= 0);
+        // Usage::new can substitute the only available component as the total.
+        // Do not present that lower bound as the cost of a whole request.
+        let total = match (input, output) {
+            (Some(n), None) | (None, Some(n)) => total.filter(|t| *t > n),
+            _ => total,
+        };
+        json!({
+            "kind": kind,
+            "mode": mode,
+            "attempts": 1,
+            "outcome": self.outcome,
+            "elapsed_ms": self.started.elapsed().as_millis(),
+            "usage": match (input, output, total) {
+                (None, None, None) => "unknown",
+                (Some(_), Some(_), _) => "reported",
+                _ => "partial",
+            },
+            "input_tokens": input,
+            "output_tokens": output,
+            "total_tokens": total,
+        })
+    }
+}
+
+impl Drop for SummarizerAttempt {
+    fn drop(&mut self) {
+        debug!(
+            target: "gosling::context_mgmt",
+            auxiliary_summarizer = %self.payload(),
+            "context manager auxiliary inference"
+        );
+    }
+}
 
 /// Renders a packet's metadata into the debug JSON shape documented for the
 /// Context Manager MVP, e.g.:
@@ -58,6 +142,8 @@ pub fn context_packet_debug_json(
         "strategy": packet.metadata.strategy.as_str(),
         "slots": slots,
         "summarized": summarized,
+        "pending_digests": packet.metadata.pending_summaries.len(),
+        "digest_cache_hits": summarized.len().saturating_sub(packet.metadata.pending_summaries.len()),
         "dropped": dropped,
         "retrieved_memory_empty": packet.metadata.retrieved_memory_empty,
         "diagnostic_count": packet.metadata.diagnostic_count,

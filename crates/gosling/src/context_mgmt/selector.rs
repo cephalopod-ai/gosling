@@ -26,12 +26,15 @@ fn align_exchanges(blocks: &mut [ContextBlock], scope: &str) {
     let mut pos = 0;
     while pos < blocks.len() {
         let request = &blocks[pos].messages[0];
-        let mut ids: HashSet<_> = request
+        let mut ids = HashSet::new();
+        let mut ambiguous = false;
+        for call in request
             .content
             .iter()
             .filter_map(MessageContent::as_tool_request)
-            .map(|r| r.id.clone())
-            .collect();
+        {
+            ambiguous |= !ids.insert(call.id.clone());
+        }
         if ids.is_empty() {
             if super::is_turn_start(request) || has_tool_content(request) {
                 previous = None;
@@ -59,14 +62,17 @@ fn align_exchanges(blocks: &mut [ContextBlock], scope: &str) {
                 .iter()
                 .filter_map(MessageContent::as_tool_response)
             {
-                ids.remove(&r.id);
+                ambiguous |= !ids.remove(&r.id);
             }
             pos += 1;
         }
         let group = &blocks[start..pos];
-        if !ids.is_empty()
+        if ambiguous
+            || !ids.is_empty()
             || group.iter().any(|b| {
-                b.priority == ContextPriority::Required || b.messages[0].metadata.imported_untrusted
+                b.priority == ContextPriority::Required
+                    || b.messages[0].metadata.imported_untrusted
+                    || b.messages[0].metadata.incomplete
             })
         {
             previous = None;
@@ -93,6 +99,7 @@ fn align_exchanges(blocks: &mut [ContextBlock], scope: &str) {
                             | "read_file"
                             | "tree"
                             | "analyze"
+                            | "developer__analyze"
                             | "session_read"
                             | "session_read_tool_output"
                     ) =>
@@ -111,7 +118,10 @@ fn align_exchanges(blocks: &mut [ContextBlock], scope: &str) {
                 b.slot = ContextSlot::SummarizedToolResults;
             }
         }
-        if let Some(record) = single.filter(|r| r.outcome == Outcome::Succeeded) {
+        if single.as_ref().is_some_and(|r| !r.is_complete()) {
+            blocks[start + 1].reason = Some("diagnostic".to_string());
+        }
+        if let Some(record) = single.filter(Observation::is_complete) {
             if let Some((earlier, ref old)) = previous {
                 if old.operation == record.operation && old.output_digest == record.output_digest {
                     for b in &mut blocks[earlier..earlier + 2] {
@@ -262,6 +272,38 @@ mod tests {
 
     async fn counter() -> TokenCounter {
         create_token_counter().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn ambiguous_calls_and_interrupted_rows_cannot_confirm_a_duplicate() {
+        let tc = counter().await;
+        let request = |id| {
+            Message::assistant().with_tool_request(id, Ok(CallToolRequestParams::new("search")))
+        };
+        let response = |id| {
+            Message::user().with_tool_response(id, Ok(rmcp::model::CallToolResult::success(vec![])))
+        };
+        let mut interrupted = request("second");
+        interrupted.metadata.incomplete = true;
+        for second in [
+            interrupted,
+            request("second")
+                .with_tool_request("second", Ok(CallToolRequestParams::new("read_file"))),
+        ] {
+            let messages = [
+                Message::user().with_text("look it up"),
+                request("first"),
+                response("first"),
+                second,
+                response("second"),
+                Message::user().with_text("resume"),
+            ];
+            let blocks = classify_blocks(&messages, &tc, BASELINE_CONTEXT_LIMIT);
+            assert!(blocks.iter().all(|b| b.priority != ContextPriority::Low));
+            assert!(blocks[3..5]
+                .iter()
+                .all(|b| b.priority == ContextPriority::Required));
+        }
     }
 
     #[tokio::test]

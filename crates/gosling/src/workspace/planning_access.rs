@@ -197,6 +197,8 @@ pub(crate) struct SearchMatch {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SearchTextResult {
     pub notice: &'static str,
+    #[serde(skip)]
+    pub(crate) single_file: bool,
     pub matches: Vec<SearchMatch>,
     pub partial: bool,
     pub truncation_reasons: Vec<TruncationReason>,
@@ -217,6 +219,8 @@ pub(crate) struct WorkspaceReadScope {
 
 struct ScopedRoot {
     id: String,
+    canonical: PathBuf,
+    saved_path_digest: String,
     dir: Dir,
     protected_prefixes: Vec<PathBuf>,
     protect_all: bool,
@@ -330,9 +334,12 @@ impl WorkspaceReadScope {
             };
             let dir = Dir::open_ambient_dir(&path, ambient_authority())
                 .map_err(|_| WorkspaceAccessError::RootUnavailable(id.clone()))?;
-            let (protect_all, protected_prefixes) = protected_prefixes(&path, protected_paths);
+            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let (protect_all, protected_prefixes) = protected_prefixes(&canonical, protected_paths);
             roots.push(ScopedRoot {
                 id,
+                canonical,
+                saved_path_digest: Self::path_digest(&path),
                 dir,
                 protected_prefixes,
                 protect_all,
@@ -509,6 +516,7 @@ impl WorkspaceReadScope {
         let mut output_bytes = 0usize;
         let mut scanned_files = 0usize;
         let mut scanned_bytes = 0usize;
+        let mut single_file = false;
 
         if path.segments.is_empty() {
             let (dir, mut ignores) = open_directory_with_ignores(root, &path, &mut control)?;
@@ -555,6 +563,7 @@ impl WorkspaceReadScope {
                     &mut control,
                 );
             } else if metadata.is_file() {
+                single_file = true;
                 scan_named_file(
                     &parent,
                     &name,
@@ -574,6 +583,7 @@ impl WorkspaceReadScope {
 
         Ok(SearchTextResult {
             notice: UNTRUSTED_NOTICE,
+            single_file,
             matches,
             partial: control.partial,
             truncation_reasons: control.truncation_reasons,
@@ -582,6 +592,32 @@ impl WorkspaceReadScope {
             scanned_bytes,
             skipped: control.skipped,
         })
+    }
+
+    pub(crate) fn path_digest(path: &Path) -> String {
+        blake3::hash(path.as_os_str().as_encoded_bytes())
+            .to_hex()
+            .to_string()
+    }
+
+    /// The canonical root distinguishes changed symlink targets on the next read.
+    /// The saved spelling lets handoff compare mappings without reopening a directory.
+    pub(crate) fn root_identity(
+        &self,
+        root_id: &str,
+    ) -> Result<(String, &str), WorkspaceAccessError> {
+        let root = self.root(root_id)?;
+        Ok((Self::path_digest(&root.canonical), &root.saved_path_digest))
+    }
+
+    pub(crate) fn source_identity(
+        &self,
+        root_id: &str,
+        path: &str,
+    ) -> Result<String, WorkspaceAccessError> {
+        let root = self.root(root_id)?;
+        let relative = validate_relative_path(path)?;
+        Ok(Self::path_digest(&root.canonical.join(relative.logical)))
     }
 
     fn root(&self, root_id: &str) -> Result<&ScopedRoot, WorkspaceAccessError> {
@@ -593,13 +629,12 @@ impl WorkspaceReadScope {
 }
 
 fn protected_prefixes(root: &Path, protected: &[PathBuf]) -> (bool, Vec<PathBuf>) {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut protect_all = false;
     let prefixes = protected
         .iter()
         .filter_map(|path| {
             let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            let relative = path.strip_prefix(&root).ok()?;
+            let relative = path.strip_prefix(root).ok()?;
             if relative.as_os_str().is_empty() {
                 protect_all = true;
                 None
@@ -1482,7 +1517,7 @@ fn decode_text(bytes: &[u8]) -> Result<&str, WorkspaceAccessError> {
     std::str::from_utf8(bytes).map_err(|_| WorkspaceAccessError::BinaryOrNonUtf8)
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
+pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }

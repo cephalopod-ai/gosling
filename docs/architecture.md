@@ -276,9 +276,18 @@ result, including structured exit state and any returned revision information. T
 directory is the session scope at packet construction. It cannot establish a complete historical
 checkout. Only adjacent identical successful lookups in one historical turn qualify for removal.
 An intervening operation breaks the match. Required exchanges stay together. Under pressure,
-recent diagnostic excerpts and message IDs accompany the summary. A later successful run of
-the same operation moves prior failures into handoff mitigation history. All such observations
-are untrusted historical evidence. Their presence cannot authorize a retry or confirm current state.
+the reduced context carries bounded diagnostic excerpts, source message IDs and the most recent
+recognized compound request. The hidden compaction message marks this evidence separately from
+generated prose so it can survive another reduction. The request preserves repeated reviews and
+exclusions. Progress must be checked against the ledger.
+
+Developer returns the readable analysis and bounded structured evidence bound to its request,
+report, saved root and individual file revisions. Only a complete, applicable retry of the same
+operation can move a failure into handoff mitigation history. Missing metadata in a legacy
+analysis, clipping, partial results and stale revisions cannot do that. Later observations of a
+different revision, including successful Developer writes to the same file, supersede earlier
+evidence. Handoff never scans the workspace. A change outside gosling requires another authorized
+observation. Historical results confer no authority.
 
 Normal Session History calls can use `session_read_tool_output` with a message ID. The database
 lookup requires one user-visible, locally recorded, single-response row in the continuity lineage
@@ -295,7 +304,19 @@ Manager off, the independently enabled session rollup can still run. Active dige
 session. Persistent generated facts use existing session summary records. Automatic summarization
 does not edit instruction files or append to global JSONL memory. Existing files stay in place.
 Legacy `summarizer:*` JSONL rows require a matching session ID. Manual entries keep their prior scope.
-Packet debug telemetry reports counts and token estimates without tool arguments or result bodies.
+Both controls default to off. Packet debug telemetry estimates input size. Separate
+`auxiliary_summarizer` debug events count one logical worker invocation, including any internal
+retries, with task, mode, outcome, elapsed time and available usage. Missing usage stays unknown.
+Worker calls suppress request logging and do not add to the primary provider's usage.
+
+Each successful rolling update commits the summary, scanned cursor and corresponding facts in
+one SQLite transaction after inference. The transaction checks the previous checkpoint and the
+message and workspace revision. A late result or error cannot replace the winner. Unchanged
+facts retain their original attribution. A new fact can cite a unique exact line of eligible,
+redacted source text. Model-supplied references are ignored. Ambiguous and synthesized facts
+have no exact source. The scan cursor counts excluded rows too. A page without eligible text
+can advance a prior checkpoint without inference. ACP and handoff read the pair together.
+Unversioned rollups are readable as stale and rebuild from eligible rows.
 
 ## Context compaction history
 
@@ -355,6 +376,12 @@ whether it is retrieved for a task, what it supports, and what the current execu
 Retrieved documents, tool results, memories, Recall Brief evidence, summaries, handoff checkpoints,
 and imported history answer only the first three. Authority stays in host records: the permission
 store, the session's mode and folder grants, plan lifecycle rows, and `skill_admissions`.
+
+Native `find_skills` ranks each clear action and subject in request order, including repeats.
+It considers exclusions and competing scopes and authorities before limiting displayed matches.
+An uncertain or weak request can yield no selection. This English-language heuristic provides
+guidance only. It never schedules stages. Supporting-file hashes identify individual reads.
+A verified `SKILL.md` digest leaves package freshness unverified.
 
 Skills pass through discovery, loading, admission, and authorization as separate steps. `load_skill`
 and skill slash commands build a `SkillAdmission` from the discovery adapter's source kind and the

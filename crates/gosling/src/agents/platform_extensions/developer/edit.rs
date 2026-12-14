@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::workspace::planning_access::{hex_sha256, WorkspaceReadScope};
 use rmcp::model::{CallToolResult, Content};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -32,6 +33,20 @@ pub struct FileEditParams {
 }
 
 pub struct EditTools;
+
+fn written_file(path: &Path, requested: &str, bytes: &[u8], description: String) -> CallToolResult {
+    let mut result = CallToolResult::success(vec![Content::text(description).with_priority(0.0)]);
+    // Bind the exact bytes passed to the atomic write. A later read could
+    // observe another writer's revision or run outside the original scope.
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    result.structured_content = Some(serde_json::json!({
+        "gosling_file_update": 1,
+        "requested_path_digest": WorkspaceReadScope::path_digest(Path::new(requested)),
+        "file_identity": WorkspaceReadScope::path_digest(&canonical),
+        "content_sha256": hex_sha256(bytes),
+    }));
+    result
+}
 
 impl EditTools {
     pub fn new() -> Self {
@@ -88,11 +103,12 @@ impl EditTools {
             Ok(()) => {
                 let line_count = params.content.lines().count();
                 let action = if is_new { "Created" } else { "Wrote" };
-                CallToolResult::success(vec![Content::text(format!(
-                    "{} {} ({} lines)",
-                    action, params.path, line_count
-                ))
-                .with_priority(0.0)])
+                written_file(
+                    &path,
+                    &params.path,
+                    params.content.as_bytes(),
+                    format!("{} {} ({} lines)", action, params.path, line_count),
+                )
             }
             Err(error) => CallToolResult::error(vec![Content::text(format!(
                 "Failed to write {}: {}",
@@ -134,11 +150,15 @@ impl EditTools {
             Ok(()) => {
                 let old_lines = params.before.lines().count();
                 let new_lines = params.after.lines().count();
-                CallToolResult::success(vec![Content::text(format!(
-                    "Edited {} ({} lines -> {} lines)",
-                    params.path, old_lines, new_lines
-                ))
-                .with_priority(0.0)])
+                written_file(
+                    &path,
+                    &params.path,
+                    new_content.as_bytes(),
+                    format!(
+                        "Edited {} ({} lines -> {} lines)",
+                        params.path, old_lines, new_lines
+                    ),
+                )
             }
             Err(error) => CallToolResult::error(vec![Content::text(format!(
                 "Failed to write {}: {}",
