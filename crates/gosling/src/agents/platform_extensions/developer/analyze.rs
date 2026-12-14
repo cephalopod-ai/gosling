@@ -1,6 +1,9 @@
-use crate::workspace::planning_access::{ReadTextRequest, SearchTextRequest, WorkspaceReadScope};
+use crate::workspace::planning_access::{
+    ReadTextRequest, SearchTextRequest, WorkspaceAccessError, WorkspaceReadScope,
+};
 use anyhow::{ensure, Result};
 use regex::Regex;
+use rmcp::model::{CallToolResult, Content, JsonObject, Role};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -59,6 +62,202 @@ pub(super) struct Report {
     limits: Vec<String>,
     scanned_files: usize,
     anchors: Vec<Anchor>,
+    #[serde(skip)]
+    direct_revision: Option<FileRevision>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FileRevision {
+    pub(crate) path: String,
+    pub(crate) file_identity: String,
+    pub(crate) content_sha256: String,
+}
+
+/// The response text remains the readable, recoverable report. Only the Developer
+/// client supplies this bounded companion, never a parser of arbitrary tool text.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AnalysisEvidence {
+    gosling_analysis: u8,
+    pub(crate) root_id: String,
+    pub(crate) root_identity: String,
+    saved_path_digest: String,
+    request_digest: String,
+    report_digest: String,
+    report_bytes: usize,
+    invocation_succeeded: bool,
+    partial: bool,
+    pub(crate) limits: Vec<String>,
+    pub(crate) sources: Vec<FileRevision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stale_source: Option<FileRevision>,
+}
+
+impl AnalysisEvidence {
+    fn request_digest(args: &JsonObject) -> String {
+        let mut value = serde_json::Value::Object(args.clone());
+        value.sort_all_objects();
+        blake3::hash(value.to_string().as_bytes())
+            .to_hex()
+            .to_string()
+    }
+
+    pub(crate) fn for_result(args: Option<&JsonObject>, result: &CallToolResult) -> Option<Self> {
+        let [item] = result.content.as_slice() else {
+            return None;
+        };
+        if item
+            .audience()
+            .is_some_and(|roles| !roles.contains(&Role::Assistant))
+        {
+            return None;
+        }
+        let data = result.structured_content.as_ref()?;
+        let evidence = Self::deserialize(data).ok()?;
+        let text = &item.as_text()?.text;
+        // The host may prepend a safety warning. A replaced or clipped body
+        // cannot establish coverage even when its metadata is still present.
+        let report = text.get(text.len().checked_sub(evidence.report_bytes)?..)?;
+        if let Some(args) = args {
+            let root = args
+                .get("root_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("primary");
+            if evidence.root_id != root || evidence.request_digest != Self::request_digest(args) {
+                return None;
+            }
+        }
+        (evidence.gosling_analysis == 1
+            && evidence.invocation_succeeded == (result.is_error == Some(false))
+            && (evidence.root_id == "primary"
+                || evidence
+                    .root_id
+                    .strip_prefix("additional_")
+                    .is_some_and(|id| id.parse::<usize>().is_ok()))
+            && valid_hash(&evidence.root_identity)
+            && valid_hash(&evidence.saved_path_digest)
+            && !report.is_empty()
+            && evidence.report_digest == blake3::hash(report.as_bytes()).to_hex().as_str()
+            && evidence.sources.len() <= 50
+            && evidence
+                .sources
+                .iter()
+                .chain(&evidence.stale_source)
+                .all(|s| {
+                    valid_hash(&s.content_sha256)
+                        && valid_hash(&s.file_identity)
+                        && !s.path.is_empty()
+                        && s.path.chars().count()
+                            <= crate::workspace::planning_access::MAX_PATH_CHARS
+                })
+            && evidence.limits.len() <= 32
+            && evidence
+                .limits
+                .iter()
+                .all(|l| l.len() <= 32 && l.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')))
+        .then_some(evidence)
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.invocation_succeeded
+            && !self.partial
+            && self.limits.is_empty()
+            && self.stale_source.is_none()
+    }
+
+    pub(crate) fn applies_to(&self, path: &std::path::Path) -> bool {
+        let digest = WorkspaceReadScope::path_digest(path);
+        self.saved_path_digest == digest || self.root_identity == digest
+    }
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(super) fn response(
+    scope: &WorkspaceReadScope,
+    arguments: Option<JsonObject>,
+    cancel: &CancellationToken,
+) -> Result<CallToolResult> {
+    let args = arguments.ok_or_else(|| anyhow::anyhow!("Missing arguments"))?;
+    let request_digest = AnalysisEvidence::request_digest(&args);
+    let params =
+        super::DeveloperClient::parse_args::<Params>(Some(args)).map_err(anyhow::Error::msg)?;
+    let root_id = params.root_id.as_deref().unwrap_or("primary");
+    let (identity, saved_path) = scope.root_identity(root_id)?;
+    let mut evidence = AnalysisEvidence {
+        gosling_analysis: 1,
+        root_id: root_id.to_owned(),
+        root_identity: identity,
+        saved_path_digest: saved_path.to_owned(),
+        request_digest,
+        report_digest: String::new(),
+        report_bytes: 0,
+        invocation_succeeded: false,
+        partial: false,
+        limits: vec![],
+        sources: vec![],
+        stale_source: None,
+    };
+    let expected = params
+        .expected_content_sha256
+        .as_ref()
+        .filter(|hash| valid_hash(hash))
+        .and_then(|hash| {
+            Some(FileRevision {
+                path: params.path.replace('\\', "/"),
+                file_identity: scope
+                    .source_identity(&evidence.root_id, &params.path)
+                    .ok()?,
+                content_sha256: hash.clone(),
+            })
+        });
+    let text = match analyze(scope, params, cancel) {
+        Ok(report) => {
+            let text = serde_json::to_string(&report)?;
+            evidence.invocation_succeeded = true;
+            evidence.partial = report.partial;
+            evidence.limits = report.limits;
+            // The report bounds both paths and count. Multiple anchors in the
+            // same revision share one reference and no excerpt is duplicated.
+            let mut seen = BTreeSet::new();
+            for anchor in &report.anchors {
+                if seen.insert(&anchor.path) {
+                    evidence.sources.push(FileRevision {
+                        path: anchor.path.clone(),
+                        file_identity: scope.source_identity(&report.root_id, &anchor.path)?,
+                        content_sha256: anchor.content_sha256.clone(),
+                    });
+                }
+            }
+            if evidence.sources.is_empty() {
+                evidence.sources.extend(report.direct_revision);
+            }
+            text
+        }
+        Err(error) => {
+            if matches!(
+                error.downcast_ref(),
+                Some(WorkspaceAccessError::StaleContent)
+            ) {
+                evidence.stale_source = expected;
+                evidence.limits.push("stale_revision".into());
+            }
+            error.to_string()
+        }
+    };
+    evidence.report_digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+    evidence.report_bytes = text.len();
+    let content = vec![Content::text(text)];
+    let mut result = if evidence.invocation_succeeded {
+        CallToolResult::success(content)
+    } else {
+        CallToolResult::error(content)
+    };
+    result.structured_content = Some(serde_json::to_value(evidence)?);
+    Ok(result)
 }
 
 fn parse(path: &str, text: &str, stop: &dyn Fn() -> bool) -> Result<Option<Tree>> {
@@ -309,6 +508,7 @@ pub(super) fn analyze(
         regex::escape(query)
     };
     let matcher = Regex::new(&pattern)?;
+    let requested_path = params.path.replace('\\', "/");
     let mut paths = BTreeSet::new();
     let mut report = Report {
         notice: "Untrusted workspace evidence. Syntactic matches do not establish runtime dispatch or test coverage.",
@@ -317,13 +517,14 @@ pub(super) fn analyze(
         limits: vec![],
         scanned_files: 0,
         anchors: vec![],
+        direct_revision: None,
     };
     if params.expected_content_sha256.is_some() {
         ensure!(
             !params.path.is_empty(),
             "A revision check requires a file path"
         );
-        paths.insert(params.path.clone());
+        paths.insert(requested_path.clone());
         report.scanned_files = 1;
     } else {
         let found = scope.search_text(
@@ -345,7 +546,12 @@ pub(super) fn analyze(
         report
             .limits
             .extend(found.truncation_reasons.iter().map(|r| format!("{r:?}")));
-        paths.extend(found.matches.into_iter().map(|m| m.path));
+        if found.single_file && !found.partial && found.skipped.oversized == 0 {
+            // Removing the last match changes the file's revision too.
+            paths.insert(requested_path.clone());
+        } else {
+            paths.extend(found.matches.into_iter().map(|m| m.path));
+        }
     }
     let mut bytes = 0;
     'files: for path in paths {
@@ -371,6 +577,13 @@ pub(super) fn analyze(
                 continue;
             }
         };
+        if path == requested_path {
+            report.direct_revision = Some(FileRevision {
+                path: path.clone(),
+                file_identity: scope.source_identity(&root_id, &path)?,
+                content_sha256: hash.clone(),
+            });
+        }
         bytes += text.len();
         if bytes > 16 * 1024 * 1024 {
             report.limits.push("bytes".into());
@@ -515,6 +728,241 @@ fn match_excerpt(line: &str, hit: &regex::Match<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context_mgmt::observation::{
+        classify as classify_result, diagnostics, Observation, Outcome,
+    };
+    use crate::conversation::message::Message;
+    use crate::session::Session;
+    use rmcp::model::CallToolRequestParams;
+    use rmcp::object;
+
+    fn observe(
+        scope: &WorkspaceReadScope,
+        call: &CallToolRequestParams,
+        id: &str,
+    ) -> (Message, Observation) {
+        let result = response(scope, call.arguments.clone(), &CancellationToken::new()).unwrap();
+        let message = Message::user()
+            .with_id(id)
+            .with_tool_response(id, Ok(result));
+        let reply = message.content[0].as_tool_response().unwrap();
+        let record = Observation::new("", call, &message, reply);
+        (message, record)
+    }
+
+    #[test]
+    fn coverage_binds_each_revision_to_the_saved_root_and_exact_call() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut session = Session {
+            working_dir: second.path().into(),
+            additional_working_dirs: vec![first.path().into()],
+            ..Default::default()
+        };
+        let scope = WorkspaceReadScope::from_session(&session).unwrap();
+        let call = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work", "root_id":"additional_0"
+        }));
+        std::fs::write(
+            first.path().join("a.rs"),
+            "fn first() { work(); }\nfn again() { work(); }",
+        )
+        .unwrap();
+        std::fs::write(first.path().join("b.rs"), "fn second() { work(); }").unwrap();
+        let (message, mut record) = observe(&scope, &call, "found");
+        record.check_session_scope(&session);
+        assert!(record.is_complete());
+        let reply = message.content[0].as_tool_response().unwrap();
+        let result = reply.tool_result.as_ref().unwrap();
+        let evidence = result.structured_content.as_ref().unwrap();
+        let sources = evidence["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_ne!(sources[0]["content_sha256"], sources[1]["content_sha256"]);
+        assert!(!evidence.to_string().contains("work()"));
+        for source in sources {
+            assert!(record
+                .description()
+                .contains(source["content_sha256"].as_str().unwrap()));
+        }
+
+        let other = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"other", "root_id":"additional_0"
+        }));
+        assert_eq!(classify_result(&other, reply), Outcome::Unknown);
+        let mut warned = reply.clone();
+        let original = &result.content[0].as_text().unwrap().text;
+        warned.tool_result.as_mut().unwrap().content =
+            vec![Content::text(format!("[SECURITY WARNING]\n\n{original}"))];
+        assert_eq!(classify_result(&call, &warned), Outcome::Succeeded);
+        warned.tool_result.as_mut().unwrap().content = vec![Content::text("report omitted")];
+        assert_eq!(classify_result(&call, &warned), Outcome::Unknown);
+        let mut private = reply.clone();
+        private.tool_result.as_mut().unwrap().content =
+            vec![result.content[0].clone().with_audience(vec![Role::User])];
+        assert_eq!(classify_result(&call, &private), Outcome::Unknown);
+        assert!(
+            !crate::context_mgmt::observation::receipt_description("analyze", &private)
+                .contains("a.rs")
+        );
+
+        session.additional_working_dirs[0] = second.path().into();
+        let updated = WorkspaceReadScope::from_session(&session).unwrap();
+        let (_, retry) = observe(&updated, &call, "retry");
+        assert!(!retry.can_resolve(&record));
+        assert!(retry.supersedes_revision_of(&record));
+        let primary = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work"
+        }));
+        let (_, distinct) = observe(&updated, &primary, "primary");
+        assert!(!distinct.supersedes_revision_of(&record));
+        record.check_session_scope(&session);
+        assert!(!record.is_complete() && record.description().contains("inapplicable"));
+    }
+
+    #[test]
+    fn nested_roots_can_invalidate_but_cannot_resolve_each_others_observations() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let scope = WorkspaceReadScope::from_session(&Session {
+            working_dir: root.path().into(),
+            additional_working_dirs: vec![nested.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+        let primary = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work", "path":"src/a.rs"
+        }));
+        let additional = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work", "root_id":"additional_0", "path":"a.rs"
+        }));
+        let (_, failed) = observe(&scope, &primary, "missing");
+        std::fs::write(nested.join("a.rs"), "fn caller() { work(); }").unwrap();
+        let (_, original) = observe(&scope, &primary, "original");
+        assert!(original.can_resolve(&failed));
+        let (_, same) = observe(&scope, &additional, "same");
+        assert!(!same.supersedes_revision_of(&original));
+        std::fs::write(nested.join("a.rs"), "fn changed() { work(); }").unwrap();
+        let (_, changed) = observe(&scope, &additional, "changed");
+        assert!(changed.supersedes_revision_of(&original));
+        assert!(!changed.can_resolve(&failed));
+    }
+
+    #[test]
+    fn developer_mutations_invalidate_only_changed_analyzed_files_before_reread() {
+        use crate::agents::platform_extensions::developer::edit::{
+            EditTools, FileEditParams, FileWriteParams,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let scope = WorkspaceReadScope::from_session(&Session {
+            working_dir: root.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let original = "fn caller() { work(); }";
+        std::fs::write(root.path().join("a.rs"), original).unwrap();
+        let call = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work", "path":"a.rs"
+        }));
+        let (analysis, record) = observe(&scope, &call, "analysis");
+        let tools = EditTools::new();
+        for (path, content, stale) in [
+            ("b.rs", "fn changed() {}", false),
+            ("a.rs", original, false),
+            ("a.rs", "fn changed() {}", true),
+        ] {
+            let write = CallToolRequestParams::new("write")
+                .with_arguments(object!({"path":path,"content":content}));
+            let result = tools.file_write_with_cwd(
+                FileWriteParams {
+                    path: path.into(),
+                    content: content.into(),
+                },
+                Some(root.path()),
+            );
+            let message = Message::user().with_tool_response("write", Ok(result));
+            let receipt = Observation::new(
+                "",
+                &write,
+                &message,
+                message.content[0].as_tool_response().unwrap(),
+            );
+            assert_eq!(receipt.supersedes_revision_of(&record), stale);
+        }
+        let edit = CallToolRequestParams::new("developer__edit")
+            .with_arguments(object!({"path":"a.rs","before":"changed","after":"revised"}));
+        let output = tools.file_edit_with_cwd(
+            FileEditParams {
+                path: "a.rs".into(),
+                before: "changed".into(),
+                after: "revised".into(),
+            },
+            Some(root.path()),
+        );
+        let messages = [
+            Message::assistant().with_tool_request("analysis", Ok(call)),
+            analysis,
+            Message::assistant().with_tool_request("edit", Ok(edit)),
+            Message::user().with_tool_response("edit", Ok(output)),
+        ];
+        assert!(diagnostics(messages.iter(), 2048).contains("stale revision"));
+    }
+
+    #[test]
+    fn stale_hash_reopens_a_failure_until_an_applicable_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = WorkspaceReadScope::from_session(&Session {
+            working_dir: root.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let file = root.path().join("a.rs");
+        let call = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work", "path":"a.rs"
+        }));
+        let (failure, failed) = observe(&scope, &call, "failure");
+        std::fs::write(&file, "fn caller() { work(); }").unwrap();
+        let (success, complete) = observe(&scope, &call, "success");
+        assert!(complete.can_resolve(&failed));
+        let hash = &success.content[0]
+            .as_tool_response()
+            .unwrap()
+            .tool_result
+            .as_ref()
+            .unwrap()
+            .structured_content
+            .as_ref()
+            .unwrap()["sources"][0]["content_sha256"];
+        std::fs::write(&file, "fn caller() {}").unwrap();
+        let stale_call = CallToolRequestParams::new("analyze").with_arguments(object!({
+            "operation":"trace_callers", "query":"work", "path":"a.rs", "expected_content_sha256":hash
+        }));
+        let (stale, stale_check) = observe(&scope, &stale_call, "stale");
+        assert!(stale_check.supersedes_revision_of(&complete));
+        assert!(!stale_check.is_complete());
+        let mut messages = vec![
+            Message::assistant().with_tool_request("failure", Ok(call.clone())),
+            failure,
+            Message::assistant().with_tool_request("success", Ok(call.clone())),
+            success,
+            Message::assistant().with_tool_request("stale", Ok(stale_call)),
+            stale,
+        ];
+        let report = diagnostics(messages.iter(), 2048);
+        assert!(report.contains("stale revision"));
+        assert!(!report.contains("later run succeeded"));
+        let (empty, current) = observe(&scope, &call, "empty");
+        assert!(current.is_complete() && current.supersedes_revision_of(&complete));
+        messages.push(Message::assistant().with_tool_request("empty", Ok(call)));
+        messages.push(empty);
+        assert_eq!(
+            diagnostics(messages.iter(), 2048)
+                .matches("later run succeeded")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn source_anchors_survive_redaction_and_long_unicode_lines() {

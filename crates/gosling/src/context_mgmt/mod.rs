@@ -13,7 +13,7 @@ use gosling_providers::retry::{retry_operation, RetryConfig};
 use indoc::indoc;
 use rmcp::model::{Role, Tool};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tracing::info;
@@ -177,6 +177,86 @@ fn starts_reply(message: &Message, previous_visible: Option<&Message>) -> bool {
     is_turn_start(message)
         && ((message.is_user_visible() && !message.metadata.steer)
             || previous_visible.is_none_or(is_final_answer))
+}
+
+/// Keep the request itself, including exclusions and repeated stages. A
+/// discovery result cannot establish that any of those stages ran.
+pub(crate) fn workflow_request(message: &Message) -> Option<String> {
+    if message.role != Role::User
+        || !message.is_user_visible()
+        || message.metadata.imported_untrusted
+        || message.is_tool_response()
+        || message.metadata.incomplete
+        || (message.metadata.steer && !message.is_agent_visible())
+    {
+        return None;
+    }
+    let text = message.agent_visible_content().as_concat_text();
+    let safe = crate::session::handoff::redact_session_history_for_agent(&text, 2_000);
+    (crate::skills::search::workflow_stages(&safe).len() > 1).then_some(safe)
+}
+
+const CONTINUITY_META: &str = "gosling/compaction-evidence-v1";
+
+/// Only carry the bounded evidence block of a previous hidden compaction.
+/// Never parse a tool's prose or resurface raw rows behind a visibility boundary.
+fn prior_evidence(message: &Message) -> Option<&str> {
+    if message.role != Role::User
+        || message.is_user_visible()
+        || !message.is_agent_visible()
+        || message.metadata.imported_untrusted
+    {
+        return None;
+    }
+    message.content.iter().find_map(|part| {
+        let MessageContent::Text(text) = part else {
+            return None;
+        };
+        text.meta
+            .as_ref()?
+            .get(CONTINUITY_META)?
+            .as_bool()?
+            .then_some(text.text.as_str())
+    })
+}
+
+pub(crate) fn continuity_evidence<'a>(
+    messages: impl DoubleEndedIterator<Item = &'a Message> + Clone,
+    diagnostics: String,
+    summary: &str,
+) -> String {
+    let mut evidence = String::new();
+    if let Some(request) = messages
+        .clone()
+        .rev()
+        .filter(|msg| msg.is_agent_visible())
+        .find_map(workflow_request)
+        .filter(|request| !summary.contains(request))
+    {
+        evidence.push_str(&format!(
+            "\n[Historical request, progress unverified, no authorization]\n{request}\n"
+        ));
+    }
+    evidence.push_str(&diagnostics);
+    if let Some(previous) = messages.rev().find_map(prior_evidence) {
+        let remaining = 4096usize.saturating_sub(evidence.chars().count());
+        if remaining > 0 && !summary.contains(previous) && !evidence.contains(previous) {
+            evidence.push_str(&crate::session::handoff::redact_session_history_for_agent(
+                previous, remaining,
+            ));
+        }
+    }
+    evidence
+}
+
+pub(crate) fn with_continuity_evidence(mut summary_message: Message, evidence: String) -> Message {
+    if !evidence.is_empty() {
+        summary_message = summary_message.with_text(evidence);
+        if let Some(MessageContent::Text(text)) = summary_message.content.last_mut() {
+            text.raw.meta = Some(rmcp::model::Meta(rmcp::object!({(CONTINUITY_META): true})));
+        }
+    }
+    summary_message
 }
 
 /// Index of the prompt whose reply is still in progress: the newest prompt a
@@ -654,12 +734,22 @@ pub async fn compact_messages(
         )
     };
 
-    let diagnostics = observation::diagnostics(messages_to_compact.iter(), 2048);
-    let summary_message = if diagnostics.is_empty() {
-        summary_message
-    } else {
-        summary_message.with_text(diagnostics)
-    };
+    let evidence = continuity_evidence(
+        messages_to_compact
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, msg)| {
+                preserved_user_message
+                    .as_ref()
+                    .is_none_or(|(p, _)| *p != idx)
+                    .then_some(msg)
+            }),
+        observation::diagnostics(messages_to_compact.iter(), 2048),
+        // Generated text can quote a request, then drop it on the next pass.
+        // Durable evidence must keep its own marker across both reductions.
+        "",
+    );
+    let summary_message = with_continuity_evidence(summary_message, evidence);
     let summary = summary_message.as_concat_text();
     let source_message_ids = messages_to_compact
         .iter()
@@ -1140,26 +1230,36 @@ pub async fn auto_compact_reduction_budget(
 // Both reduction paths act by ID across the whole transcript. Only an
 // unambiguous request followed by one successful response can be reduced.
 fn successful_tool_pairs(messages: &[Message], standalone: bool) -> HashSet<&str> {
-    let mut requests = HashSet::new();
+    let mut requests = HashMap::new();
     let mut paired = HashSet::new();
     let mut excluded = HashSet::new();
     for message in messages {
         let eligible = message.is_agent_visible()
             && !message.metadata.imported_untrusted
+            && !message.metadata.incomplete
             && (!standalone || message.content.len() == 1);
         for content in &message.content {
             match content {
                 MessageContent::ToolRequest(request) => {
                     let id = request.id.as_str();
-                    if !eligible || request.tool_call.is_err() || !requests.insert(id) {
+                    if !eligible
+                        || request.tool_call.is_err()
+                        || requests.insert(id, request).is_some()
+                    {
                         excluded.insert(id);
                     }
                 }
                 MessageContent::ToolResponse(response) => {
                     let id = response.id.as_str();
                     if !eligible
-                        || !requests.contains(id)
-                        || observation::outcome(response) != observation::Outcome::Succeeded
+                        || !requests
+                            .get(id)
+                            .and_then(|request| request.tool_call.as_ref().ok())
+                            .is_some_and(|call| {
+                                !observation::is_analysis_tool(&call.name)
+                                    && observation::classify(call, response)
+                                        == observation::Outcome::Succeeded
+                            })
                         || !paired.insert(id)
                     {
                         excluded.insert(id);
@@ -1944,6 +2044,49 @@ mod tests {
             _model_config: &ModelConfig,
         ) -> Result<usize, ProviderError> {
             Ok(self.config.context_limit())
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_compaction_keeps_evidence_even_if_the_first_summary_quotes_it() {
+        let request = "Audit the MCP server, repair the accepted defect, then audit the patch.";
+        let mut conversation = Conversation::new_unvalidated(vec![
+            Message::user().with_text(request).with_generated_id(),
+            Message::assistant()
+                .with_tool_request("read", Ok(CallToolRequestParams::new("read_file"))),
+            Message::user().with_generated_id().with_tool_response(
+                "read",
+                Ok(rmcp::model::CallToolResult::error(vec![RawContent::text(
+                    "E_LOOKUP_RETRY",
+                )
+                .no_annotation()])),
+            ),
+            Message::assistant().with_text("Blocked"),
+        ]);
+        for digest in [request, "Summary lost the request"] {
+            let provider = MockProvider::new(Message::assistant().with_text(digest), 10_000);
+            let result = compact_messages(
+                &provider,
+                &provider.config,
+                "test-session",
+                &conversation,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+            conversation =
+                serde_json::from_slice(&serde_json::to_vec(&result.conversation).unwrap()).unwrap();
+            let visible = conversation.agent_visible_messages();
+            let evidence = visible.iter().find_map(prior_evidence).unwrap();
+            assert_eq!(evidence.matches(request).count(), 1);
+            assert!(evidence.contains("E_LOOKUP_RETRY"), "{evidence}");
+            let ids = conversation
+                .messages()
+                .iter()
+                .filter_map(|m| m.id.as_ref())
+                .collect::<Vec<_>>();
+            assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
         }
     }
 

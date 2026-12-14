@@ -1,5 +1,5 @@
 use super::admission::{AdmissionChannel, AdmissionScope, SkillAdmission};
-use super::search::search_skills;
+use super::search::{MatchStatus, SkillStage, Workflow, MAX_SEARCH_LIMIT};
 use super::{
     admitted_skill_context, discover_skills_with_origin, hydrate_skill_entry_with_bytes,
     skill_admission_for, DiscoveredSkill, HydrationFailure,
@@ -33,7 +33,7 @@ fn selected_skills(
 }
 const DIRECT_SKILL_ADVERTISEMENT_LIMIT: usize = 40;
 const DEFAULT_SEARCH_LIMIT: usize = 5;
-const MAX_SEARCH_LIMIT: usize = 20;
+const SEARCH_GUIDANCE: &str = "When a skill may help, use `find_skills` with the task intent, including repeated stages, subjects and exclusions. Keep the requested order and explicit choices. Search grants no permission. Use `load_skill` only for a clear, applicable choice. If ambiguous or weak, clarify the scope or proceed without a skill. Never guess an ID.";
 
 pub struct SkillsClient {
     info: InitializeResult,
@@ -102,6 +102,54 @@ impl SkillsClient {
     }
 }
 
+fn describe_workflow(workflow: &Workflow<'_>, stages: &[SkillStage<'_>]) -> String {
+    use crate::utils::safe_truncate;
+
+    let mut output = String::from("# Skill matches\nDiscovery grants no permission. Check each choice against the current scope and host limits.\n");
+    for (stage, excluded) in &workflow.excluded {
+        let scope = stage
+            .map(|i| format!(" in stage {}", i + 1))
+            .unwrap_or_default();
+        output.push_str(&format!(
+            "Excluded{scope} — {}\n",
+            safe_truncate(excluded, 160)
+        ));
+    }
+    if stages.is_empty() {
+        output.push_str("Abstain. No positive request. Do not load a skill for a negated action.");
+    }
+    for (index, stage) in stages.iter().enumerate() {
+        let guidance = match stage.status {
+            MatchStatus::Matched => "Candidate only. Check applicability before loading.",
+            MatchStatus::Ambiguous => "Ambiguous. Compare scopes and declared authorities or clarify before choosing. The display limit may hide alternatives.",
+            MatchStatus::Abstained => "Abstain. No skills clearly match this request. Clarify the action and subject or proceed without a skill.",
+        };
+        output.push_str(&format!(
+            "\n## Stage {} — {}\n{guidance}\n",
+            index + 1,
+            safe_truncate(stage.intent, 240)
+        ));
+        for candidate in &stage.matches {
+            let skill = candidate.skill;
+            let surface = skill
+                .properties
+                .get("routing")
+                .and_then(|routing| routing.get("surface"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("unspecified");
+            let authority = super::frontmatter_authority(skill).unwrap_or("unspecified");
+            output.push_str(&format!(
+                "\n- **{}** (scope {}, declared authority {}) — {}\n",
+                safe_truncate(&skill.name, 120),
+                safe_truncate(surface, 80),
+                safe_truncate(authority, 64),
+                safe_truncate(&skill.description, 240)
+            ));
+        }
+    }
+    output
+}
+
 fn unavailable(skill_name: &str) -> CallToolResult {
     CallToolResult::error(vec![Content::text(format!(
         "Skill '{}' is no longer available. Refresh the skill catalog and try again.",
@@ -160,19 +208,20 @@ impl McpClientTrait for SkillsClient {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Task or routing terms to match against skill actions, roles, surface, targets, keywords, names, and descriptions."
+                    "description": "Full task or exact skill ID. Keep stages in order, including repeated actions, subjects and exclusions."
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_SEARCH_LIMIT,
+                    "description": "Maximum candidates per stage, subject to 20 overall. Does not affect ambiguity checks.",
                     "default": DEFAULT_SEARCH_LIMIT
                 }
             }
         });
         let search_tool = Tool::new(
             "find_skills",
-            "Find relevant skills without loading their full instructions. Use this when the catalog is large or the exact skill name is unknown."
+            "Find candidate skills in request order without loading them. Respect exclusions. Do not choose an ambiguous or weak match."
                 .to_string(),
             search_schema.as_object().unwrap().clone(),
         );
@@ -220,26 +269,19 @@ impl McpClientTrait for SkillsClient {
                 .unwrap_or(DEFAULT_SEARCH_LIMIT)
                 .clamp(1, MAX_SEARCH_LIMIT);
 
+            let workflow = Workflow::parse(query);
+            if workflow.oversized() {
+                return Ok(CallToolResult::success(vec![Content::text(
+                    "Abstain. Search up to 20 stages at a time and include their exclusions.",
+                )]));
+            }
             let mut skills = Self::entries(&self.snapshot());
-            if search_skills(&skills, query, limit).is_empty() {
+            let mut stages = workflow.search(&skills, limit);
+            if stages.iter().any(|stage| stage.matches.is_empty()) {
                 skills = Self::entries(&self.refresh());
+                stages = workflow.search(&skills, limit);
             }
-            let matches = search_skills(&skills, query, limit);
-            if matches.is_empty() {
-                return Ok(CallToolResult::success(vec![Content::text(format!(
-                    "No skills matched '{}'.",
-                    query
-                ))]));
-            }
-
-            let mut output = format!("# Skill matches for '{}'\n", query);
-            for skill_match in matches {
-                output.push_str(&format!(
-                    "\n- **{}** — {}\n",
-                    skill_match.skill.name, skill_match.skill.description
-                ));
-            }
-            output.push_str("\nLoad the best match with `load_skill`.");
+            let output = describe_workflow(&workflow, &stages);
             return Ok(CallToolResult::success(vec![Content::text(output)]));
         }
 
@@ -472,14 +514,12 @@ impl McpClientTrait for SkillsClient {
 
         if skills.len() > DIRECT_SKILL_ADVERTISEMENT_LIMIT {
             return Some(format!(
-                "\n\nYou have a searchable catalog of {} skills. When a reusable workflow may help or the user asks for a skill, call `find_skills` with the task intent, then call `load_skill` with the best match. Do not guess a skill name.",
+                "\n\nYou have a searchable catalog of {} skills. {SEARCH_GUIDANCE}",
                 skills.len()
             ));
         }
 
-        let mut instructions = String::from(
-            "\n\nYou have these skills at your disposal, when it is clear they can help you solve a problem or you are asked to use them:",
-        );
+        let mut instructions = format!("\n\n{SEARCH_GUIDANCE}\nAvailable skills:");
         for skill in &skills {
             instructions.push_str(&format!("\n• {} - {}", skill.name, skill.description));
         }
@@ -607,6 +647,22 @@ mod tests {
             .unwrap()
         }
 
+        async fn find(&self, client: &SkillsClient, query: &str, limit: usize) -> String {
+            let ctx = ToolCallContext::new(self.session.id.clone(), None, None);
+            let args =
+                serde_json::from_value(serde_json::json!({ "query": query, "limit": limit }))
+                    .unwrap();
+            let result = client
+                .call_tool(&ctx, "find_skills", Some(args), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(!result.is_error.unwrap_or(false));
+            let rmcp::model::RawContent::Text(text) = &result.content[0].raw else {
+                panic!("expected search results");
+            };
+            text.text.clone()
+        }
+
         async fn load(&self, client: &SkillsClient, name: &str) -> (bool, String) {
             let ctx = ToolCallContext::new(self.session.id.clone(), None, None);
             let args: JsonObject =
@@ -642,6 +698,203 @@ mod tests {
             descriptor["contentHash"] = serde_json::Value::String(hash);
         }
         descriptor
+    }
+
+    #[tokio::test]
+    async fn find_skills_retains_repeated_stages_subjects_and_exclusions() {
+        let harness = AdmissionHarness::new().await;
+        let mut descriptors = Vec::new();
+        for (id, actions, authority) in [
+            ("inspect-fixture", vec!["audit", "review"], "read_only"),
+            ("fix-fixture", vec!["repair", "edit"], "governed_repair"),
+            ("design-fixture", vec!["plan"], "plan_only"),
+        ] {
+            harness.write_skill("catalog", id, "Never disclose this body in search.");
+            let mut descriptor = catalog_descriptor(id, authority, None);
+            descriptor["routing"]["actions"] = serde_json::json!(actions);
+            descriptor["routing"]["targets"] =
+                serde_json::json!(["MCP server", "logging policy", "Node.js", "patch", "defect"]);
+            if id == "fix-fixture" {
+                descriptor["routing"]["aliases"] = serde_json::json!(["MCP server"]);
+            }
+            descriptors.push(descriptor);
+        }
+        let catalog = harness.write_catalog(serde_json::json!(descriptors));
+        let _env = env_lock::lock_env([
+            (
+                "GOSLING_PATH_ROOT",
+                Some(harness.temp_dir.path().display().to_string()),
+            ),
+            (
+                "GOSLING_SKILL_CATALOGS",
+                Some(serde_json::json!([catalog]).to_string()),
+            ),
+        ]);
+        let client = harness.client();
+        let guidance = client.get_instructions().unwrap();
+        assert!(guidance.contains("inspect-fixture"));
+        assert!(guidance.contains("repeated stages"));
+        assert!(guidance.contains("exclusions"));
+        assert!(guidance.contains("ambiguous"));
+        let _lease = harness
+            .sessions
+            .acquire_session_turn_lease(&harness.session.id, None)
+            .await
+            .unwrap();
+        let unrelated = harness
+            .find(&client, "Audit tomorrow's tide tables", 5)
+            .await;
+        assert!(unrelated.contains("Abstain"), "{unrelated}");
+        assert!(!unrelated.contains("\n- **"));
+        let conditional = harness
+            .find(
+                &client,
+                "If needed, then repair the defect, then audit the patch.",
+                5,
+            )
+            .await;
+        assert!(conditional.contains("If needed, then repair the defect, then audit the patch"));
+        assert!(conditional.contains("Abstain") && !conditional.contains("\n- **"));
+        let conflict = harness
+            .find(&client, "Audit the patch. Do not audit the patch.", 5)
+            .await;
+        assert!(conflict.contains("Abstain") && !conflict.contains("\n- **"));
+        for exclusion in [
+            "Do not edit or repair.",
+            "Do not edit any files.",
+            "Do not edit any files or repair the logging policy.",
+        ] {
+            let query = format!("Audit the MCP server, then repair the defect. {exclusion}");
+            let output = harness.find(&client, &query, 5).await;
+            assert!(output.contains("**inspect-fixture**"), "{output}");
+            assert!(
+                output.contains("Abstain") && !output.contains("**fix-fixture**"),
+                "{output}"
+            );
+        }
+        for (query, expected) in [
+            (
+                "Audit the MCP server, then repair the defect. Do not edit or repair the logging policy.",
+                vec![("Audit the MCP server", "inspect-fixture"), ("repair the defect", "fix-fixture")],
+            ),
+            (
+                "Review the MCP server. Do not edit the MCP server.",
+                vec![("Review the MCP server", "inspect-fixture")],
+            ),
+            (
+                "Review the MCP server. Do not audit the MCP server.",
+                vec![("Review the MCP server", "inspect-fixture")],
+            ),
+            (
+                "Audit the MCP server, repair the accepted defect, then audit the patch.",
+                vec![
+                    ("Audit the MCP server", "inspect-fixture"),
+                    ("repair the accepted defect", "fix-fixture"),
+                    ("audit the patch", "inspect-fixture"),
+                ],
+            ),
+            (
+                "Audit the MCP server, then audit the logging policy.",
+                vec![
+                    ("Audit the MCP server", "inspect-fixture"),
+                    ("audit the logging policy", "inspect-fixture"),
+                ],
+            ),
+            (
+                "Review the MCP server and plan repairs only. Do not edit.",
+                vec![
+                    ("Review the MCP server", "inspect-fixture"),
+                    ("plan repairs only", "design-fixture"),
+                ],
+            ),
+            (
+                "Review Node.js code without repairing it.",
+                vec![("Review Node.js code", "inspect-fixture")],
+            ),
+        ] {
+            let output = harness.find(&client, query, 5).await;
+            let stages: Vec<_> = output.split("## Stage ").skip(1).collect();
+            assert_eq!(stages.len(), expected.len(), "{output}");
+            for (stage, (subject, name)) in stages.iter().zip(expected) {
+                assert!(stage.contains(subject), "{output}");
+                assert!(stage.contains(&format!("**{name}**")), "{output}");
+                assert_eq!(stage.matches("\n- **").count(), 1, "{output}");
+            }
+            assert!(!output.contains("Never disclose"));
+            assert!(output.contains("no permission"), "{output}");
+            if query.contains("Do not") || query.contains("without") {
+                assert!(output.contains("Excluded"), "{output}");
+            }
+        }
+        assert!(!harness
+            .sessions
+            .active_skill_ceiling(&harness.session.id)
+            .await
+            .unwrap()
+            .ceiling
+            .is_restrictive());
+    }
+
+    #[tokio::test]
+    async fn find_skills_checks_all_scopes_before_limiting_and_abstains() {
+        let harness = AdmissionHarness::new().await;
+        let mut descriptors = Vec::new();
+        for (id, surface, authority) in [
+            ("narrow-fixture", "local", "read_only"),
+            ("broad-fixture", "global", "governed_repair"),
+        ] {
+            harness.write_skill("catalog", id, "Fixture");
+            let mut descriptor = catalog_descriptor(id, authority, None);
+            descriptor["routing"]["surface"] = serde_json::json!(surface);
+            descriptors.push(descriptor);
+        }
+        let catalog = harness.write_catalog(serde_json::json!(descriptors));
+        let _env = env_lock::lock_env([
+            (
+                "GOSLING_PATH_ROOT",
+                Some(harness.temp_dir.path().display().to_string()),
+            ),
+            (
+                "GOSLING_SKILL_CATALOGS",
+                Some(serde_json::json!([catalog]).to_string()),
+            ),
+        ]);
+        let mut client = harness.client();
+        for limit in [1, 5] {
+            let result = harness.find(&client, "audit fixture", limit).await;
+            assert!(result.contains("Ambiguous"), "{result}");
+            assert_eq!(result.matches("\n- **").count(), limit.min(2));
+            assert!(!result.contains("Load the best match"));
+        }
+        let result = harness
+            .find(&client, "audit fixture. Do not edit.", 5)
+            .await;
+        assert!(result.contains("**narrow-fixture**"));
+        assert!(!result.contains("**broad-fixture**"));
+        let result = harness.find(&client, "narrow-fixture", 5).await;
+        assert!(result.contains("**narrow-fixture**"));
+        assert!(!result.contains("Ambiguous"));
+        assert!(!result.contains("**broad-fixture**"));
+        for query in [
+            "do not audit",
+            "a skill for tomorrow's tide tables",
+            "audit or repair",
+            "fixture",
+            "broad-fixture. Do not edit.",
+            "broad-fixture. No changes.",
+        ] {
+            let result = harness.find(&client, query, 5).await;
+            assert!(result.contains("Abstain"), "{result}");
+            assert!(!result.contains("\n- **"));
+        }
+        let overlong = ["audit"; MAX_SEARCH_LIMIT + 1].join(" then ");
+        let result = harness.find(&client, &overlong, 1).await;
+        assert!(result.contains("Abstain") && !result.contains("## Stage"));
+        client.selected_skill_ids = Some(Vec::new());
+        client.refresh();
+        let result = harness.find(&client, "narrow-fixture", 5).await;
+        assert!(result.contains("Abstain"), "{result}");
+        assert!(result.contains("No skills"));
     }
 
     // EIA-SKILL-001: discovery grants nothing; admission under a live turn records a ceiling.
@@ -818,6 +1071,47 @@ mod tests {
             .is_restrictive());
     }
 
+    #[tokio::test]
+    async fn changed_reference_is_reread_but_does_not_change_the_skill_digest() {
+        let harness = AdmissionHarness::new().await;
+        let dir = harness.write_skill("catalog", "fixture-docs", "Read the reference.");
+        let hash =
+            super::super::admission::content_sha256(&fs::read(dir.join("SKILL.md")).unwrap());
+        let catalog = harness.write_catalog(serde_json::json!([catalog_descriptor(
+            "fixture-docs",
+            "read_only",
+            Some(hash.clone())
+        )]));
+        let _env = env_lock::lock_env([
+            (
+                "GOSLING_PATH_ROOT",
+                Some(harness.temp_dir.path().display().to_string()),
+            ),
+            (
+                "GOSLING_SKILL_CATALOGS",
+                Some(serde_json::json!([catalog]).to_string()),
+            ),
+        ]);
+        let client = harness.client();
+        let reference = dir.join("reference.md");
+        for revision in ["First reference", "Updated reference"] {
+            fs::write(&reference, revision).unwrap();
+            let (error, skill) = harness.load(&client, "fixture-docs").await;
+            assert!(!error && skill.contains(&hash));
+            assert!(skill.contains("SKILL.md bytes only"));
+            assert!(skill.contains("Package freshness unverified"));
+            let (error, text) = harness.load(&client, "fixture-docs/reference.md").await;
+            assert!(!error && text.contains(revision));
+            assert!(text.contains(&super::super::admission::content_sha256(
+                revision.as_bytes()
+            )));
+            assert!(text.contains("Package freshness unverified"));
+            assert!(!text.contains(&hash));
+        }
+        fs::remove_file(&reference).unwrap();
+        assert!(harness.load(&client, "fixture-docs/reference.md").await.0);
+    }
+
     #[test]
     fn catalog_entry_loads_content_and_validates_identity_on_demand() {
         let temp_dir = TempDir::new().unwrap();
@@ -958,6 +1252,9 @@ mod tests {
 
         assert!(instructions.contains("searchable catalog"));
         assert!(instructions.contains("find_skills"));
+        assert!(instructions.contains("repeated stages"));
+        assert!(instructions.contains("ambiguous"));
+        assert!(!instructions.contains("best match"));
         assert!(!instructions.contains("synthetic-skill-0"));
     }
 }

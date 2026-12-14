@@ -171,9 +171,13 @@ fn summarize_group(
 
     let mut summary_text = summary_text;
     let source_messages = || blocks.iter().flat_map(|b| b.messages.iter());
-    if slot == ContextSlot::SummarizedToolResults {
-        summary_text.push_str(&super::observation::diagnostics(source_messages(), 2048));
-    }
+    let diagnostics = if slot == ContextSlot::SummarizedToolResults {
+        super::observation::diagnostics(source_messages(), 2048)
+    } else {
+        String::new()
+    };
+    let evidence = super::continuity_evidence(source_messages(), diagnostics, &summary_text);
+    summary_text.push_str(&evidence);
     let summary_tokens = token_counter.count_tokens(&summary_text);
     let metadata = if source_messages().any(|m| m.metadata.imported_untrusted) {
         MessageMetadata::agent_only().with_imported_untrusted()

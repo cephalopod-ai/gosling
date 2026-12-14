@@ -51,6 +51,29 @@ fn relevant_search_snippet(text: &str, query: &str) -> String {
 }
 
 impl SessionStorage {
+    /// Appends can reuse the previous rollup as a prefix. An edit inside
+    /// that prefix invalidates its cursor and every fact derived from it.
+    pub(super) async fn invalidate_edited_summary(
+        tx: &mut sqlx::Transaction<'_, Sqlite>,
+        session_id: &str,
+        row_id: i64,
+    ) -> Result<()> {
+        let removed = sqlx::query(
+            "DELETE FROM session_summaries WHERE session_id = ? AND covered_through_row_id >= ?",
+        )
+        .bind(session_id)
+        .bind(row_id)
+        .execute(&mut **tx)
+        .await?;
+        if removed.rows_affected() != 0 {
+            sqlx::query("DELETE FROM session_summary_facts WHERE session_id = ?")
+                .bind(session_id)
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn stale_open_plan_if_affected_in_tx(
         tx: &mut sqlx::Transaction<'_, Sqlite>,
         session_id: &str,
@@ -204,7 +227,7 @@ impl SessionStorage {
         Ok(Some(message))
     }
 
-    async fn get_message_page_rows(
+    pub(super) async fn get_message_page_rows(
         &self,
         session_id: &str,
         before_row_id: Option<i64>,
@@ -607,10 +630,16 @@ impl SessionStorage {
 
         if let Some(message_id) = message.id.as_deref() {
             updated_row_id = sqlx::query_scalar(
-                "SELECT id FROM messages WHERE session_id = ? AND message_id = ?",
+                "SELECT id FROM messages WHERE session_id = ? AND message_id = ?
+                 AND (role IS NOT ? OR content_json IS NOT ? OR created_timestamp IS NOT ? OR metadata_json IS NOT ?)
+                 ORDER BY id LIMIT 1",
             )
             .bind(session_id)
             .bind(message_id)
+            .bind(role)
+            .bind(&content_json)
+            .bind(message.created)
+            .bind(&metadata_json)
             .fetch_optional(&mut **tx)
             .await?;
             let result = sqlx::query(
@@ -658,15 +687,18 @@ impl SessionStorage {
             .execute(&mut **tx)
             .await?;
 
-        sqlx::query("UPDATE session_summaries SET status = 'stale', updated_at = datetime('now') WHERE session_id = ?")
-            .bind(session_id)
-            .execute(&mut **tx)
-            .await?;
+        if !updated {
+            sqlx::query("UPDATE session_summaries SET status = 'stale', updated_at = datetime('now') WHERE session_id = ?")
+                .bind(session_id)
+                .execute(&mut **tx)
+                .await?;
+        }
 
         Self::discover_message_artifacts_in_tx(tx, session_id, message).await?;
 
         let plan_staled = match updated_row_id {
             Some(row_id) => {
+                Self::invalidate_edited_summary(tx, session_id, row_id).await?;
                 self.stale_open_plan_if_source_changed_in_tx(
                     tx,
                     session_id,
@@ -1044,6 +1076,9 @@ impl SessionStorage {
 
         let new_metadata = f(current_metadata);
         let metadata_json = serde_json::to_string(&new_metadata)?;
+        if metadata_json != current_metadata_json {
+            Self::invalidate_edited_summary(&mut tx, session_id, row_id).await?;
+        }
 
         sqlx::query(
             "UPDATE messages SET metadata_json = ? WHERE message_id = ? AND session_id = ?",

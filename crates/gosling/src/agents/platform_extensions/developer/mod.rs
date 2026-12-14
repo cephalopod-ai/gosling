@@ -1,4 +1,5 @@
 mod analyze;
+pub(crate) use analyze::AnalysisEvidence;
 pub mod document;
 pub mod edit;
 pub mod image;
@@ -259,9 +260,7 @@ impl McpClientTrait for DeveloperClient {
                 .with_priority(0.0)])),
             },
             "analyze" => {
-                let result: Result<String> = async {
-                    let params = Self::parse_args::<analyze::Params>(arguments)
-                        .map_err(anyhow::Error::msg)?;
+                let result: Result<CallToolResult> = async {
                     let session = self
                         .session_manager
                         .get_session(&ctx.session_id, false)
@@ -272,19 +271,14 @@ impl McpClientTrait for DeveloperClient {
                             crate::workspace::planning_access::WorkspaceReadScope::from_session(
                                 &session,
                             )?;
-                        Ok(serde_json::to_string(&analyze::analyze(
-                            &scope,
-                            params,
-                            &cancel_token,
-                        )?)?)
+                        analyze::response(&scope, arguments, &cancel_token)
                     })
                     .await?
                 }
                 .await;
-                Ok(match result {
-                    Ok(text) => CallToolResult::success(vec![Content::text(text)]),
-                    Err(error) => CallToolResult::error(vec![Content::text(error.to_string())]),
-                })
+                Ok(result.unwrap_or_else(|error| {
+                    CallToolResult::error(vec![Content::text(error.to_string())])
+                }))
             }
             "tree" => match Self::parse_args::<TreeParams>(arguments) {
                 Ok(params) => Ok(self.tree_tool.tree_with_cwd(params, working_dir)),
@@ -402,6 +396,61 @@ mod tests {
         println!("developer_schema={full} analyze_schema={single} raw={raw} selected={selected}");
         assert!(single < full);
         assert!(selected + single < raw);
+    }
+
+    #[tokio::test]
+    async fn limited_analysis_remains_incomplete_after_persistence() {
+        use crate::context_mgmt::observation::{Observation, Outcome};
+        use crate::conversation::message::Message;
+        use rmcp::model::CallToolRequestParams;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("src");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.rs"), "fn first() { work(); }").unwrap();
+        fs::write(root.join("b.rs"), "fn second() { work(); }").unwrap();
+        let context = test_context(dir.path().join("data"));
+        let session = context
+            .session_manager
+            .create_session(
+                root.clone(),
+                "limited analysis".into(),
+                crate::session::SessionType::User,
+                crate::config::GoslingMode::default(),
+            )
+            .await
+            .unwrap();
+        let ctx = ToolCallContext::new(session.id, None, None);
+        let client = DeveloperClient::new(context).unwrap();
+        let call = CallToolRequestParams::new("analyze")
+            .with_arguments(object!({"operation":"trace_callers","query":"work","max_results":1}));
+        let output = client
+            .call_tool(
+                &ctx,
+                "analyze",
+                call.arguments.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.is_error, Some(false));
+        assert_eq!(
+            output.structured_content.as_ref().unwrap()["invocation_succeeded"],
+            true
+        );
+        let report: Value = serde_json::from_str(first_text(&output)).unwrap();
+        assert_eq!(report["partial"], true);
+        assert_eq!(report["anchors"][0]["path"], "a.rs");
+        let message = Message::user().with_tool_response("attempt", Ok(output));
+        let persisted: Message =
+            serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
+        let response = persisted.content[0].as_tool_response().unwrap();
+        let record = Observation::new(&root.to_string_lossy(), &call, &persisted, response);
+        assert_eq!(record.outcome, Outcome::Incomplete);
+        let description = record.description();
+        assert!(description.contains("results"));
+        assert!(description.contains("a.rs"));
+        assert!(description.contains(report["anchors"][0]["content_sha256"].as_str().unwrap()));
     }
 
     #[tokio::test]

@@ -12,6 +12,7 @@
 //! `session::mod.rs`'s own re-export) keeps resolving unchanged.
 
 use super::SessionStorage;
+use crate::context_mgmt::observation;
 use crate::conversation::message::{Message, MessageContent};
 use crate::mcp_utils::ToolResult;
 use anyhow::Result;
@@ -20,6 +21,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 const TOOL_OPERATION_SCHEMA_VERSION: i32 = 1;
+
+pub(crate) struct RecoveredToolOutput {
+    pub text: String,
+    pub observation: String,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToolOperationStart {
@@ -35,9 +41,18 @@ impl SessionStorage {
         &self,
         lineage: &[String],
         message_id: &str,
-    ) -> Result<Option<String>> {
-        let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
-            r#"SELECT m.content_json, m.metadata_json, t.tool_request_id, t.result_json
+    ) -> Result<Option<RecoveredToolOutput>> {
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
+            r#"SELECT m.content_json, m.metadata_json, t.tool_request_id, t.result_json, t.tool_name
                FROM messages m LEFT JOIN tool_operations t
                ON t.session_id=m.session_id AND t.response_message_id=m.message_id
                   AND t.state='completed' AND t.conversation_bound=TRUE
@@ -48,12 +63,14 @@ impl SessionStorage {
         .bind(message_id)
         .fetch_all(self.pool().await?)
         .await?;
-        let [(content, Some(metadata), Some(request_id), Some(result))] = rows.as_slice() else {
+        let [(content, Some(metadata), Some(request_id), Some(result), Some(name))] =
+            rows.as_slice()
+        else {
             return Ok(None);
         };
         let metadata: crate::conversation::message::MessageMetadata =
             serde_json::from_str(metadata)?;
-        if !metadata.user_visible || metadata.imported_untrusted {
+        if !metadata.user_visible || metadata.imported_untrusted || metadata.incomplete {
             return Ok(None);
         }
         let content: Vec<MessageContent> = serde_json::from_str(content)?;
@@ -70,8 +87,11 @@ impl SessionStorage {
             .content
             .iter()
             .find_map(MessageContent::as_tool_response)
-            .map(crate::context_mgmt::observation::text)
-            .filter(|s| !s.is_empty()))
+            .map(|response| RecoveredToolOutput {
+                text: observation::text(response),
+                observation: observation::receipt_description(name, response),
+            })
+            .filter(|output| !output.text.is_empty()))
     }
 
     #[cfg(test)]

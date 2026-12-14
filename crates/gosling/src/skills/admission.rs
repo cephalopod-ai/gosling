@@ -410,7 +410,14 @@ impl SkillAdmission {
             None => self.source_kind.as_str().replace('_', " "),
         };
         lines.push(format!("- Source: {source}"));
-        lines.push(format!("- Loaded revision: {}", self.content_sha256));
+        let coverage = match self.record_kind {
+            AdmissionRecordKind::Skill => "SKILL.md bytes only",
+            AdmissionRecordKind::SupportingFile => "supporting file bytes only",
+        };
+        lines.push(format!(
+            "- Loaded revision: {} ({coverage}). Package freshness unverified.",
+            self.content_sha256
+        ));
         if self.record_kind == AdmissionRecordKind::Skill {
             lines.push(format!(
                 "- Declared content hash: {}",

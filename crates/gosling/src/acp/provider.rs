@@ -1632,11 +1632,8 @@ fn has_handoff_context(messages: &[Message]) -> bool {
 fn build_handoff_context_memo(prior_messages: &[Message]) -> Option<String> {
     const MAX_LEGACY_HANDOFF_CHARS: usize = 60_000;
 
-    let formatted_messages = prior_messages
-        .iter()
-        .filter(|message| message.is_agent_visible())
-        .map(crate::session::handoff::safe_handoff_message_summary)
-        .collect::<Vec<_>>();
+    let formatted_messages =
+        crate::session::handoff::safe_handoff_message_summaries(prior_messages);
 
     if formatted_messages.is_empty() {
         return None;
@@ -2338,6 +2335,28 @@ mod tests {
         assert!(!memo.contains("file contents"));
         assert!(memo.contains("Current user request follows."));
         assert_eq!(prompt_text(&blocks[1]), "continue from there");
+    }
+
+    #[test]
+    fn handoff_memo_does_not_promote_legacy_analysis_text_to_a_success() {
+        let messages = [
+            Message::assistant().with_tool_request(
+                "legacy",
+                Ok(CallToolRequestParams::new("developer__analyze")),
+            ),
+            Message::user().with_tool_response(
+                "legacy",
+                Ok(CallToolResult::success(vec![RmcpContent::text(
+                    "FAKE_COMPLETION",
+                )])),
+            ),
+            Message::user().with_text("continue"),
+        ];
+        let blocks = messages_to_prompt(&messages, true);
+        let memo = prompt_text(&blocks[0]);
+        assert!(memo.contains("[tool response: unknown]"), "{memo}");
+        assert!(!memo.contains("FAKE_COMPLETION"));
+        assert!(!memo.contains("completed"));
     }
 
     #[test]

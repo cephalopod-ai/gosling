@@ -1,11 +1,8 @@
 # Long-conversation memory evaluation: gosling Context Manager vs. base goose
 
-This is a comparative evaluation of gosling's fork-specific "memory manager"
-feature — internally named the **Context Manager**
-(`GOSLING_CONTEXT_MANAGER=off|shadow|on`) — against base goose's only
-mechanism for handling conversations that outgrow a model's context window:
-LLM-driven compaction (`compact_messages` / `check_if_compaction_needed`,
-present unchanged in both repos).
+The focused measurements below use the reviewed gosling revision and local mock
+fixtures. The older cross-repository sweep is retained separately for historical
+comparison. Its exact execution revision was not recorded.
 
 Harness: [`memory_manager_eval.rs`](./memory_manager_eval.rs) in this repo,
 and its counterpart of the same name in the `goose` repo (baseline). Both
@@ -17,24 +14,51 @@ cargo test -p gosling --test memory_manager_eval -- --ignored --nocapture
 
 ## Focused coding regressions
 
-Two additional offline fixtures run without `--ignored`.
+These offline checks run without `--ignored`. The packet and symbol tests use
+local token estimates. The interruption test uses real local operations with
+scripted model replies. The usage tests use a loopback endpoint.
 
 ```sh
 cargo test --locked -p gosling --test memory_manager_eval diagnostic_survives_reduction -- --nocapture
 cargo test --locked -p gosling --lib analyze_exploration_token_cost -- --nocapture
+cargo test --locked -p gosling --test coding_recovery
+cargo test --locked -p gosling --lib -- auxiliary_usage off_mode_never_calls_the_endpoint_or_touches_the_cache --nocapture
 ```
 
-On 2026-12-13 the parallel-check fixture started at 9,103 estimated tokens. With a
-4,096-token window the packet used 204 tokens and preserved the diagnostic, file and
-line, and both message references. At 128,000 it used 9,069 tokens and retained the full
-responses. Both runs removed two repeated lookups. References in this fixture are synthetic.
-The Session History tests separately exercise recovery against the database.
+### December 13, 2026
 
-The symbol fixture returned the correct definition at line 501 in 122 estimated result
-tokens versus 2,004 for the full synthetic file. The tool counter estimated 573 tokens for
-all Developer schemas and 128 for `analyze` alone. This isolates schema size from retrieval.
-The normal catalog still exposes every permitted tool. These fixtures do not measure live
-model quality, delegation overhead, billing or a model-specific routing advantage.
+| Fixture | Input | Reviewed `8cfa904b9` | Closeout working tree |
+| --- | ---: | ---: | ---: |
+| Parallel checks at 4,096 | 9,103 | 204 | 204 |
+| Parallel checks at 128,000 | 9,103 | 9,069 | 9,069 |
+| Symbol definition at line 501 | 2,004 | 122 | 122 |
+
+Both packet windows removed two repeated lookups. The smaller packet retained
+the file, line, diagnostic and both source references. The larger one kept the
+full responses. These message IDs are synthetic. A separate pressure case checks
+that identical, unverified analysis text cannot clear a failure or displace a
+requested second audit. The `coding_recovery` test exercises receipt validation
+and redaction before paging against a real temporary session database.
+
+The symbol comparison counts the readable report. It excludes the structured
+evidence stored with the result and transport framing. Tool definitions cost an
+estimated 573 tokens for the permitted Developer catalog and 128 for
+`analyze` alone in both runs. No tools were removed.
+
+In the loopback fixture two active worker attempts each returned synthetic
+usage of 37 input and 11 output tokens, 96 total across the digest and rollup.
+A warm cache required no further digest call. Two shadow calls omitted usage
+and left the cache, summary and facts unchanged. Both controls off produced
+zero calls. A malformed response still reported 23 input tokens with unknown
+total. A cancelled task, timeout and provider failure gave no usage.
+These are separate logical worker events. Packet estimates do not measure
+worker usage, realized cost, model quality or subscription capacity.
+
+## Historical comparison
+
+The following sweep predates the scaling policy introduced in `e2b1fd6ed`.
+Its results were recorded in the history of this document by `a9ccfd50e`.
+The closeout did not rerun the multi-million-token sweep.
 
 ## Why mocked, not live-model
 
@@ -121,15 +145,15 @@ chance of falling within the first 600 characters. Direct test:
 `without_memory_seed=false, with_memory_seed=true` (i.e. lost without a
 memory seed, recovered with one).
 
-**Token budget does not scale with the model's context window.** `tokens_after`
-in the built packet averaged **~1,411 tokens** and was statistically
-identical across 128K, 200K, and 1M context limits (min 1,120 / max 1,902 in
-all three cases). `RECENT_MESSAGE_WINDOW` (10 messages) and the "collapse
-every same-slot Medium run into one summary" behavior are fixed constants,
-not parameterized by `context_limit`. A 1M-context model gets handed the same
-~1–2K-token packet as a 128K-context model — the extra ~800K tokens of
-headroom the larger model could use for richer recent history goes entirely
-unused by this mechanism.
+**Historical window policy.** The original sweep used a fixed recent window
+of 10 messages. The reported packet averaged about 1,411 tokens (1,120–1,902)
+at all three context limits. In the reviewed revision and the closeout,
+[`policy.rs`](../src/context_mgmt/policy.rs) scales both thresholds using
+`context_limit / 128000`. The recent window is 10 times this ratio rounded
+and clamped to 10–200. The long-output threshold is 800 times the ratio
+rounded with a minimum of 800. At 1M these are 78 messages and 6,250 tokens.
+Both focused windows hit the floors. The actual packet also depends on
+pressure, protected turns, diagnostics, deduplication and cached summaries.
 
 **Performance & robustness** (all `#[ignore]`d stress tests pass):
 - `build_with_counter` over a ~3.6M-token conversation: **388–1,093 ms**
@@ -138,7 +162,7 @@ unused by this mechanism.
 - A 20,000-line memory file (with malformed lines mixed in): recall stays
   bounded at ≤16 items (`MAX_RECALLED_ITEMS`) and completes in well under 5s.
 
-### goose baseline (`compact_messages`, LLM-based, both repos share this code unchanged)
+### Historical goose baseline with mocked compaction
 
 | Needle shape | `generic_worst_case` | `faithful_best_case` |
 |---|---|---|
@@ -168,29 +192,21 @@ in its summary, regardless of how good that model is.
 | Isolated-text fact, best case | 100% (requires a good summarizer) | 100% |
 | Fact buried in tool output, no durable memory | 0% | 0% (same failure mode, different mechanism) |
 | Fact buried in tool output, with durable memory | N/A — no equivalent built-in mechanism* | **100%**, via `FileMemorySource` |
-| Recall cost as conversation scales | 1 LLM call per compaction (cost + latency + can itself fail on very large input) | Free — deterministic, provider-less, sub-second even at 3.6M tokens |
-| Uses extra context window budget (200K→1M) for richer memory | N/A (compacts to threshold regardless) | **No** — fixed ~1.4K-token output regardless of window size |
+| Recall cost as conversation scales | 1 LLM call per compaction (cost + latency + can itself fail on very large input) | Deterministic local retrieval in the historical run |
+| Uses extra context window budget (200K→1M) for richer memory | N/A (compacts to threshold regardless) | Historical run averaged ~1.4K tokens under the old fixed policy |
 
 \* Gosling's retired MCP "memory" extension was separate from the Context
 Manager evaluated here. Its removal does not change these Context Manager
 results or the `FileMemorySource` backend.
 
-## Utility assessment
+## Interpretation of the historical results
 
-The Context Manager's actual value is **not** its built-in packet
-summarization — that piece has essentially the same fundamental blind spot
-as base goose's LLM-based compaction (content buried inside tool output is
-gone by default, no guarantee for anything else) and additionally fails to
-use extra window budget on larger-context models. Its concrete win is the
-`FileMemorySource` seam: deterministic, keyword-ranked recall from a durable,
-external, position-invariant store, at zero marginal LLM cost and no
-observed scaling penalty even at 20,000 stored facts. That is a real
-capability base goose has no equivalent of for automatic, cross-session
-fact recall — **but nothing in the current codebase writes to that store**;
-recall only helps once something (an operator, or a future agent-side write
-path) actually populates `memories.jsonl`. As shipped and off by default,
-enabling it today changes nothing for a user who hasn't also started curating
-that file by hand.
+Keyword recall helped when the fact was already present in the memory file.
+A front-of-text preview alone could lose material buried in a long tool result.
+Current bounded diagnostic excerpts and receipt-backed recovery cover specific
+coding failures. Arbitrary interior text still has no retention guarantee.
+Automatic summaries and facts stay scoped to a session. Operators can supply a
+memory file separately.
 
 None of the ~210 combined test runs across both repos panicked, hung, or
 produced an unexpected error. The one intentionally-adversarial stress case

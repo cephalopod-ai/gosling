@@ -707,3 +707,65 @@ async fn diagnostic_survives_reduction_with_parallel_results_and_recovery_id() {
         gosling::conversation::Conversation::new(packet.messages).unwrap();
     }
 }
+
+#[tokio::test]
+async fn diagnostic_survives_reduction_with_unverified_retries_and_repeated_review() {
+    let counter = create_token_counter().await.unwrap();
+    let objective =
+        "Audit the MCP server, repair the accepted defect, then audit the patch. Keep the API.";
+    let mut messages = vec![
+        Message::user().with_text("earlier ".repeat(1_200)),
+        Message::assistant().with_text("ready"),
+        Message::user().with_text(objective),
+    ];
+    for id in ["failed", "legacy", "again"] {
+        messages.push(
+            Message::assistant()
+                .with_tool_request(id, Ok(CallToolRequestParams::new("developer__analyze"))),
+        );
+        let result = if id == "failed" {
+            CallToolResult::error(vec![RawContent::text("E_INCOMPLETE_SEARCH").no_annotation()])
+        } else {
+            CallToolResult::success(vec![
+                RawContent::text("unverified ".repeat(4_000)).no_annotation()
+            ])
+        };
+        messages.push(
+            Message::user()
+                .with_id(format!("row-{id}"))
+                .with_tool_response(id, Ok(result)),
+        );
+    }
+    for index in 0..12 {
+        messages.push(Message::user().with_text(format!("later turn {index}")));
+        messages.push(Message::assistant().with_text("waiting"));
+    }
+    messages.push(Message::user().with_text("Resume once."));
+    let packet = ContextManager::build_with_counter(
+        ContextBuildRequest {
+            system_prompt: "system".into(),
+            project_instructions: None,
+            conversation_messages: messages,
+            context_limit: 4096,
+            reserved_response_tokens: 500,
+            retrieved_memory: vec![],
+        },
+        &counter,
+    );
+    let text = conversation_text(&packet.messages);
+    assert_eq!(packet.metadata.repeated_operations, 0);
+    assert_eq!(text.matches("Resume once.").count(), 1);
+    for expected in [
+        objective,
+        "E_INCOMPLETE_SEARCH",
+        "row-failed",
+        "row-legacy",
+        "row-again",
+        "unknown",
+    ] {
+        assert!(text.contains(expected), "missing {expected} in {text}");
+    }
+    assert!(!text.contains("later run succeeded"));
+    assert!(counter.count_chat_tokens("system", &packet.messages, &[]) < 4096 - 500);
+    gosling::conversation::Conversation::new(packet.messages).unwrap();
+}
