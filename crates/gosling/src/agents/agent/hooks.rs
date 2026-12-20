@@ -4,6 +4,7 @@
 //! Clients: lifecycle notifications and steer semantics remain stable.
 
 use super::*;
+use crate::hooks::{ToolFailureCategory, ToolOutcome};
 
 pub(super) struct SteerWindowGuard {
     sessions: Arc<std::sync::Mutex<HashSet<String>>>,
@@ -288,19 +289,19 @@ impl ToolDispatcher {
         &self,
         tool_name: &str,
         tool_input: Option<&Value>,
+        request_id: &str,
         session: &Session,
     ) {
-        let working_dir = session.working_dir.to_string_lossy().to_string();
         match categorize_tool(tool_name) {
             ToolCategory::Shell => {
                 if let Some(cmd) = tool_input.and_then(|v| extract_string_arg(v, &["command"])) {
                     self.emit_with_matcher(
                         crate::hooks::HookEvent::BeforeShellExecution,
-                        &session.id,
+                        session,
                         &cmd,
                         tool_name,
                         tool_input.cloned(),
-                        &working_dir,
+                        request_id,
                     )
                     .await;
                 }
@@ -311,11 +312,11 @@ impl ToolDispatcher {
                 {
                     self.emit_with_matcher(
                         crate::hooks::HookEvent::BeforeReadFile,
-                        &session.id,
+                        session,
                         &path,
                         tool_name,
                         tool_input.cloned(),
-                        &working_dir,
+                        request_id,
                     )
                     .await;
                 }
@@ -327,21 +328,22 @@ impl ToolDispatcher {
     async fn emit_with_matcher(
         &self,
         event: crate::hooks::HookEvent,
-        session_id: &str,
+        session: &Session,
         matcher_context: &str,
         tool_name: &str,
         tool_input: Option<Value>,
-        working_dir: &str,
+        request_id: &str,
     ) {
         if !self.hook_manager.has_hooks(event) {
             return;
         }
-        if !hooks_allowed(&self.session_manager, session_id, event).await {
+        if !hooks_allowed(&self.session_manager, &session.id, event).await {
             return;
         }
-        let mut ctx = crate::hooks::HookContext::new(event, session_id)
+        let mut ctx = crate::hooks::HookContext::new(event, &session.id)
             .with_tool(tool_name.to_string(), tool_input)
-            .with_working_dir(working_dir.to_string());
+            .with_tool_call_id(request_id)
+            .with_working_dir(session.working_dir.to_string_lossy().to_string());
         ctx.matcher_context = Some(matcher_context.to_string());
         self.hook_manager.emit(event, ctx).await;
     }
@@ -350,11 +352,13 @@ impl ToolDispatcher {
         &self,
         result: ToolCallResult,
         tool_call: &CallToolRequestParams,
+        request_id: &str,
         session: &Session,
     ) -> ToolCallResult {
         let hook_manager = self.hook_manager.clone();
         let session_manager = self.session_manager.clone();
         let session_id = session.id.clone();
+        let request_id = request_id.to_owned();
         let working_dir = session.working_dir.to_string_lossy().to_string();
         let tool_name = tool_call.name.to_string();
         let tool_input = tool_call
@@ -366,11 +370,16 @@ impl ToolDispatcher {
         let fut = async move {
             let processed_result =
                 crate::agents::large_response_handler::process_tool_response(result.result.await);
-            let event = match &processed_result {
-                Ok(call_result) if call_result.is_error != Some(true) => {
-                    crate::hooks::HookEvent::PostToolUse
+            let outcome = match &processed_result {
+                Ok(call_result) if call_result.is_error == Some(true) => {
+                    ToolOutcome::Failure(ToolFailureCategory::ToolError)
                 }
-                _ => crate::hooks::HookEvent::PostToolUseFailure,
+                Ok(_) => ToolOutcome::Success,
+                Err(_) => ToolOutcome::Failure(ToolFailureCategory::DispatchError),
+            };
+            let event = match outcome {
+                ToolOutcome::Success => crate::hooks::HookEvent::PostToolUse,
+                ToolOutcome::Failure(_) => crate::hooks::HookEvent::PostToolUseFailure,
             };
 
             let has_extended_hook = match category {
@@ -391,6 +400,8 @@ impl ToolDispatcher {
             if hook_manager.has_hooks(event) {
                 let ctx = crate::hooks::HookContext::new(event, &session_id)
                     .with_tool(tool_name.clone(), tool_input.clone())
+                    .with_tool_call_id(&request_id)
+                    .with_outcome(outcome)
                     .with_working_dir(working_dir.clone());
                 hook_manager.emit(event, ctx).await;
             }
@@ -417,6 +428,8 @@ impl ToolDispatcher {
                     {
                         let mut ctx = crate::hooks::HookContext::new(ext_event, &session_id)
                             .with_tool(tool_name, tool_input)
+                            .with_tool_call_id(&request_id)
+                            .with_outcome(outcome)
                             .with_working_dir(working_dir);
                         ctx.matcher_context = Some(matcher);
                         hook_manager.emit(ext_event, ctx).await;

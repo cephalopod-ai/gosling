@@ -6456,6 +6456,174 @@
       "type": "string",
       "description": "A unique identifier for a conversation session between a client and agent.\n\nSessions maintain their own context, conversation history, and state,\nallowing multiple independent interactions with the same agent.\n\nSee protocol docs: [Session ID](https://agentclientprotocol.com/protocol/session-setup#session-id)"
     },
+    "GetContextWindowRequest_unstable": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "Inspect local context without loading an agent or returning message contents.",
+      "x-side": "agent",
+      "x-method": "_gosling/unstable/session/context-window"
+    },
+    "GetContextWindowResponse_unstable": {
+      "type": "object",
+      "properties": {
+        "savedMessages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "olderMessagesOmitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "visibleMessages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "userTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "assistantTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "backgroundTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolCallTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolResultTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "framingTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastRequestTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "sessionInputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "sessionOutputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "lastBudget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextWindowBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextWindowSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "savedMessages",
+        "olderMessagesOmitted",
+        "visibleMessages",
+        "userTokens",
+        "assistantTokens",
+        "backgroundTokens",
+        "toolCallTokens",
+        "toolResultTokens",
+        "framingTokens"
+      ],
+      "description": "A bounded estimate of saved history. The last request and budget snapshots\nhave different lifetimes and are not included in the category counts.",
+      "x-side": "agent",
+      "x-method": "_gosling/unstable/session/context-window"
+    },
+    "ContextWindowBudget": {
+      "type": "object",
+      "properties": {
+        "systemTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolDefinitionTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "messageTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contextLimit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "systemTokens",
+        "toolDefinitionTokens",
+        "messageTokens",
+        "contextLimit"
+      ]
+    },
+    "ContextWindowSelection": {
+      "type": "object",
+      "properties": {
+        "shadow": {
+          "type": "boolean"
+        },
+        "beforeTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "afterTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "droppedBlocks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summarizedBlocks": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "shadow",
+        "beforeTokens",
+        "afterTokens",
+        "droppedBlocks",
+        "summarizedBlocks"
+      ]
+    },
     "RecordSessionModelSwitchRequest_unstable": {
       "type": "object",
       "properties": {
@@ -11741,6 +11909,15 @@
                 {
                   "allOf": [
                     {
+                      "$ref": "#/$defs/GetContextWindowRequest_unstable"
+                    }
+                  ],
+                  "description": "Params for _gosling/unstable/session/context-window",
+                  "title": "GetContextWindowRequest_unstable"
+                },
+                {
+                  "allOf": [
+                    {
                       "$ref": "#/$defs/RecordSessionModelSwitchRequest_unstable"
                     }
                   ],
@@ -12786,6 +12963,14 @@
                         }
                       ],
                       "title": "GetSessionInfoResponse_unstable"
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/$defs/GetContextWindowResponse_unstable"
+                        }
+                      ],
+                      "title": "GetContextWindowResponse_unstable"
                     },
                     {
                       "allOf": [

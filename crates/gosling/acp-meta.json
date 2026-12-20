@@ -441,6 +441,11 @@
       "responseType": "GetSessionInfoResponse_unstable"
     },
     {
+      "method": "_gosling/unstable/session/context-window",
+      "requestType": "GetContextWindowRequest_unstable",
+      "responseType": "GetContextWindowResponse_unstable"
+    },
+    {
       "method": "_gosling/unstable/session/model-switch-record",
       "requestType": "RecordSessionModelSwitchRequest_unstable",
       "responseType": "RecordSessionModelSwitchResponse_unstable"

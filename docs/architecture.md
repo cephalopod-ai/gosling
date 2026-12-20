@@ -318,6 +318,21 @@ have no exact source. The scan cursor counts excluded rows too. A page without e
 can advance a prior checkpoint without inference. ACP and handoff read the pair together.
 Unversioned rollups are readable as stale and rebuild from eligible rows.
 
+## Read-only context inspection
+
+Desktop requests `_gosling/unstable/session/context-window` when the operator opens
+or refreshes the meter. The handler reads a bounded message page or reconstructs
+the active compacted tail with its existing continuity prefix. It counts locally
+on a blocking worker and returns only aggregates. The query never activates a
+dormant agent, retrieves memory, generates a summary or sends provider traffic.
+
+The agent retains one session-keyed set of counts from request preparation.
+It reuses the compaction check's message, system and tool estimates and copies
+only aggregate counts from the selected or shadow packet. Raw packet metadata
+can contain pending summary text and stays outside the report. The UI keeps
+this transient snapshot separate from the current saved-message estimate and
+the session's recorded provider usage. No session schema change is needed.
+
 ## Context compaction history
 
 Context History is an append-only local ledger (ADR-0021, schema v36) in `sessions.db`. Every

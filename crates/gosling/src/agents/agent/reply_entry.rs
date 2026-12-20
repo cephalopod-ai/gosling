@@ -14,10 +14,10 @@ const OVERSIZED_MID_TURN_NOTICE: &str =
 impl Agent {
     /// Get a reference count clone to the provider
     pub async fn provider(&self) -> Result<Arc<dyn Provider>, anyhow::Error> {
-        match &*self.provider.lock().await {
-            Some(provider) => Ok(Arc::clone(provider)),
-            None => Err(anyhow!("Provider not set")),
-        }
+        self.providers
+            .current()
+            .await
+            .ok_or_else(|| anyhow!("Provider not set"))
     }
 
     /// Resolve the active model config for a session.
@@ -58,8 +58,7 @@ impl Agent {
         request_id: String,
         confirmation: PermissionConfirmation,
     ) {
-        let provider = self.provider.lock().await.clone();
-        if let Some(provider) = provider.as_ref() {
+        if let Some(provider) = self.providers.current().await {
             if provider.permission_routing() == PermissionRouting::ActionRequired
                 && provider
                     .handle_permission_confirmation(&request_id, &confirmation)
@@ -78,10 +77,9 @@ impl Agent {
     }
 
     pub async fn supports_action_required_permissions(&self) -> bool {
-        if let Some(provider) = self.provider.lock().await.as_ref() {
-            return provider.permission_routing() == PermissionRouting::ActionRequired;
-        }
-        false
+        self.providers.current().await.is_some_and(|provider| {
+            provider.permission_routing() == PermissionRouting::ActionRequired
+        })
     }
 
     /// Pre-flight for paths that reach the provider. Must run before the user
@@ -822,12 +820,17 @@ impl Agent {
         conversation: &Conversation,
         model_config: &gosling_providers::model::ModelConfig,
         working_dir: &std::path::Path,
-    ) -> (String, Vec<Message>) {
+    ) -> (
+        String,
+        Vec<Message>,
+        Option<crate::custom_requests::ContextWindowSelection>,
+    ) {
         let mode = context_manager_mode();
         let fallback = || {
             (
                 merged_system_prompt.to_string(),
                 conversation.messages().clone(),
+                None,
             )
         };
 
@@ -896,12 +899,17 @@ impl Agent {
                     summarizer_target,
                     summarizer_mode,
                 );
-                resolve_provider_input(
+                let (prompt, messages) = resolve_provider_input(
                     effective_mode,
                     &packet,
                     merged_system_prompt,
                     conversation.messages(),
-                )
+                );
+                let selection = crate::context_mgmt::inspection::selection_counts(
+                    effective_mode,
+                    &packet.metadata,
+                );
+                (prompt, messages, Some(selection))
             }
             Err(e) => {
                 warn!("Context Manager failed to build context packet, falling back to existing behavior: {e}");

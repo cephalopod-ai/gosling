@@ -5,12 +5,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tiktoken_rs::CoreBPE;
 use tokio::sync::OnceCell;
 
-use crate::conversation::message::Message;
+use crate::conversation::message::{Message, MessageContent};
 
 static TOKENIZER: OnceCell<Arc<CoreBPE>> = OnceCell::const_new();
 static SHARED_COUNTER: OnceCell<Arc<TokenCounter>> = OnceCell::const_new();
 
 const MAX_TOKEN_CACHE_SIZE: usize = 1_024;
+pub(crate) const TOKENS_PER_MESSAGE: usize = 4;
+pub(crate) const REPLY_PRIMER_TOKENS: usize = 3;
 
 // token use for various bits of a tool calls:
 const FUNC_INIT: usize = 7;
@@ -127,6 +129,31 @@ impl TokenCounter {
         func_token_count
     }
 
+    pub(crate) fn count_content_tokens(&self, content: &MessageContent) -> usize {
+        if let Some(text) = content.as_text() {
+            self.count_tokens(text)
+        } else if let Some(request) = content.as_tool_request() {
+            request.tool_call.as_ref().map_or(0, |call| {
+                self.count_tokens(&format!(
+                    "{}:{}:{:?}",
+                    request.id, call.name, call.arguments
+                ))
+            })
+        } else {
+            content
+                .as_tool_response_text()
+                .map_or(0, |text| self.count_tokens(&text))
+        }
+    }
+
+    pub(crate) fn count_system_tokens(&self, prompt: &str) -> usize {
+        if prompt.is_empty() {
+            0
+        } else {
+            self.count_tokens(prompt) + TOKENS_PER_MESSAGE
+        }
+    }
+
     /// Token contribution of a run of messages, in isolation. Each message's
     /// contribution depends only on its own content, never on its neighbors, so
     /// callers may sum this over any contiguous slice — including a suffix of
@@ -135,28 +162,15 @@ impl TokenCounter {
     /// out of `count_chat_tokens` so both the one-shot and incremental paths
     /// share one implementation rather than risking drift between two copies.
     pub fn count_message_tokens(&self, messages: &[Message]) -> usize {
-        let tokens_per_message = 4;
         let mut num_tokens = 0;
 
         for message in messages {
             if !message.metadata.agent_visible {
                 continue;
             }
-            num_tokens += tokens_per_message;
+            num_tokens += TOKENS_PER_MESSAGE;
             for content in &message.content {
-                if let Some(content_text) = content.as_text() {
-                    num_tokens += self.count_tokens(content_text);
-                } else if let Some(tool_request) = content.as_tool_request() {
-                    if let Ok(tool_call) = tool_request.tool_call.as_ref() {
-                        let text = format!(
-                            "{}:{}:{:?}",
-                            tool_request.id, tool_call.name, tool_call.arguments
-                        );
-                        num_tokens += self.count_tokens(&text);
-                    }
-                } else if let Some(tool_response_text) = content.as_tool_response_text() {
-                    num_tokens += self.count_tokens(&tool_response_text);
-                }
+                num_tokens += self.count_content_tokens(content);
             }
         }
 
@@ -169,12 +183,7 @@ impl TokenCounter {
         messages: &[Message],
         tools: &[Tool],
     ) -> usize {
-        let tokens_per_message = 4;
-        let mut num_tokens = 0;
-
-        if !system_prompt.is_empty() {
-            num_tokens += self.count_tokens(system_prompt) + tokens_per_message;
-        }
+        let mut num_tokens = self.count_system_tokens(system_prompt);
 
         num_tokens += self.count_message_tokens(messages);
 
@@ -182,7 +191,7 @@ impl TokenCounter {
             num_tokens += self.count_tokens_for_tools(tools);
         }
 
-        num_tokens += 3; // Reply primer
+        num_tokens += REPLY_PRIMER_TOKENS;
 
         num_tokens
     }

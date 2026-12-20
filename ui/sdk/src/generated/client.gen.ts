@@ -88,6 +88,8 @@ import type {
   GetCompactionRevisionResponse_unstable,
   GetConfigExtensionsRequest_unstable,
   GetConfigExtensionsResponse_unstable,
+  GetContextWindowRequest_unstable,
+  GetContextWindowResponse_unstable,
   GetLatestOutputRevisionsRequest_unstable,
   GetLatestOutputRevisionsResponse_unstable,
   GetOutputRevisionRequest_unstable,
@@ -290,6 +292,7 @@ import {
   zGetAvailableExtensionsResponse_unstable,
   zGetCompactionRevisionResponse_unstable,
   zGetConfigExtensionsResponse_unstable,
+  zGetContextWindowResponse_unstable,
   zGetLatestOutputRevisionsResponse_unstable,
   zGetOutputRevisionResponse_unstable,
   zGetPromptResponse_unstable,
@@ -1352,6 +1355,18 @@ export class GoslingExtClient {
     return zGetSessionInfoResponse_unstable.parse(
       raw,
     ) as GetSessionInfoResponse_unstable;
+  }
+
+  async sessionContextWindow_unstable(
+    params: GetContextWindowRequest_unstable,
+  ): Promise<GetContextWindowResponse_unstable> {
+    const raw = await this.conn.extMethod(
+      "_gosling/unstable/session/context-window",
+      params,
+    );
+    return zGetContextWindowResponse_unstable.parse(
+      raw,
+    ) as GetContextWindowResponse_unstable;
   }
 
   async sessionModelSwitchRecord_unstable(

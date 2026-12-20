@@ -1031,6 +1031,62 @@ pub struct GetSessionInfoResponse {
     pub session: SessionInfo,
 }
 
+/// Inspect local context without loading an agent or returning message contents.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
+#[request(
+    method = "_gosling/unstable/session/context-window",
+    response = GetContextWindowResponse
+)]
+#[serde(rename_all = "camelCase")]
+pub struct GetContextWindowRequest {
+    pub session_id: String,
+}
+
+/// A bounded estimate of saved history. The last request and budget snapshots
+/// have different lifetimes and are not included in the category counts.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct GetContextWindowResponse {
+    pub saved_messages: usize,
+    pub older_messages_omitted: usize,
+    pub visible_messages: usize,
+    pub user_tokens: usize,
+    pub assistant_tokens: usize,
+    pub background_tokens: usize,
+    pub tool_call_tokens: usize,
+    pub tool_result_tokens: usize,
+    pub framing_tokens: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_request_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_input_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_output_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_budget: Option<ContextWindowBudget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_selection: Option<ContextWindowSelection>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextWindowBudget {
+    pub system_tokens: usize,
+    pub tool_definition_tokens: usize,
+    pub message_tokens: usize,
+    pub context_limit: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextWindowSelection {
+    pub shadow: bool,
+    pub before_tokens: usize,
+    pub after_tokens: usize,
+    pub dropped_blocks: usize,
+    pub summarized_blocks: usize,
+}
+
 /// Append a user-visible, agent-hidden model switch marker to a session transcript.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
 #[request(

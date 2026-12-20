@@ -732,6 +732,14 @@ impl GoslingAcpAgent {
         self.on_get_session_info(req).await
     }
 
+    #[custom_method(GetContextWindowRequest)]
+    async fn dispatch_get_context_window(
+        &self,
+        req: GetContextWindowRequest,
+    ) -> Result<GetContextWindowResponse, agent_client_protocol::Error> {
+        self.on_get_context_window(req).await
+    }
+
     #[custom_method(RecordSessionModelSwitchRequest)]
     async fn dispatch_record_session_model_switch(
         &self,

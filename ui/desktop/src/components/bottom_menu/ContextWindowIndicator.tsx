@@ -1,7 +1,19 @@
+import { useEffect, useId, useState } from 'react';
+import { getContextWindow } from '../../acp/contextWindow';
+import { defineMessages, useIntl } from '../../i18n';
 import BottomMenuAlertPopover from './BottomMenuAlertPopover';
+import { ContextWindowDialog, type ContextWindowRead } from './ContextWindowDialog';
 import { Alert } from '../alerts';
 
+const i18n = defineMessages({
+  view: {
+    id: 'contextWindow.view',
+    defaultMessage: 'View context window',
+  },
+});
+
 interface ContextWindowIndicatorProps {
+  sessionId: string | null;
   totalTokens: number;
   tokenLimit: number;
   alerts: Alert[];
@@ -28,6 +40,7 @@ const getProgressColor = (percentage: number, managesOwnContext: boolean): strin
 };
 
 export function ContextWindowIndicator({
+  sessionId,
   totalTokens,
   tokenLimit,
   alerts,
@@ -35,6 +48,31 @@ export function ContextWindowIndicator({
   lastRequestTokens,
   managesOwnContext = false,
 }: ContextWindowIndicatorProps) {
+  const intl = useIntl();
+  const descriptionId = useId();
+  const [view, setView] = useState<
+    (ContextWindowRead & { sessionId: string; restoreFocus: () => void }) | null
+  >(null);
+
+  useEffect(() => {
+    setView(null);
+  }, [sessionId]);
+
+  // Closing, refreshing or switching sessions invalidates the exact read that was in flight.
+  const load = async (restoreFocus: () => void) => {
+    if (!sessionId) return;
+    const pending = { sessionId, restoreFocus, status: 'loading' as const };
+    setView(pending);
+    try {
+      const report = await getContextWindow(sessionId);
+      setView((current) =>
+        current === pending ? { ...pending, status: 'ready', report } : current
+      );
+    } catch {
+      setView((current) => (current === pending ? { ...pending, status: 'failed' } : current));
+    }
+  };
+
   if (!tokenLimit) return null;
 
   const percentage = Math.round((totalTokens / tokenLimit) * 100);
@@ -49,7 +87,15 @@ export function ContextWindowIndicator({
 
   return (
     <div className="flex items-center h-full">
-      <BottomMenuAlertPopover alerts={alerts}>
+      <BottomMenuAlertPopover
+        key={sessionId}
+        alerts={alerts}
+        dialogAction={
+          sessionId
+            ? { label: intl.formatMessage(i18n.view), descriptionId, open: load }
+            : undefined
+        }
+      >
         <span
           aria-label={usageLabel}
           title={usageLabel}
@@ -58,6 +104,23 @@ export function ContextWindowIndicator({
           {visibleUsage}
         </span>
       </BottomMenuAlertPopover>
+      {sessionId && (
+        <span id={descriptionId} hidden>
+          {usageLabel}
+        </span>
+      )}
+      {view && view.sessionId === sessionId && (
+        <ContextWindowDialog
+          view={view}
+          totalTokens={totalTokens}
+          tokenLimit={tokenLimit}
+          estimated={estimated}
+          managesOwnContext={managesOwnContext}
+          onRefresh={() => load(view.restoreFocus)}
+          restoreFocus={view.restoreFocus}
+          onClose={() => setView(null)}
+        />
+      )}
     </div>
   );
 }

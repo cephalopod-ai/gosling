@@ -284,6 +284,7 @@ impl Agent {
                 let auto_compact_threshold_override = self.config.auto_compact_threshold_override;
                 #[cfg(not(test))]
                 let auto_compact_threshold_override = None;
+                let mut budget = None;
                 if let Some(auto_compaction) = crate::context_mgmt::auto_compaction_check_incremental(
                     active_provider.as_ref(),
                     &conversation,
@@ -294,7 +295,14 @@ impl Agent {
                 )
                 .await?
                 {
-                    let request_overhead = crate::context_mgmt::request_overhead_tokens(&system_prompt, &tools).await?;
+                    let (system_tokens, tool_definition_tokens) = crate::context_mgmt::request_overhead_breakdown(&system_prompt, &tools).await?;
+                    budget = Some(crate::custom_requests::ContextWindowBudget {
+                        system_tokens,
+                        tool_definition_tokens,
+                        message_tokens: auto_compaction.usage.estimated_tokens,
+                        context_limit: auto_compaction.usage.context_limit,
+                    });
+                    let request_overhead = system_tokens + tool_definition_tokens;
                     let reported_usage = auto_compaction.usage.clone().with_request_overhead(request_overhead);
                     yield AgentEvent::ContextUsage(reported_usage.clone());
                     if let Some(plan) = auto_compaction.plan {
@@ -400,7 +408,7 @@ impl Agent {
                 };
                 let conversation_for_context = conversation_with_moim.as_ref().unwrap_or(&conversation);
 
-                let (provider_system_prompt, mut provider_messages) = if configured_context_side_channels_allowed {
+                let (provider_system_prompt, mut provider_messages, selection) = if configured_context_side_channels_allowed {
                     self.apply_context_manager(
                         active_provider.as_ref(),
                         &session_config.id,
@@ -419,6 +427,7 @@ impl Agent {
                     (
                         system_prompt.clone(),
                         conversation_for_context.messages().clone(),
+                        None,
                     )
                 };
 
@@ -471,6 +480,11 @@ impl Agent {
                     None
                 };
 
+                *self.last_context_check.lock().await = Some(crate::context_mgmt::inspection::ContextCheck {
+                    session_id: session_config.id.clone(),
+                    budget,
+                    selection,
+                });
                 provider_request_started = true;
                 let (retry_notice_tx, mut retry_notices) = tokio::sync::mpsc::unbounded_channel();
                 let mut stream_setup = Box::pin(gosling_providers::retry::with_retry_notices(

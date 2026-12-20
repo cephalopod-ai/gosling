@@ -745,6 +745,30 @@ impl SessionManager {
         self.storage
             .get_session_for_compacted_resume(id, tail_limit)
             .await
+            .map(|(session, _)| session)
+    }
+
+    /// Return the actual omitted row count. A resumed tail may expand around
+    /// tool pairs and include a synthetic prefix that isn't a stored row.
+    pub(crate) async fn get_session_context_window(
+        &self,
+        id: &str,
+        compacted_tail: Option<usize>,
+    ) -> Result<(Session, usize)> {
+        if let Some(limit) = compacted_tail {
+            return self
+                .storage
+                .get_session_for_compacted_resume(id, limit)
+                .await;
+        }
+        let mut session = self.get_session_without_message_stats(id).await?;
+        let page = self
+            .get_session_message_page(id, None, MAX_SESSION_MESSAGE_PAGE_LIMIT)
+            .await?;
+        let omitted = page.total_count.saturating_sub(page.messages.len());
+        session.message_count = page.total_count;
+        session.conversation = Some(Conversation::new_unvalidated(page.messages));
+        Ok((session, omitted))
     }
 
     pub async fn get_session_message_page(

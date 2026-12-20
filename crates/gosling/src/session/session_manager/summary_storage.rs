@@ -310,7 +310,7 @@ impl SessionStorage {
         &self,
         session_id: &str,
         tail_limit: usize,
-    ) -> Result<Session> {
+    ) -> Result<(Session, usize)> {
         let version = self.summary_source(session_id).await?;
         let mut session = self.get_session(session_id, false).await?;
         let page = self.get_session_tail_page(session_id, tail_limit).await?;
@@ -356,6 +356,6 @@ impl SessionStorage {
         messages.extend(page.messages);
         session.conversation = Some(Conversation::new_unvalidated(messages));
         session.message_count = page.total_count;
-        Ok(session)
+        Ok((session, omitted))
     }
 }

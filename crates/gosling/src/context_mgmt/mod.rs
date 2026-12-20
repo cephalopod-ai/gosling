@@ -21,6 +21,7 @@ use tracing::log::warn;
 
 pub mod block;
 pub mod budget;
+pub(crate) mod inspection;
 pub mod memory;
 pub(crate) mod observation;
 pub mod packet;
@@ -72,13 +73,21 @@ impl ContextUsageSnapshot {
 /// Tokens the system prompt and tool definitions add to every request on top
 /// of [`estimate_conversation_tokens`].
 pub async fn request_overhead_tokens(system_prompt: &str, tools: &[Tool]) -> Result<usize> {
+    let (system, definitions) = request_overhead_breakdown(system_prompt, tools).await?;
+    Ok(system + definitions)
+}
+
+pub(crate) async fn request_overhead_breakdown(
+    system_prompt: &str,
+    tools: &[Tool],
+) -> Result<(usize, usize)> {
     let token_counter = crate::token_counter::shared_token_counter()
         .await
         .map_err(|error| anyhow::anyhow!("Failed to create token counter: {error}"))?;
-    // The reply primer is already part of the conversation estimate.
-    Ok(token_counter
-        .count_chat_tokens(system_prompt, &[], tools)
-        .saturating_sub(3))
+    Ok((
+        token_counter.count_system_tokens(system_prompt),
+        token_counter.count_tokens_for_tools(tools),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2145,6 +2145,49 @@ export const zGetSessionInfoResponse_unstable = z.object({
 });
 
 /**
+ * Inspect local context without loading an agent or returning message contents.
+ */
+export const zGetContextWindowRequest_unstable = z.object({
+    sessionId: z.string()
+});
+
+export const zContextWindowBudget = z.object({
+    systemTokens: z.number().int().gte(0),
+    toolDefinitionTokens: z.number().int().gte(0),
+    messageTokens: z.number().int().gte(0),
+    contextLimit: z.number().int().gte(0)
+});
+
+export const zContextWindowSelection = z.object({
+    shadow: z.boolean(),
+    beforeTokens: z.number().int().gte(0),
+    afterTokens: z.number().int().gte(0),
+    droppedBlocks: z.number().int().gte(0),
+    summarizedBlocks: z.number().int().gte(0)
+});
+
+/**
+ * A bounded estimate of saved history. The last request and budget snapshots
+ * have different lifetimes and are not included in the category counts.
+ */
+export const zGetContextWindowResponse_unstable = z.object({
+    savedMessages: z.number().int().gte(0),
+    olderMessagesOmitted: z.number().int().gte(0),
+    visibleMessages: z.number().int().gte(0),
+    userTokens: z.number().int().gte(0),
+    assistantTokens: z.number().int().gte(0),
+    backgroundTokens: z.number().int().gte(0),
+    toolCallTokens: z.number().int().gte(0),
+    toolResultTokens: z.number().int().gte(0),
+    framingTokens: z.number().int().gte(0),
+    lastRequestTokens: z.number().int().gte(0).nullish(),
+    sessionInputTokens: z.number().int().gte(0).nullish(),
+    sessionOutputTokens: z.number().int().gte(0).nullish(),
+    lastBudget: zContextWindowBudget.nullish(),
+    lastSelection: zContextWindowSelection.nullish()
+});
+
+/**
  * Append a user-visible, agent-hidden model switch marker to a session transcript.
  */
 export const zRecordSessionModelSwitchRequest_unstable = z.object({
@@ -3613,6 +3656,7 @@ export const zExtRequest = z.object({
             zImportSessionRequest_unstable,
             zShareSessionNostrRequest_unstable,
             zGetSessionInfoRequest_unstable,
+            zGetContextWindowRequest_unstable,
             zRecordSessionModelSwitchRequest_unstable,
             zListSessionMessagesRequest_unstable,
             zListSessionArtifactsRequest_unstable,
@@ -3743,6 +3787,7 @@ export const zExtResponse = z.union([
                 zImportSessionResponse_unstable,
                 zShareSessionNostrResponse_unstable,
                 zGetSessionInfoResponse_unstable,
+                zGetContextWindowResponse_unstable,
                 zRecordSessionModelSwitchResponse_unstable,
                 zListSessionMessagesResponse_unstable,
                 zListSessionArtifactsResponse_unstable,

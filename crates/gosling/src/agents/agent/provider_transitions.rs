@@ -3,6 +3,7 @@
 //! Maintainers: preserve persist-before-live-swap and rollback ordering here.
 //! Clients: provider restoration, fallback, and mode behavior remain stable.
 
+use super::provider_lifecycle::{request_provider_mode, ProviderTransition};
 use super::*;
 use gosling_sdk_types::session_handoff::{SessionHandoffSnapshotV1Dto, SessionHandoffStatusDto};
 
@@ -77,21 +78,6 @@ impl Drop for HandoffActivation {
 /// target cold-starts its process and runs the user's own prompt hooks (each
 /// capped by the CLI, commonly at 30s) before the model sees the checkpoint.
 const HANDOFF_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(120);
-const PROVIDER_MODE_UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
-
-async fn request_provider_mode(
-    provider: &Arc<dyn Provider>,
-    session_id: &str,
-    mode: GoslingMode,
-) -> Result<()> {
-    tokio::time::timeout(
-        PROVIDER_MODE_UPDATE_TIMEOUT,
-        provider.update_mode(session_id, mode),
-    )
-    .await
-    .map_err(|_| anyhow!("Provider mode update timed out"))?
-    .map_err(|error| anyhow!("Provider rejected mode update: {error}"))
-}
 
 async fn await_native_handoff(
     delivery: impl Future<Output = Result<crate::providers::base::NativeHandoffReceipt, ProviderError>>,
@@ -153,6 +139,17 @@ async fn deliver_bootstrap_handoff(
 const PROVIDER_FAILURE_TURN_NOTICE: &str = "Run ended by a provider error before completion.";
 
 impl Agent {
+    async fn begin_provider_transition(&self) -> ProviderTransition<'_> {
+        self.providers
+            .begin(
+                &self.config.session_manager,
+                self.config.workspace_service.as_deref(),
+                &self.current_gosling_mode,
+                &self.gosling_mode_changes,
+            )
+            .await
+    }
+
     pub(super) async fn persist_provider_failure_checkpoint(
         &self,
         session_id: &str,
@@ -237,7 +234,7 @@ impl Agent {
     ) -> Result<gosling_sdk_types::session_handoff::SessionHandoffSnapshotV1Dto> {
         use gosling_sdk_types::session_handoff::SessionContinuityClassDto;
 
-        let _transition = self.state_transition.lock().await;
+        let transition = self.begin_provider_transition().await;
         let session = self
             .config
             .session_manager
@@ -259,7 +256,7 @@ impl Agent {
             ) = change.profile();
             session.credential_binding_id = None;
         }
-        self.validate_session_provider_scope(&session, target_provider_name)?;
+        transition.validate_scope(&session, target_provider_name)?;
         let target_entry = crate::providers::get_from_registry(target_provider_name).await?;
         let target_model_config = target_entry.normalize_model_config(target_model_config)?;
         let snapshot = builder
@@ -325,8 +322,8 @@ impl Agent {
         let candidate = if reuses_provider {
             previous_provider
         } else {
-            match self
-                .create_provider_with_session_scope(&session, target_provider_name, extensions)
+            match transition
+                .create(&session, target_provider_name, extensions)
                 .await
             {
                 Ok(candidate) => candidate,
@@ -443,19 +440,14 @@ impl Agent {
                 .await?;
         }
 
-        let mut current_provider = self.provider.lock().await;
-        let activated = match self
-            .config
-            .session_manager
-            .commit_account_transition(
-                &snapshot.snapshot_id,
-                target_provider_name,
-                target_model_config,
-                mode,
-                account.as_ref(),
-            )
-            .await
-        {
+        let commit = self.config.session_manager.commit_account_transition(
+            &snapshot.snapshot_id,
+            target_provider_name,
+            target_model_config,
+            mode,
+            account.as_ref(),
+        );
+        let activated = match transition.activate(candidate, mode, commit).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 activation.fail(&error.to_string()).await;
@@ -463,8 +455,6 @@ impl Agent {
             }
         };
         activation.disarm();
-        *current_provider = Some(candidate);
-        *self.current_gosling_mode.lock().await = mode;
         let _ = self.gosling_mode_changes.send(mode);
         Ok(activated)
     }
@@ -475,7 +465,7 @@ impl Agent {
         model_config: gosling_providers::model::ModelConfig,
         session_id: &str,
     ) -> Result<()> {
-        let _transition = self.state_transition.lock().await;
+        let transition = self.begin_provider_transition().await;
         let mode = self.gosling_mode().await;
         let session = self
             .config
@@ -487,104 +477,16 @@ impl Agent {
         {
             bail!("Provider authentication is disconnected for this chat. Connect a credential profile to continue.");
         }
-        self.apply_provider_transition(provider, model_config, session_id, mode)
+        transition
+            .install(provider, model_config, session_id, mode)
             .await
-    }
-
-    async fn apply_provider_transition(
-        &self,
-        provider: Arc<dyn Provider>,
-        model_config: gosling_providers::model::ModelConfig,
-        session_id: &str,
-        mode: GoslingMode,
-    ) -> Result<()> {
-        let provider_name = provider.get_name().to_string();
-
-        // Normalize against the provider entry so custom/declarative providers
-        // backfill `context_limit` from their known models before the config is
-        // persisted as the session source of truth; otherwise auto-compaction
-        // would fall back to DEFAULT_CONTEXT_LIMIT.
-        let model_config = match crate::providers::get_from_registry(&provider_name).await {
-            Ok(entry) => entry
-                .normalize_model_config(model_config.clone())
-                .unwrap_or(model_config),
-            Err(_) => model_config,
-        };
-
-        request_provider_mode(&provider, session_id, mode).await?;
-
-        let mut current_provider = self.provider.lock().await;
-        self.config
-            .session_manager
-            .clone()
-            .update(session_id)
-            .provider_name(&provider_name)
-            .model_config(model_config)
-            .apply()
-            .await
-            .context("Failed to persist provider config to session")?;
-
-        *current_provider = Some(provider);
-        *self.current_gosling_mode.lock().await = mode;
-        Ok(())
     }
 
     pub async fn update_gosling_mode(&self, mode: GoslingMode, session_id: &str) -> Result<()> {
-        let _transition = self.state_transition.lock().await;
-        let mut current_mode = self.current_gosling_mode.lock().await;
-        let manager = &self.config.session_manager;
-        let provider = self.provider.lock().await.clone();
-        if let Some(provider) = provider {
-            let update = manager.prepare_mode_update(session_id, mode).await?;
-            // Readers (including pending permission replies) must wait for
-            // the bounded switch instead of observing a spurious disconnect.
-            // Cancellation still drops the slot empty if the RPC was accepted
-            // but the database did not confirm it.
-            let mut slot = self.provider.lock().await;
-            *slot = None;
-            *current_mode = GoslingMode::Chat;
-            let result = async {
-                request_provider_mode(&provider, session_id, mode).await?;
-                tokio::time::timeout(PROVIDER_MODE_UPDATE_TIMEOUT, update.apply())
-                    .await
-                    .context("Timed out saving the session mode")?
-                    .context("Failed to persist gosling_mode to session")
-            }
-            .await;
-            if let Err(error) = result {
-                let stored = tokio::time::timeout(
-                    PROVIDER_MODE_UPDATE_TIMEOUT,
-                    manager.get_session_without_message_stats(session_id),
-                )
-                .await
-                .context("Timed out reading the session mode")?
-                .with_context(|| {
-                    format!("{error}. Unable to confirm the stored mode. Reload this session.")
-                })?;
-                request_provider_mode(&provider, session_id, stored.gosling_mode)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "{error}. Provider rollback failed. Reload this session to reconnect."
-                        )
-                    })?;
-                *slot = Some(provider);
-                *current_mode = stored.gosling_mode;
-                let _ = self.gosling_mode_changes.send(*current_mode);
-                return Err(error);
-            }
-            *slot = Some(provider);
-        } else {
-            manager
-                .update(session_id)
-                .gosling_mode(mode)
-                .apply()
-                .await?;
-        }
-
-        *current_mode = mode;
-        let _ = self.gosling_mode_changes.send(mode);
-        Ok(())
+        self.begin_provider_transition()
+            .await
+            .update_mode(mode, session_id)
+            .await
     }
 
     pub async fn gosling_mode(&self) -> GoslingMode {
@@ -652,11 +554,11 @@ impl Agent {
             SessionContinuityClassDto, SessionHandoffTriggerDto,
         };
 
-        let _transition = self.state_transition.lock().await;
+        let transition = self.begin_provider_transition().await;
         let authentication =
             crate::authentication::session_authentication(&session.extension_data)?;
         if authentication.provider_disconnected {
-            *self.provider.lock().await = None;
+            transition.detach().await;
             return Ok(false);
         }
         let config = Config::global();
@@ -693,12 +595,9 @@ impl Agent {
             .is_ok()
         {
             Some(
-                self.create_provider_with_session_scope(
-                    session,
-                    &provider_name,
-                    extensions.clone(),
-                )
-                .await,
+                transition
+                    .create(session, &provider_name, extensions.clone())
+                    .await,
             )
         } else {
             None
@@ -769,12 +668,8 @@ impl Agent {
                         anyhow!("Could not configure fallback provider: invalid model {}", e)
                     })?;
 
-                    let fallback_provider = self
-                        .create_provider_with_session_scope(
-                            session,
-                            &fallback_provider_name,
-                            extensions,
-                        )
+                    let fallback_provider = transition
+                        .create(session, &fallback_provider_name, extensions)
                         .await
                         .map_err(|e| {
                             anyhow!(
@@ -835,15 +730,14 @@ impl Agent {
                 return Err(error);
             }
 
-            if let Err(error) = self
-                .config
-                .session_manager
-                .commit_provider_transition(
-                    &snapshot.snapshot_id,
-                    &active_provider_name,
-                    active_model_config,
-                    session.gosling_mode,
-                )
+            let commit = self.config.session_manager.commit_provider_transition(
+                &snapshot.snapshot_id,
+                &active_provider_name,
+                active_model_config,
+                session.gosling_mode,
+            );
+            if let Err(error) = transition
+                .activate(provider, session.gosling_mode, commit)
                 .await
             {
                 activation.fail(&error.to_string()).await;
@@ -851,17 +745,16 @@ impl Agent {
             }
 
             activation.disarm();
-            *self.provider.lock().await = Some(provider);
-            *self.current_gosling_mode.lock().await = session.gosling_mode;
             let _ = self.gosling_mode_changes.send(session.gosling_mode);
         } else {
-            self.apply_provider_transition(
-                provider,
-                active_model_config,
-                &session.id,
-                session.gosling_mode,
-            )
-            .await?;
+            transition
+                .install(
+                    provider,
+                    active_model_config,
+                    &session.id,
+                    session.gosling_mode,
+                )
+                .await?;
         }
         Ok(provider_changed)
     }
@@ -987,99 +880,6 @@ impl Agent {
         Ok(failover)
     }
 
-    async fn create_provider_with_session_scope(
-        &self,
-        session: &Session,
-        provider_name: &str,
-        mut extensions: Vec<ExtensionConfig>,
-    ) -> Result<Arc<dyn Provider>> {
-        self.validate_session_provider_scope(session, provider_name)?;
-        let entry = crate::providers::get_from_registry(provider_name).await?;
-        let authentication =
-            crate::authentication::session_authentication(&session.extension_data)?;
-        extensions.retain(|extension| {
-            !authentication
-                .extensions
-                .get(&extension.key())
-                .is_some_and(|binding| binding.disconnected)
-        });
-        if entry.executes_tools_outside_gosling()
-            && authentication
-                .extensions
-                .values()
-                .any(|binding| !binding.disconnected && binding.credential_namespace.is_some())
-        {
-            bail!("Scoped MCP sign-ins require a provider whose tools run through gosling. Disconnect the scoped extension or choose a gosling-managed provider.");
-        }
-        let extensions = if entry.executes_tools_outside_gosling() {
-            let executable = std::env::current_exe()
-                .context("Could not locate Gosling for the session history bridge")?;
-            let data_dir = self.config.session_manager.data_dir();
-            extensions
-                .into_iter()
-                .map(|extension| {
-                    crate::agents::platform_extensions::session_history::bridge_for_provider_owned_tools(
-                        extension,
-                        &executable,
-                        &data_dir,
-                        &session.id,
-                    )
-                    .map_err(anyhow::Error::msg)
-                })
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            extensions
-        };
-        let Some(profile_id) = session.credential_profile_id.as_deref() else {
-            return entry
-                .create_with_working_dir(extensions, session.working_dir.clone())
-                .await;
-        };
-        let service = self
-            .config
-            .workspace_service
-            .as_ref()
-            .ok_or_else(|| anyhow!("Workspace credential service is unavailable"))?;
-        let scope = service.config_scope(profile_id).await?;
-        Config::with_resolution_scope(scope, async {
-            entry
-                .create_with_working_dir(extensions, session.working_dir.clone())
-                .await
-        })
-        .await
-    }
-
-    fn validate_session_provider_scope(
-        &self,
-        session: &Session,
-        provider_name: &str,
-    ) -> Result<()> {
-        if crate::authentication::session_authentication(&session.extension_data)?
-            .provider_disconnected
-        {
-            bail!("Provider authentication is disconnected for this chat. Connect a credential profile to continue.");
-        }
-        let Some(profile_id) = session.credential_profile_id.as_deref() else {
-            return Ok(());
-        };
-        let service = self
-            .config
-            .workspace_service
-            .as_ref()
-            .ok_or_else(|| anyhow!("Workspace credential service is unavailable"))?;
-        let resolution = service.profile_resolution(profile_id)?;
-        if resolution.provider != provider_name {
-            // The pinned profile's scope covers only its own provider. Allowing
-            // a mismatch would silently use global credentials while the UI
-            // still claims that the session is isolated by the pinned profile.
-            bail!(
-                "credential profile is pinned to provider '{}', not '{provider_name}'",
-                resolution.provider
-            );
-        }
-        Ok(())
-    }
-
     /// Rebinds the current provider account without changing the model or workspace.
     /// A failed provider setup leaves both the saved selection and live account intact.
     pub async fn set_session_credential_profile(
@@ -1088,50 +888,10 @@ impl Agent {
         profile: Option<crate::workspace::CredentialProfile>,
         use_app_default: bool,
     ) -> Result<()> {
-        let _transition = self.state_transition.lock().await;
-        let mut session = self
-            .config
-            .session_manager
-            .get_session(session_id, false)
-            .await?;
-        let mut settings = crate::authentication::session_authentication(&session.extension_data)?;
-        settings.provider_disconnected = profile.is_none() && !use_app_default;
-        session.credential_profile_id = profile.as_ref().map(|profile| profile.id.clone());
-        session.credential_profile_name = profile.as_ref().map(|profile| profile.name.clone());
-        session.extension_data.extension_states.insert(
-            crate::authentication::SESSION_AUTHENTICATION_KEY.into(),
-            serde_json::to_value(&settings)?,
-        );
-        let candidate = if !settings.provider_disconnected {
-            let provider_name = session
-                .provider_name
-                .as_deref()
-                .ok_or_else(|| anyhow!("Session provider is missing"))?;
-            let extensions = EnabledExtensionsState::extensions_or_default(
-                Some(&session.extension_data),
-                Config::global(),
-            );
-            let candidate = self
-                .create_provider_with_session_scope(&session, provider_name, extensions)
-                .await?;
-            candidate
-                .update_mode(session_id, session.gosling_mode)
-                .await?;
-            Some(candidate)
-        } else {
-            None
-        };
-        self.config
-            .session_manager
-            .set_authentication_profile(
-                session_id,
-                session.credential_profile_id.as_deref(),
-                session.credential_profile_name.as_deref(),
-                &settings,
-            )
-            .await?;
-        *self.provider.lock().await = candidate;
-        Ok(())
+        self.begin_provider_transition()
+            .await
+            .rebind_profile(session_id, profile, use_app_default)
+            .await
     }
 }
 

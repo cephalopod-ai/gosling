@@ -157,14 +157,17 @@ When a hook runs, gosling writes a JSON payload to the command's stdin. Every pa
 |---|---|
 | `event` | Name of the event that fired, such as `PostToolUse` or `UserPromptSubmit`. |
 | `session_id` | ID of the current gosling session. |
-| `matcher_context` | String the rule's `matcher` is tested against (for example, the tool name on tool events or the prompt text on `UserPromptSubmit`). |
+| `matcher_context` | The rule's target, such as a tool name, path, command or prompt. Tool event payloads can redact this value after matching. |
 | `tool_name` | Name of the tool, on tool events. |
-| `tool_input` | Input arguments passed to the tool, on tool events. |
+| `tool_call_id` | Identifier shared across events for the same tool call. Use it together with `session_id`. |
+| `tool_input` | The requested tool arguments with credential redaction. |
+| `outcome` | `success` on `PostToolUse`, `AfterShellExecution` and `AfterFileEdit`. `failure` on `PostToolUseFailure`. Absent before execution. |
+| `failure_category` | Only on `PostToolUseFailure`. A `tool_error` means the tool result flagged an error. A `dispatch_error` means the call returned an error instead of a tool result. |
 | `message` | Prompt text the user submitted, on `UserPromptSubmit`. |
 | `last_assistant_message` | Final assistant text for the turn, on `Stop` when there is assistant output. |
 | `working_dir` | Working directory of the session, on tool events. |
 
-Example payload for a tool event:
+For example, a successful shell call produces this `PostToolUse` payload.
 
 ```json
 {
@@ -172,9 +175,25 @@ Example payload for a tool event:
   "session_id": "abc-123",
   "matcher_context": "developer__shell",
   "tool_name": "developer__shell",
+  "tool_call_id": "call_42",
+  "outcome": "success",
   "tool_input": { "command": "rg TODO" },
   "working_dir": "/Users/you/project"
 }
+```
+
+Use `session_id` and `tool_call_id` to correlate a pre-tool event with a later outcome. Eligible IDs contain 1–256 ASCII letters, digits or `_`, `-`, `.` and `:`. gosling also omits IDs that resemble credentials. An earlier denial, cancellation or planning restriction can prevent a post-tool event. Replaying a saved result does not rerun the hooks.
+
+:::caution
+Tool events exclude result content, raw errors and transport metadata. gosling masks common credential fields, including nested passwords, API keys, tokens and header collections. A command, path or other value containing a recognizable credential can become `[REDACTED]` in its entirety. The rule's regex still runs on the original target. A blocking script that requires the original value should handle redaction explicitly.
+
+Redaction cannot recognize arbitrary sensitive text. Prompt and assistant message hooks still receive their original text. Use trusted plugins and log only the fields you need.
+:::
+
+To record a failed call without saving its arguments, run this command from a `PostToolUseFailure` script.
+
+```bash
+jq -c '{session_id, tool_call_id, outcome, failure_category}' >> "${PLUGIN_ROOT}/failures.jsonl"
 ```
 
 Example payload for a prompt event, where the submitted prompt is in `message`:
