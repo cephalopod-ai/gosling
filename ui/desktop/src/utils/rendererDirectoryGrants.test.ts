@@ -84,6 +84,51 @@ describe('RendererDirectoryGrantRegistry', () => {
     expect(stored.roots).toEqual([fs.realpathSync.native(approved)]);
   });
 
+  it('does not turn an unowned native selection into a global recent-menu grant', () => {
+    const { storePath } = fixture();
+    const registry = new RendererDirectoryGrantRegistry(storePath);
+    registry.grantSelectedPath(0, os.homedir());
+    expect(registry.rootsFor(0)).toEqual([]);
+  });
+
+  it('rejects regular files as directory grants', () => {
+    const { approved, storePath } = fixture();
+    const registry = new RendererDirectoryGrantRegistry(storePath);
+    const file = path.join(approved, 'report.txt');
+    fs.writeFileSync(file, 'report');
+    expect(() => registry.grantSelectedPath(7, file)).toThrow('not a directory');
+    expect(registry.rootsFor(7)).toEqual([]);
+  });
+
+  it('drops a stored directory replaced by a file without approving its parent', () => {
+    const { approved, denied, storePath } = fixture();
+    const registry = new RendererDirectoryGrantRegistry(storePath);
+    registry.grantSelectedPath(7, approved);
+    fs.rmdirSync(approved);
+    fs.writeFileSync(approved, 'no longer a directory');
+
+    const reloaded = new RendererDirectoryGrantRegistry(storePath);
+    reloaded.load();
+    expect(reloaded.isGrantedDirectory(8, denied)).toBe(false);
+    expect(reloaded.rootsFor(8)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'drops a persisted root if a parent directory is redirected before restart',
+    () => {
+      const { approved, denied, storePath } = fixture();
+      const nested = path.join(approved, 'nested');
+      fs.mkdirSync(nested);
+      fs.mkdirSync(path.join(denied, 'nested'));
+      new RendererDirectoryGrantRegistry(storePath).grantSelectedPath(7, nested);
+      fs.renameSync(approved, approved + '-old');
+      fs.symlinkSync(denied, approved, 'dir');
+      const reloaded = new RendererDirectoryGrantRegistry(storePath);
+      reloaded.load();
+      expect(reloaded.rootsFor(9)).toEqual([]);
+    }
+  );
+
   it('prunes an overly broad root already stored by an earlier version', () => {
     const { approved, storePath } = fixture();
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
@@ -91,7 +136,11 @@ describe('RendererDirectoryGrantRegistry', () => {
       storePath,
       JSON.stringify({
         schemaVersion: 1,
-        roots: [path.resolve(os.homedir()), path.parse(approved).root, approved],
+        roots: [
+          path.resolve(os.homedir()),
+          path.parse(approved).root,
+          fs.realpathSync.native(approved),
+        ],
       })
     );
 

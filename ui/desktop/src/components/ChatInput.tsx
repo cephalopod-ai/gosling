@@ -258,6 +258,7 @@ export default function ChatInput({
 }: ChatInputProps) {
   const textareaId = useId();
   const inactiveRef = useRef(inactive);
+  const dictationSession = useRef<symbol | null>(Symbol());
   inactiveRef.current = inactive;
   const [_value, setValue] = useState(initialValue);
   const enterRunRef = useRef<EnterRun>(NO_ENTER_RUN);
@@ -555,11 +556,12 @@ export default function ChatInput({
       setDisplayValue(newValue);
       setValue(newValue);
 
-      if (inactiveRef.current) return;
+      const recording = dictationSession.current;
+      if (inactiveRef.current || !recording) return;
       if (shouldAutoSubmit && newValue.trim()) {
         const timeoutId = setTimeout(() => {
           timeoutRefsRef.current.delete(timeoutId);
-          if (inactiveRef.current) return;
+          if (inactiveRef.current || recording !== dictationSession.current) return;
           trackVoiceDictation('auto_submit');
           performSubmitRef.current(newValue);
         }, 100);
@@ -583,7 +585,11 @@ export default function ChatInput({
   const micActive = isStarting || isRecording;
 
   useEffect(() => {
-    if (micActive && (inactive || !isEnabled)) stopRecording();
+    if (inactive || !isEnabled) {
+      // Late speech remains a draft even if this chat is visible again by the time it arrives.
+      dictationSession.current = null;
+      if (micActive) stopRecording();
+    }
   }, [inactive, isEnabled, micActive, stopRecording]);
 
   useEffect(() => {
@@ -1135,7 +1141,7 @@ export default function ChatInput({
     submitDisabled ||
     isAnyImageLoading ||
     isAnyDroppedFileLoading ||
-    isRecording ||
+    micActive ||
     isTranscribing ||
     queueProcessingBlocked ||
     chatState === ChatState.RestartingAgent;
@@ -1438,7 +1444,7 @@ export default function ChatInput({
     if (queueProcessingBlocked) return intl.formatMessage(i18n.waitingForCancellation);
     if (isAnyImageLoading) return intl.formatMessage(i18n.waitingForImages);
     if (isAnyDroppedFileLoading) return intl.formatMessage(i18n.processingDroppedFiles);
-    if (isRecording) return intl.formatMessage(i18n.recording);
+    if (micActive) return intl.formatMessage(i18n.recording);
     if (isTranscribing) return intl.formatMessage(i18n.transcribing);
     if (chatState === ChatState.RestartingAgent) return intl.formatMessage(i18n.restartingSession);
     if (!hasSubmittableContent) return intl.formatMessage(i18n.typeMessage);
@@ -1873,6 +1879,7 @@ export default function ChatInput({
                     stopRecording();
                   } else if (isEnabled && !inactive) {
                     trackVoiceDictation('start');
+                    dictationSession.current = Symbol();
                     startRecording();
                   }
                 }}

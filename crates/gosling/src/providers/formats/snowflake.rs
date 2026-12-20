@@ -177,8 +177,12 @@ pub fn parse_streaming_response(sse_data: &str) -> Result<Message> {
                             if let Some(name) = delta.get("name").and_then(|n| n.as_str()) {
                                 tool_name = Some(name.to_string());
                             }
-                            if let Some(input) = delta.get("input").and_then(|i| i.as_str()) {
-                                tool_input.push_str(input);
+                            if let Some(input) = delta.get("input") {
+                                match input {
+                                    Value::String(fragment) => tool_input.push_str(fragment),
+                                    Value::Object(map) if map.is_empty() => {}
+                                    value => tool_input.push_str(&value.to_string()),
+                                }
                             }
                         }
                         _ => {}
@@ -415,6 +419,12 @@ mod tests {
         for message in [
             response_to_message(&response)?,
             parse_streaming_response(sse)?,
+            parse_streaming_response(
+                r#"data: {"choices":[{"delta":{"type":"tool_use","tool_use_id":"call1","name":"read","input":[]}}]}"#,
+            )?,
+            parse_streaming_response(
+                r#"data: {"choices":[{"delta":{"type":"tool_use","tool_use_id":"call1","name":"read","input":null}}]}"#,
+            )?,
         ] {
             let MessageContent::ToolRequest(request) = &message.content[0] else {
                 panic!("missing tool request")
@@ -425,6 +435,19 @@ mod tests {
                 rmcp::model::ErrorCode::INVALID_PARAMS
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_native_object_is_preserved() -> Result<()> {
+        let message = parse_streaming_response(
+            r#"data: {"choices":[{"delta":{"type":"tool_use","tool_use_id":"call1","name":"read","input":{"path":"a"}}}]}"#,
+        )?;
+        let request = message.content[0].as_tool_request().unwrap();
+        assert_eq!(
+            request.tool_call.as_ref().unwrap().arguments,
+            Some(object!({"path":"a"}))
+        );
         Ok(())
     }
 

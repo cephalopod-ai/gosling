@@ -744,6 +744,7 @@ function App({
       streamBuf.current = "";
       promptActiveRef.current = true;
       cancelRequestedRef.current = false;
+      permissions.beginTurn(sid);
 
       try {
         const result = await client.prompt({

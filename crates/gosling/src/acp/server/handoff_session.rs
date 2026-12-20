@@ -19,6 +19,15 @@ impl GoslingAcpAgent {
             );
         }
 
+        // Dormant sessions acquire their operation gate during activation.
+        // Do not restore a provider over another connection's active turn.
+        if !self.has_session(source_session_id).await {
+            self.with_idle_session_edit(
+                source_session_id,
+                self.get_session_agent(source_session_id),
+            )
+            .await?;
+        }
         let _gate = self
             .queue_provider_transition(source_session_id, None, true)
             .await?;
@@ -65,17 +74,21 @@ impl GoslingAcpAgent {
         let target_entry = crate::providers::get_from_registry(target_provider)
             .await
             .internal_err_ctx("Failed to read handoff target capabilities")?;
-        let snapshot = crate::session::handoff::SessionHandoffBuilder::new(&self.session_manager)
-            .build(
-                source_session_id,
-                target_provider,
-                target_model,
-                target_model_config.context_limit(),
-                target_entry.capabilities(),
-                SessionHandoffTriggerDto::SessionFork,
-            )
-            .await
-            .internal_err_ctx("Failed to prepare handoff checkpoint")?;
+        let snapshot = crate::session::handoff::SessionHandoffBuilder::for_session(
+            &self.session_manager,
+            &source,
+        )
+        .internal_err_ctx("Failed to read handoff source")?
+        .build(
+            source_session_id,
+            target_provider,
+            target_model,
+            target_model_config.context_limit(),
+            target_entry.capabilities(),
+            SessionHandoffTriggerDto::SessionFork,
+        )
+        .await
+        .internal_err_ctx("Failed to prepare handoff checkpoint")?;
         if snapshot.continuity_class == SessionContinuityClassDto::NewContextOnly
             && !req.confirm_new_context
         {

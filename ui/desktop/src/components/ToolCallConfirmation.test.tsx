@@ -48,6 +48,47 @@ it.each([
   await expect(decision).resolves.toEqual({ outcome: { outcome: 'selected', optionId } });
 });
 
+it.each(['Always allow /docs', 'Deny'])(
+  'honors %s for a folder-only offer without prompt text or extension-wide approval',
+  async (choice) => {
+    const optionId = 'allow_always_folder';
+    const request: RequestPermissionRequest = {
+      sessionId: 'no-prompt',
+      options: [{ optionId, name: 'Always allow /docs', kind: 'allow_always' }],
+      toolCall: {
+        toolCallId: 'folder-only',
+        title: 'Read file',
+        _meta: {
+          gosling: {
+            toolCall: { toolName: 'developer__read_file' },
+            permission: { folder: '/docs', requiresUserInteraction: true },
+          },
+        },
+      },
+    };
+    const adapter = createAcpSessionNotificationAdapter();
+    adapter.applyPermissionRequest(request);
+    const content = adapter.getMessages()[0].content[0];
+    if (content.type !== 'actionRequired') throw new Error('Expected permission request');
+    const decision = requestAcpPermission(request);
+    render(
+      <ToolCallConfirmation
+        sessionId={request.sessionId}
+        isClicked={false}
+        actionRequiredContent={content}
+      />,
+      { wrapper: IntlTestWrapper }
+    );
+    expect(screen.queryByRole('button', { name: 'Always Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Always Allow all developer tools' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow Once' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: choice }));
+    await expect(decision).resolves.toEqual({
+      outcome: choice === 'Deny' ? { outcome: 'cancelled' } : { outcome: 'selected', optionId },
+    });
+  }
+);
+
 // The approval prompt used to show only the first line of the first matching
 // argument, clipped to 140 chars and CSS-truncated again — so a shell command
 // whose destructive part was on line 2 got approved unseen (WEB-GOS-002).

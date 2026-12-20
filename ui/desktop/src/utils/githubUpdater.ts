@@ -59,6 +59,7 @@ async function fetchReleaseAsset(downloadUrl: string): Promise<Response> {
 }
 
 export class GitHubUpdater {
+  private checkGeneration = 0;
   private approvedAsset?: { url: string; version: string; size: number; sha256: string };
   private readonly owner = process.env.GITHUB_OWNER || 'cephalopod-ai';
   private readonly repo = process.env.GITHUB_REPO || 'gosling';
@@ -66,6 +67,7 @@ export class GitHubUpdater {
   private readonly apiUrl = `https://api.github.com/repos/${this.owner}/${this.repo}/releases/latest`;
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
+    const generation = ++this.checkGeneration;
     this.approvedAsset = undefined;
     try {
       if (
@@ -92,6 +94,8 @@ export class GitHubUpdater {
         response,
         'Failed to get GitHub release information'
       );
+      if (generation !== this.checkGeneration)
+        throw new Error('Superseded by a newer update check');
       const latestVersion = release.tag_name.replace(/^v/, '');
       if (latestVersion.length > 128 || !validateStrict(latestVersion)) {
         throw new Error('Invalid update version');
@@ -159,7 +163,7 @@ export class GitHubUpdater {
     downloadUrl: string,
     latestVersion: string,
     onProgress?: (percent: number) => void
-  ): Promise<{ success: boolean; downloadPath?: string; extractedPath?: string; error?: string }> {
+  ): Promise<{ success: boolean; downloadPath?: string; error?: string }> {
     try {
       const asset = this.approvedAsset;
       if (!asset || asset.url !== downloadUrl || asset.version !== latestVersion) {
@@ -181,6 +185,8 @@ export class GitHubUpdater {
           let lastProgress = -1;
           while (true) {
             const { done, value } = await reader.read();
+            if (this.approvedAsset !== asset)
+              throw new Error('The release approval changed during download');
             if (done) break;
             size += value.byteLength;
             if (size > asset.size) throw new Error('Update exceeds the declared size');
@@ -197,8 +203,10 @@ export class GitHubUpdater {
       } finally {
         await reader.cancel().catch(() => {});
       }
+      if (this.approvedAsset !== asset)
+        throw new Error('The release approval changed during download');
       onProgress?.(100);
-      return { success: true, downloadPath, extractedPath: downloadsDir };
+      return { success: true, downloadPath };
     } catch (error) {
       log.error('GitHubUpdater: Error downloading update:', error);
       return {

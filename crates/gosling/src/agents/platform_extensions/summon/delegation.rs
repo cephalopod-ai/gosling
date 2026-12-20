@@ -6,6 +6,7 @@ use super::delegate_config::{
     delegate_mode_notice, ensure_parent_allows_delegation, sync_delegate_timeout, PreparedDelegate,
 };
 use super::*;
+use tokio_util::task::AbortOnDropHandle;
 
 /// How long a timed-out synchronous delegate is given to unwind after its
 /// cancellation token fires, before the task is aborted outright. Matches the
@@ -179,23 +180,25 @@ impl SummonClient {
         // delegate.
         let delegate_token = cancellation_token.child_token();
         let run_token = delegate_token.clone();
-        let mut handle = tokio::spawn(Paths::bind_current_future(async move {
-            run_subagent_task(SubagentRunParams {
-                config: agent_config,
-                task: SubagentTask {
-                    instructions: spec.instructions.clone(),
-                    prompt: spec.prompt.clone(),
-                },
-                task_config,
-                return_last_only: true,
-                session_id: subagent_session.id,
-                cancellation_token: Some(run_token),
-                on_message: None,
-                notification_tx: Some(notif_tx),
-                parent_tool_request_id,
-            })
-            .await
-        }));
+        let mut handle =
+            AbortOnDropHandle::new(tokio::spawn(Paths::bind_current_future(async move {
+                run_subagent_task(SubagentRunParams {
+                    config: agent_config,
+                    task: SubagentTask {
+                        instructions: spec.instructions.clone(),
+                        prompt: spec.prompt.clone(),
+                    },
+                    task_config,
+                    return_last_only: true,
+                    session_id: subagent_session.id,
+                    cancellation_token: Some(run_token),
+                    on_message: None,
+                    notification_tx: Some(notif_tx),
+                    parent_tool_request_id,
+                })
+                .await
+            })));
+        let _cancel_on_drop = delegate_token.clone().drop_guard();
 
         // `Err(budget)` is the timeout, carrying the budget it exceeded.
         let outcome = match sync_delegate_timeout() {

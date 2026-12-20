@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Box, Text, useInput, useStdout } from "ink";
 import type {
   GoslingClient,
@@ -375,6 +375,13 @@ export default function ConfigureScreen({
   const [errorMsg, setErrorMsg] = useState("");
   const [spinIdx, setSpinIdx] = useState(0);
   const [fetchKey, setFetchKey] = useState(0);
+  const saving = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      saving.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (phase !== "loading" && phase !== "loading_models" && phase !== "saving")
@@ -439,6 +446,8 @@ export default function ConfigureScreen({
       model: string,
       configValues: Record<string, string>,
     ) => {
+      if (saving.current) return;
+      saving.current = true;
       setPhase("saving");
       try {
         await client.gosling.providersConfigSave_unstable({
@@ -458,10 +467,14 @@ export default function ConfigureScreen({
           configId: "model",
           value: model,
         });
-        onComplete();
+        // A dismissed picker may finish saving while a different overlay is open.
+        if (saving.current) onComplete();
       } catch (e: unknown) {
+        if (!saving.current) return;
         setErrorMsg(e instanceof Error ? e.message : String(e));
         setPhase("error");
+      } finally {
+        saving.current = false;
       }
     },
     [client, sessionId, onComplete],

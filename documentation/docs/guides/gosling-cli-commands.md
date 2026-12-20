@@ -368,6 +368,8 @@ values of extension environment variables recorded in the session (for example a
 recognizable shape, so review an export before sharing it. Use `--no-redact` when you need a faithful
 local backup.
 
+If gosling cannot read the secret store, redacted exports and share links stop before writing or publishing session data. Restore access to the store and retry.
+
 **Usage:**
 ```bash
 # Interactive export
@@ -530,7 +532,7 @@ Execute commands from an instruction file or stdin. Check out the [full guide](/
 - **`-r, --resume`**: Resume from a previous run
 - **`--path <PATH>`**: Path for this run session (e.g. `./playground.jsonl`). Used for legacy file-based session storage.
 - **`--container <container_id>`**: Run extensions [inside a Docker container](/docs/tutorials/gosling-in-docker#running-extensions-in-docker-containers).
-- **`--no-session`**: Run gosling commands without creating or storing a session file
+- **`--no-session`** uses temporary storage and leaves no resumable session. Normal completion, startup failure and Ctrl+C trigger cleanup. Headless runs also handle SIGTERM on Unix. A forced kill or crash can leave temporary files behind.
 
 **Extension Options:**
 - **`--with-extension <COMMAND>`**: Add stdio extensions (can be used multiple times)

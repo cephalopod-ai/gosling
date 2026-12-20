@@ -1170,6 +1170,35 @@ You review code."#;
         manager.shutdown().await;
     }
 
+    #[tokio::test]
+    #[serial]
+    async fn dropping_a_sync_delegate_closes_the_provider_even_with_no_deadline() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let _env = openai_delegate_env(&host, "0");
+        let client = SummonClient::new(create_test_context()).unwrap();
+        let working_dir = TempDir::new().unwrap();
+        let session_id = autonomous_openai_session(&client, working_dir.path()).await;
+        let mut delegate = Box::pin(client.handle_delegate(
+            &session_id,
+            None,
+            Some(rmcp::object!({"instructions": "wait on the provider", "extensions": []})),
+            CancellationToken::new(),
+        ));
+        let mut connection = tokio::select! {
+            result = &mut delegate => panic!("delegate ended before opening a request: {result:?}"),
+            accepted = tokio::time::timeout(Duration::from_secs(10), listener.accept()) => accepted.unwrap().unwrap().0,
+        };
+        drop(delegate);
+        let mut buffer = [0u8; 4096];
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while matches!(connection.read(&mut buffer).await, Ok(n) if n > 0) {}
+        })
+        .await
+        .expect("provider request outlived the foreground delegate");
+    }
+
     /// GSL-PT-20260927-C10: a provider that accepts the delegate's request and
     /// never answers must not hold the parent's tool call past the sync budget,
     /// and the delegate's in-flight request must be torn down, not leaked.

@@ -156,7 +156,7 @@ async fn load_extensions(
     session_id: &str,
     startup: &mut StartupGuard<'_>,
 ) -> Arc<Agent> {
-    let mut set = JoinSet::new();
+    let set = &mut startup.pending_extensions;
     let agent_ptr = Arc::new(agent);
 
     let mut waiting_ids: BTreeSet<usize> = (0..extensions_to_load.len()).collect();
@@ -192,9 +192,6 @@ async fn load_extensions(
     while let Some(result) = tokio::select! {
         result = set.join_next() => result,
         _ = &mut shutdown, if !set.is_empty() => {
-            // Dropping the startup tasks kills extension processes still
-            // initializing; exiting straight from the signal would orphan them.
-            set.shutdown().await;
             spinner.clear();
             startup.discard_created_session().await;
             process::exit(130);
@@ -363,6 +360,7 @@ fn session_created_for_this_start(session_config: &SessionBuilderConfig) -> Opti
 struct StartupGuard<'a> {
     session_manager: &'a gosling::session::SessionManager,
     created_session_id: Option<String>,
+    pending_extensions: JoinSet<(usize, Result<(), ExtensionError>)>,
     ephemeral_state: Option<(
         tempfile::TempDir,
         gosling::providers::utils::LocalTranscriptSuppressionGuard,
@@ -371,10 +369,15 @@ struct StartupGuard<'a> {
 
 impl StartupGuard<'_> {
     async fn discard_created_session(&mut self) {
+        // Aborting and joining first drops extension processes still initializing
+        // before an explicit exit could orphan them.
+        self.pending_extensions.shutdown().await;
         // Explicit startup exits skip TempDir's destructor. Release SQLite's
         // file handles before removing a throwaway store, including on Windows.
-        if let Some((dir, _suppression)) = self.ephemeral_state.take() {
+        if self.ephemeral_state.is_some() {
             self.session_manager.shutdown().await;
+        }
+        if let Some((dir, _suppression)) = self.ephemeral_state.take() {
             if let Err(error) = dir.close() {
                 output::render_error(&format!(
                     "Could not remove temporary session storage: {error}"
@@ -769,7 +772,7 @@ async fn configure_session_prompts(
     let system_prompt_file: Option<String> =
         config.get_param("GOSLING_SYSTEM_PROMPT_FILE_PATH").ok();
     if let Some(ref path) = system_prompt_file {
-        let override_prompt = match std::fs::read_to_string(path) {
+        let override_prompt = match tokio::fs::read_to_string(path).await {
             Ok(override_prompt) => override_prompt,
             Err(e) => {
                 startup
@@ -789,6 +792,19 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     gosling::posthog::set_session_context("cli", session_config.resume);
 
     let config = Config::global();
+    // Tokio installs handlers on first poll. Register before creating a store
+    // that a signal's default disposition would leave behind.
+    let interactive = session_config.interactive;
+    let mut interrupt = std::pin::pin!(async move {
+        if interactive {
+            let _ = tokio::signal::ctrl_c().await;
+        } else {
+            crate::signal::shutdown_signal().await;
+        }
+    });
+    if session_config.no_session && futures::poll!(&mut interrupt).is_ready() {
+        process::exit(130);
+    }
     let (mut agent, ephemeral_state) = if session_config.no_session {
         let session_dir = tempfile::Builder::new()
             .prefix("gosling-no-session-")
@@ -824,16 +840,34 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         agent.set_max_tool_repetitions(max_repetitions);
     }
 
-    if session_config.container.is_some() {
-        agent.set_container(session_config.container.clone()).await;
-    }
-
     let session_manager = agent.config.session_manager.clone();
     let mut startup = StartupGuard {
         session_manager: &session_manager,
         created_session_id: session_created_for_this_start(&session_config),
         ephemeral_state,
+        pending_extensions: JoinSet::new(),
     };
+
+    tokio::select! {
+        biased;
+        _ = &mut interrupt, if session_config.no_session => {
+            startup.discard_created_session().await;
+            process::exit(130)
+        }
+        session = finish_startup(session_config, agent, &mut startup) => session,
+    }
+}
+
+async fn finish_startup(
+    session_config: SessionBuilderConfig,
+    agent: Agent,
+    startup: &mut StartupGuard<'_>,
+) -> CliSession {
+    let config = Config::global();
+    let session_manager = startup.session_manager;
+    if session_config.container.is_some() {
+        agent.set_container(session_config.container.clone()).await;
+    }
 
     let (saved_provider, saved_model_config) = if session_config.resume {
         if let Some(ref session_id) = session_config.session_id {
@@ -863,18 +897,12 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         }
     };
 
-    let session_id =
-        resolve_session_id(&session_config, &mut startup, agent.config.gosling_mode).await;
+    let session_id = resolve_session_id(&session_config, startup, agent.config.gosling_mode).await;
 
     if session_config.resume {
-        close_interrupted_turn(&session_manager, &session_id).await;
-        handle_resumed_session_workdir(
-            &agent,
-            &session_id,
-            session_config.interactive,
-            &mut startup,
-        )
-        .await;
+        close_interrupted_turn(session_manager, &session_id).await;
+        handle_resumed_session_workdir(&agent, &session_id, session_config.interactive, startup)
+            .await;
     }
 
     let extensions_for_provider =
@@ -975,8 +1003,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
 
     // Extensions are loaded after session creation because we may change directory when resuming
     let agent_ptr =
-        resolve_and_load_extensions(agent, extensions_for_provider, &session_id, &mut startup)
-            .await;
+        resolve_and_load_extensions(agent, extensions_for_provider, &session_id, startup).await;
 
     let edit_mode = config
         .get_param::<String>("EDIT_MODE")
@@ -1004,7 +1031,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     .await;
     session.quiet = session_config.quiet;
 
-    configure_session_prompts(&session, config, &session_config, &session_id, &mut startup).await;
+    configure_session_prompts(&session, config, &session_config, &session_id, startup).await;
     if let Some((session_dir, transcript_suppression)) = startup.ephemeral_state.take() {
         session.use_ephemeral_state(session_dir, transcript_suppression);
     }
@@ -1290,6 +1317,7 @@ mod tests {
         manager.healthy().await.unwrap();
         let mut startup = StartupGuard {
             session_manager: &manager,
+            pending_extensions: JoinSet::new(),
             created_session_id: None,
             ephemeral_state: Some((
                 dir,
@@ -1324,6 +1352,7 @@ mod tests {
 
         StartupGuard {
             session_manager: &manager,
+            pending_extensions: JoinSet::new(),
             ephemeral_state: None,
             created_session_id: None,
         }
@@ -1331,6 +1360,7 @@ mod tests {
         .await;
         StartupGuard {
             session_manager: &manager,
+            pending_extensions: JoinSet::new(),
             ephemeral_state: None,
             created_session_id: Some(ids[0].clone()),
         }

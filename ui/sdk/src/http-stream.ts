@@ -143,21 +143,39 @@ export function createHttpStream(serverUrl: string): Stream {
   let connectionId: string | null = null;
   const lifetime = new AbortController();
   const sessionStreams = new Map<string, Promise<void>>();
+  const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
   let inbound: ReadableStreamDefaultController<AnyMessage> | null = null;
 
-  async function openConnectionGetStream(id: string) {
+  async function openGetStream(id: string, sessionId?: string) {
+    lifetime.signal.throwIfAborted();
     const response = await fetch(endpoint, {
       method: "GET",
       headers: {
         Accept: "text/event-stream",
         [ACP_CONNECTION_HEADER]: id,
+        ...(sessionId ? { [ACP_SESSION_HEADER]: sessionId } : {}),
       },
       signal: lifetime.signal,
     });
 
-    if (!response.ok || !response.body) {
+    const type = response.headers
+      .get("content-type")
+      ?.split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (
+      lifetime.signal.aborted ||
+      !response.ok ||
+      !response.body ||
+      (type && type !== "text/event-stream")
+    ) {
+      void response.body?.cancel().catch(() => {});
+      lifetime.signal.throwIfAborted();
+      const scope = sessionId
+        ? `session-scoped GET stream for ${sessionId}`
+        : "connection-scoped GET stream";
       throw new Error(
-        `Failed to open ACP connection-scoped GET stream: ${response.status} ${response.statusText}`,
+        `Failed to open ACP ${scope}: ${response.status} ${response.statusText}, expected text/event-stream`,
       );
     }
     return response.body;
@@ -179,24 +197,9 @@ export function createHttpStream(serverUrl: string): Stream {
 
   async function openSessionGetStream(sessionId: string) {
     if (!connectionId) throw new Error("ACP transport is closed");
-    const response = await fetch(endpoint, {
-      method: "GET",
-      headers: {
-        Accept: "text/event-stream",
-        [ACP_CONNECTION_HEADER]: connectionId,
-        [ACP_SESSION_HEADER]: sessionId,
-      },
-      signal: lifetime.signal,
-    });
-
-    if (!response.ok || !response.body) {
-      throw new Error(
-        `Failed to open ACP session-scoped GET stream for ${sessionId}: ${response.status} ${response.statusText}`,
-      );
-    }
-
+    const events = await openGetStream(connectionId, sessionId);
     acpDebug("session GET stream open", { sessionId });
-    listen(response.body, `session:${sessionId}`);
+    listen(events, `session:${sessionId}`);
   }
 
   function listen(body: ReadableStream<Uint8Array>, label: string) {
@@ -210,32 +213,34 @@ export function createHttpStream(serverUrl: string): Stream {
 
   async function consumeSSE(body: ReadableStream<Uint8Array>, label: string) {
     const reader = body.getReader();
+    readers.add(reader);
     const decoder = new TextDecoder();
     let buffer = "";
 
     try {
-      while (true) {
+      while (!lifetime.signal.aborted) {
         const { done, value } = await reader.read();
+        if (lifetime.signal.aborted) return;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
-        let idx: number;
-        while ((idx = buffer.indexOf("\n\n")) >= 0) {
-          const event = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
+        let boundary: RegExpExecArray | null;
+        while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+          const event = buffer.slice(0, boundary.index);
+          buffer = buffer.slice(boundary.index + boundary[0].length);
           handleSseEvent(event, label);
         }
       }
       if (buffer.length > 0) handleSseEvent(buffer, label);
-    } catch (e: unknown) {
-      if (e instanceof DOMException && e.name === "AbortError") return;
-      throw e;
+    } finally {
+      readers.delete(reader);
+      reader.releaseLock();
     }
   }
 
   function handleSseEvent(event: string, label: string) {
     const dataLines: string[] = [];
-    for (const line of event.split("\n")) {
+    for (const line of event.split(/\r?\n/)) {
       if (line.startsWith("data:")) {
         dataLines.push(line.slice(5).replace(/^ /, ""));
       }
@@ -295,7 +300,7 @@ export function createHttpStream(serverUrl: string): Stream {
     try {
       const body = (await response.json()) as AnyMessage;
       acpDebug("initialize response", body);
-      const events = await openConnectionGetStream(connId);
+      const events = await openGetStream(connId);
       lifetime.signal.throwIfAborted();
       connectionId = connId;
       inbound?.enqueue(body);
@@ -356,6 +361,7 @@ export function createHttpStream(serverUrl: string): Stream {
       await fetch(endpoint, {
         method: "DELETE",
         headers: { [ACP_CONNECTION_HEADER]: id },
+        signal: AbortSignal.timeout(5000),
       });
     } catch {
       // best-effort
@@ -365,13 +371,14 @@ export function createHttpStream(serverUrl: string): Stream {
   function shutdown(error?: unknown) {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
+    for (const reader of readers) void reader.cancel().catch(() => {});
     sessionStreams.clear();
     const id = connectionId;
     connectionId = null;
     if (error === undefined) inbound?.close();
     else inbound?.error(error);
     inbound = null;
-    if (id) return sendDelete(id);
+    if (id) void sendDelete(id);
   }
 
   const readable = new ReadableStream<AnyMessage>({
@@ -385,6 +392,13 @@ export function createHttpStream(serverUrl: string): Stream {
   });
 
   const writable = new WritableStream<AnyMessage>({
+    start(controller) {
+      // The sink's abort callback waits for an in-flight write to finish.
+      controller.signal.addEventListener("abort", () => shutdown(), {
+        once: true,
+        signal: lifetime.signal,
+      });
+    },
     async write(msg) {
       lifetime.signal.throwIfAborted();
       try {

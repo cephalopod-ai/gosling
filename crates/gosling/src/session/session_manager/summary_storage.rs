@@ -27,9 +27,16 @@ pub(crate) struct SummarySource {
 }
 
 impl SummarySource {
-    pub(crate) fn handoff_hash(&self, content_hash: &str) -> Result<String> {
+    pub(crate) fn handoff_hash(
+        &self,
+        authority: Option<blake3::Hash>,
+        content_hash: &str,
+    ) -> Result<String> {
         let revision = blake3::hash(&serde_json::to_vec(self)?);
-        Ok(format!("v2:{revision}:{content_hash}"))
+        Ok(match authority {
+            Some(authority) => format!("v3:{revision}:{authority}:{content_hash}"),
+            None => format!("v2:{revision}:{content_hash}"),
+        })
     }
 
     pub(super) async fn read(connection: &mut SqliteConnection, session_id: &str) -> Result<Self> {

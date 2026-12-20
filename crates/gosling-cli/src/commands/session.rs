@@ -13,8 +13,8 @@ use gosling::config::Config;
 #[cfg(feature = "nostr")]
 use gosling::session::nostr_share;
 use gosling::session::{
-    generate_diagnostics, installation_secret_redactor, redact_session_export, DiagnosticsLevel,
-    Session, SessionManager, SessionType,
+    generate_diagnostics, redact_session_export, try_installation_secret_redactor,
+    DiagnosticsLevel, Session, SessionManager, SessionType,
 };
 use gosling::utils::safe_truncate;
 use gosling::workspace::WorkspaceNames;
@@ -316,7 +316,7 @@ pub async fn handle_session_export(
             .export_session_snapshot_for_bundle(&session_id)
             .await?;
         let snapshot = if redact {
-            let redactor = installation_secret_redactor().await;
+            let redactor = try_installation_secret_redactor().await?;
             serde_json::to_string_pretty(&redact_session_export(
                 serde_json::from_str(&snapshot)?,
                 &redactor,
@@ -345,7 +345,7 @@ pub async fn handle_session_export(
     };
 
     let redactor = if redact {
-        Some(installation_secret_redactor().await)
+        Some(try_installation_secret_redactor().await?)
     } else {
         None
     };

@@ -164,7 +164,10 @@ impl SessionStorage {
         Self::fetch_session_row(pool, id).await
     }
 
-    async fn fetch_session_row(pool: &sqlx::Pool<Sqlite>, id: &str) -> Result<Session> {
+    pub(super) async fn fetch_session_row<'a>(
+        connection: impl sqlx::Executor<'a, Database = Sqlite>,
+        id: &str,
+    ) -> Result<Session> {
         sqlx::query_as::<_, Session>(
             r#"
         SELECT id, working_dir, additional_working_dirs_json, restrict_tools_to_working_dirs, name, description, user_set_name, session_type, created_at, updated_at, extension_data,
@@ -183,7 +186,7 @@ impl SessionStorage {
     "#,
         )
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(connection)
         .await?
         .ok_or_else(|| SessionNotFound.into())
     }

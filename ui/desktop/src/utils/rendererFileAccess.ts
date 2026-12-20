@@ -58,16 +58,15 @@ export function isPathWithinRoot(targetPath: string, rootPath: string): boolean 
 
 export async function assertPathWithinRoots(
   filePath: string,
-  approvedRoots: string[]
+  canonicalRoots: string[]
 ): Promise<string> {
   const canonicalPath = await canonicalizePotentialPath(filePath);
-  const rootResults = await Promise.allSettled(approvedRoots.map(canonicalizePotentialPath));
-  const canonicalRoots = rootResults.flatMap((result) =>
-    result.status === 'fulfilled' ? [result.value] : []
-  );
-
-  if (!canonicalRoots.some((root) => isPathWithinRoot(canonicalPath, root))) {
-    throw new Error('Renderer file access denied for path outside approved roots');
+  // Roots are resolved by the grant registry at selection time. Resolving
+  // them again here would transfer authority to a replacement symlink.
+  for (const root of canonicalRoots) {
+    if (!isPathWithinRoot(canonicalPath, root)) continue;
+    const stats = await fs.lstat(root).catch(() => null);
+    if (stats?.isDirectory()) return canonicalPath;
   }
-  return canonicalPath;
+  throw new Error('Renderer file access denied for path outside approved roots');
 }

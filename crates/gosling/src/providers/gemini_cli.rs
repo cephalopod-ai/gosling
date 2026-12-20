@@ -381,10 +381,10 @@ impl Provider for GeminiCliProvider {
 
             let exit_deadline = deadline.min(Instant::now() + Duration::from_secs(10));
             let (exit_status, stderr) = timeout_at(exit_deadline, async {
-                input.await??;
                 let mut stdout = reader.into_inner();
                 let mut sink = tokio::io::sink();
                 let (_, status) = tokio::try_join!(tokio::io::copy(&mut stdout, &mut sink), child.wait())?;
+                input.await??;
                 Ok::<_, std::io::Error>((status, diagnostics.await??))
             }).await.map_err(timed_out)?
                 .map_err(|error| ProviderError::RequestFailed(format!("Gemini CLI I/O failed: {error}")))?;
@@ -499,10 +499,10 @@ mod tests {
             r#"#!/bin/sh
 case "$*" in *sensitive*) exit 1;; esac
 head -c 131072 /dev/zero >&2
-cat > prompt
 echo '{"type":"message","role":"assistant","content":"done"}'
 echo '{"type":"result"}'
-head -c 131072 /dev/zero
+head -c 1048576 /dev/zero
+cat > prompt
 "#,
         )
         .unwrap();

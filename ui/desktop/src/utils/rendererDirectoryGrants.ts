@@ -24,12 +24,15 @@ export function canonicalDirectory(selectedPath: string): string {
   const selectedStats = fs.lstatSync(absolutePath);
   if (selectedStats.isSymbolicLink())
     throw new Error('Symbolic-link directory grants are not allowed');
-  const directoryPath = selectedStats.isDirectory() ? absolutePath : path.dirname(absolutePath);
-  const directoryStats = fs.lstatSync(directoryPath);
-  if (!directoryStats.isDirectory() || directoryStats.isSymbolicLink()) {
+  if (!selectedStats.isDirectory()) {
     throw new Error('The selected grant root is not a directory');
   }
-  return fs.realpathSync.native(directoryPath);
+  return fs.realpathSync.native(absolutePath);
+}
+
+export function directoryForNativeSelection(selectedPath: string): string {
+  const selected = path.resolve(selectedPath);
+  return canonicalDirectory(fs.lstatSync(selected).isFile() ? path.dirname(selected) : selected);
 }
 
 // macOS exposes the data volume a second time under this prefix through
@@ -112,7 +115,9 @@ export class RendererDirectoryGrantRegistry {
     for (const root of stored.value.roots) {
       try {
         const canonical = canonicalDirectory(root);
-        if (!isOverlyBroadRoot(canonical)) this.persistedRoots.add(canonical);
+        // A stored approval is already canonical. Replacing the folder with
+        // a file or redirecting an ancestor must not transfer that approval.
+        if (canonical === root && !isOverlyBroadRoot(root)) this.persistedRoots.add(root);
       } catch {
         // Missing or moved roots remain untrusted until the user selects them again.
       }
@@ -123,9 +128,12 @@ export class RendererDirectoryGrantRegistry {
 
   grantSelectedPath(webContentsId: number, selectedPath: string, persist = true): string {
     const root = canonicalDirectory(selectedPath);
-    const roots = this.transientRoots.get(webContentsId) ?? new Set<string>();
-    roots.add(root);
-    this.transientRoots.set(webContentsId, roots);
+    // Zero denotes the app menu, which has no window lifetime to bind a grant to.
+    if (webContentsId !== 0) {
+      const roots = this.transientRoots.get(webContentsId) ?? new Set<string>();
+      roots.add(root);
+      this.transientRoots.set(webContentsId, roots);
+    }
     if (persist && !isOverlyBroadRoot(root)) {
       this.persistedRoots.add(root);
       this.persist();
@@ -134,13 +142,14 @@ export class RendererDirectoryGrantRegistry {
   }
 
   grantLaunchDirectory(webContentsId: number, directory: string): void {
-    const root = canonicalDirectory(directory);
+    let root: string;
+    try {
+      root = canonicalDirectory(directory);
+    } catch {
+      return;
+    }
     // Startup's fallback working directory is not a native-picker approval of the whole home.
-    if (
-      !isOverlyBroadRoot(root) &&
-      !isSensitiveDirectory(root) &&
-      fs.lstatSync(directory).isDirectory()
-    ) {
+    if (!isOverlyBroadRoot(root) && !isSensitiveDirectory(root)) {
       this.grantSelectedPath(webContentsId, root, false);
     }
   }
@@ -165,7 +174,7 @@ export class RendererDirectoryGrantRegistry {
 
   approvedDirectory(webContentsId: number, directory: string): string | undefined {
     try {
-      if (!path.isAbsolute(directory) || !fs.lstatSync(directory).isDirectory()) return;
+      if (!path.isAbsolute(directory)) return;
       const root = canonicalDirectory(directory);
       if (isOverlyBroadRoot(root) || isSensitiveDirectory(root)) return;
       if (this.rootsFor(webContentsId).some((grant) => containsOrEquals(grant, root))) return root;

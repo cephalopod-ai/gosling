@@ -355,6 +355,140 @@ async fn handoff_creation_rechecks_source_and_cross_provider_authority() {
 }
 
 #[tokio::test]
+async fn handoff_rejects_a_peer_mode_or_account_change_without_message_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(temp.path().to_path_buf());
+    let peer = SessionManager::new(temp.path().to_path_buf());
+    let id = source_session(&manager).await;
+    manager
+        .add_message(&id, &Message::user().with_text("Continue safely."))
+        .await
+        .unwrap();
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &id,
+            "openai",
+            "gpt-4o-mini",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::UserRequestedSwitch,
+        )
+        .await
+        .unwrap();
+    let prepared = manager
+        .prepare_handoff_snapshot(snapshot.clone(), None)
+        .await
+        .unwrap();
+    manager
+        .update_handoff_status(
+            &prepared.snapshot_id,
+            SessionHandoffStatusDto::Activating,
+            None,
+        )
+        .await
+        .unwrap();
+    let commit = || {
+        manager.commit_provider_transition(
+            &prepared.snapshot_id,
+            "openai",
+            ModelConfig::new("gpt-4o-mini"),
+            GoslingMode::Approve,
+        )
+    };
+    peer.update(&id)
+        .gosling_mode(GoslingMode::Chat)
+        .apply()
+        .await
+        .unwrap();
+    assert!(commit()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("session changed"));
+    let unchanged = manager.get_session(&id, true).await.unwrap();
+    assert_eq!(unchanged.gosling_mode, GoslingMode::Chat);
+    assert_eq!(unchanged.model_config.unwrap().model_name, "gpt-4o");
+    assert_eq!(
+        unchanged
+            .conversation
+            .unwrap()
+            .agent_visible_messages()
+            .len(),
+        1
+    );
+
+    peer.update(&id)
+        .gosling_mode(GoslingMode::Approve)
+        .apply()
+        .await
+        .unwrap();
+    peer.set_authentication_profile(&id, Some("work"), Some("Work"), &Default::default())
+        .await
+        .unwrap();
+    assert!(commit()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("session changed"));
+    let fork = |model| {
+        manager.create_handoff_session(
+            &id,
+            "target".into(),
+            "openai".into(),
+            ModelConfig::new(model),
+            snapshot.clone(),
+        )
+    };
+    assert!(fork("gpt-4o-mini")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("session changed"));
+    assert_eq!(
+        manager
+            .get_session(&id, false)
+            .await
+            .unwrap()
+            .credential_profile_id
+            .as_deref(),
+        Some("work"),
+    );
+}
+
+#[tokio::test]
+async fn handoff_rejects_a_target_model_different_from_the_reviewed_checkpoint() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(temp.path().to_path_buf());
+    let id = source_session(&manager).await;
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &id,
+            "openai",
+            "gpt-4o-mini",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::SessionFork,
+        )
+        .await
+        .unwrap();
+    let fork = |model| {
+        manager.create_handoff_session(
+            &id,
+            "target".into(),
+            "openai".into(),
+            ModelConfig::new(model),
+            snapshot.clone(),
+        )
+    };
+    assert!(fork("other-model")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("target"));
+    assert!(fork("gpt-4o-mini").await.is_ok());
+}
+
+#[tokio::test]
 async fn handoff_creation_commits_new_session_and_active_checkpoint_together() {
     let temp_dir = tempfile::tempdir().unwrap();
     let manager = SessionManager::new(temp_dir.path().to_path_buf());

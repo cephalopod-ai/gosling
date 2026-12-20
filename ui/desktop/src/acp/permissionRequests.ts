@@ -88,7 +88,7 @@ export function isAcpPermissionRequestPending(
 export function isAcpPermissionOptionAvailable(
   sessionId: string,
   toolCallId: string,
-  action: ScopedPermission
+  action: Permission
 ): boolean {
   const pending = pendingRequests.get(permissionRequestKey(sessionId, toolCallId));
   return !!pending && !!permissionOptionIdForAction(pending.request, action);

@@ -101,9 +101,10 @@ Open **Settings → External Backend (ACP)** and set:
 | **Secret Key** | The server's `GOSLING_SERVER__SECRET_KEY` value |
 | **Certificate Fingerprint** | Required for a self-signed certificate the platform does not trust. HTTPS only. |
 
-Enter the base URL before `/acp`, without query parameters or a fragment. The secret is held only
-for the current app launch and is intentionally not persisted, so enter it again after restarting
-Desktop. Setting changes apply to new chat windows; restart gosling to update existing windows.
+Enter the base URL before `/acp`, without query parameters or a fragment. Desktop keeps the secret
+in memory for the current app launch. Enter it again after restarting Desktop or changing the URL
+or certificate fingerprint. Setting changes apply to new chat windows. Restart gosling to update
+existing windows.
 
 Desktop can also be launched with an explicit external backend environment:
 

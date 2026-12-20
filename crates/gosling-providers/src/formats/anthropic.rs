@@ -766,8 +766,14 @@ where
         signature: String,
     }
 
+    struct PendingTool {
+        name: String,
+        initial_input: Option<Value>,
+        args: String,
+    }
+
     try_stream! {
-        let mut accumulated_tool_calls: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+        let mut accumulated_tool_calls = std::collections::HashMap::new();
         let mut current_tool_id: Option<String> = None;
         let mut final_usage: Option<ProviderUsage> = None;
         let mut message_id: Option<String> = None;
@@ -827,7 +833,11 @@ where
                                 if let Some(id) = content_block.get("id").and_then(|v| v.as_str()) {
                                     current_tool_id = Some(id.to_string());
                                     if let Some(name) = content_block.get("name").and_then(|v| v.as_str()) {
-                                        accumulated_tool_calls.insert(id.to_string(), (name.to_string(), String::new()));
+                                        accumulated_tool_calls.insert(id.to_string(), PendingTool {
+                                            name: name.to_string(),
+                                            initial_input: content_block.get(INPUT_FIELD).cloned(),
+                                            args: String::new(),
+                                        });
                                     }
                                 }
                             }
@@ -870,8 +880,8 @@ where
                             }
                             Ok(ContentDelta::InputJsonDelta { partial_json }) => {
                                 if let Some(tool_id) = &current_tool_id {
-                                    if let Some((_name, args)) = accumulated_tool_calls.get_mut(tool_id) {
-                                        args.push_str(&partial_json);
+                                    if let Some(tool) = accumulated_tool_calls.get_mut(tool_id) {
+                                        tool.args.push_str(&partial_json);
                                     }
                                 }
                             }
@@ -902,9 +912,9 @@ where
                         }
                     }
                     if let Some(tool_id) = current_tool_id.take() {
-                        if let Some((name, args)) = accumulated_tool_calls.remove(&tool_id) {
+                        if let Some(PendingTool { name, args, initial_input }) = accumulated_tool_calls.remove(&tool_id) {
                             let parsed_args = if args.is_empty() {
-                                json!({})
+                                initial_input.unwrap_or_else(|| json!({}))
                             } else {
                                 match crate::json::parse_tool_arguments(&args) {
                                     Some(parsed) => parsed,
@@ -1023,7 +1033,7 @@ where
             let mut ids: Vec<String> = accumulated_tool_calls.keys().cloned().collect();
             ids.sort();
             for id in ids {
-                if let Some((_name, args)) = accumulated_tool_calls.remove(&id) {
+                if let Some(PendingTool { args, .. }) = accumulated_tool_calls.remove(&id) {
                     let guidance = if truncated_by_limit {
                         "The model's response was truncated — it hit the output token limit while generating this tool call. \
                          Try increasing max_tokens for this provider or breaking the task into smaller steps."
@@ -1157,6 +1167,39 @@ data: {"type":"content_block_stop","index":0}
 data: {"type":"message_stop"}"#).await;
         assert!(parts.tool_calls.is_empty());
         assert_eq!(parts.tool_errors.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn streamed_tool_start_input_is_validated_without_deltas() {
+        for input in [
+            json!([]),
+            json!(null),
+            json!(false),
+            json!({"path":"a"}),
+            json!({}),
+        ] {
+            let start = json!({"type":"content_block_start","index":0,"content_block":{
+                "type":"tool_use","id":"call1","name":"read","input":input
+            }});
+            let events = format!("data: {start}\n")
+                + r#"data: {"type":"content_block_stop","index":0}
+data: {"type":"message_stop"}"#;
+            let results = collect_stream_results(&events).await;
+            let message = results[0].as_ref().unwrap().0.as_ref().unwrap();
+            let request = message.content[0].as_tool_request().unwrap();
+            assert_eq!(request.id, "call1");
+            if let Value::Object(arguments) = input {
+                assert_eq!(
+                    request.tool_call.as_ref().unwrap().arguments,
+                    Some(arguments)
+                );
+            } else {
+                assert_eq!(
+                    request.tool_call.as_ref().unwrap_err().code,
+                    ErrorCode::INVALID_PARAMS
+                );
+            }
+        }
     }
 
     #[test]

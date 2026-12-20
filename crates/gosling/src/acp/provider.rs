@@ -575,12 +575,11 @@ impl Provider for AcpProvider {
         request_id: &str,
         confirmation: &PermissionConfirmation,
     ) -> bool {
-        let mut pending = self.pending_confirmations.lock().await;
-        if let Some(tx) = pending.remove(request_id) {
-            let _ = tx.send(confirmation.clone());
-            return true;
-        }
-        false
+        self.pending_confirmations
+            .lock()
+            .await
+            .remove(request_id)
+            .is_some_and(|tx| tx.send(confirmation.clone()).is_ok())
     }
 
     async fn stream(
@@ -753,14 +752,21 @@ impl Provider for AcpProvider {
                             continue;
                         }
 
-
                         let request_id = request.tool_call.tool_call_id.0.to_string();
                         let (tx, rx) = oneshot::channel();
 
-                        pending_confirmations
-                            .lock()
-                            .await
-                            .insert(request_id.clone(), tx);
+                        {
+                            let mut pending = pending_confirmations.lock().await;
+                            pending.retain(|_, sender| !sender.is_closed());
+                            let std::collections::hash_map::Entry::Vacant(slot) = pending.entry(request_id) else {
+                                rejected_tool_calls.insert(request.tool_call.tool_call_id.0.to_string());
+                                let _ = response_tx.send(RequestPermissionResponse::new(
+                                    RequestPermissionOutcome::Cancelled,
+                                ));
+                                continue;
+                            };
+                            slot.insert(tx);
+                        }
 
                         if let Some(action_required) = build_action_required_message(&request) {
                             yield (Some(action_required), None);
@@ -770,8 +776,6 @@ impl Provider for AcpProvider {
                             principal_type: PrincipalType::Tool,
                             permission: Permission::Cancel,
                         });
-
-                        pending_confirmations.lock().await.remove(&request_id);
 
                         let decision = PermissionDecision::from(confirmation.permission);
                         if let Some(tool_name) = reusable_permission_tool_name(&request) {
@@ -813,8 +817,7 @@ impl Provider for AcpProvider {
                         let schema = serde_json::to_value(&form.requested_schema)
                             .unwrap_or_else(|_| serde_json::json!({"type": "object"}));
                         let pending = ActionRequiredManager::global()
-                            .open_pending(gosling_session_id.clone())
-                            .await;
+                            .open_pending(gosling_session_id.clone());
                         let message = Message::assistant()
                             .with_content(MessageContent::action_required_elicitation(
                                 pending.id().to_string(),
@@ -2129,6 +2132,43 @@ mod tests {
             Some(&ElicitationContentValue::Number(0.5))
         );
         assert!(!content.contains_key("nested"));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_prompt_releases_the_pending_permission() {
+        use futures::StreamExt;
+
+        let (tx, mut rx) = mpsc::channel(4);
+        let (provider, model) = test_provider_with_tx(Some(tx));
+        *provider.gosling_mode.lock().unwrap() = GoslingMode::Approve;
+        let messages = vec![Message::user().with_text("hello")];
+        let mut stream = provider.stream(&model, "", &messages, &[]).await.unwrap();
+        let Some(ClientRequest::Prompt { response_tx, .. }) = rx.recv().await else {
+            panic!("expected a prompt request");
+        };
+        let (answer_tx, answer_rx) = oneshot::channel();
+        response_tx
+            .send(AcpUpdate::PermissionRequest {
+                request: Box::new(security_permission_request()),
+                response_tx: answer_tx,
+            })
+            .await
+            .unwrap();
+        let (message, _) = stream.next().await.unwrap().unwrap();
+        assert!(message.unwrap().content[0].as_action_required().is_some());
+        drop(stream);
+        assert!(answer_rx.await.is_err());
+        assert!(
+            !provider
+                .handle_permission_confirmation(
+                    "tool-call",
+                    &PermissionConfirmation {
+                        principal_type: PrincipalType::Tool,
+                        permission: Permission::AllowOnce,
+                    },
+                )
+                .await
+        );
     }
 
     #[tokio::test]

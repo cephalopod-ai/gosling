@@ -132,6 +132,106 @@ it('ignores a late proxy URL for cached HTML once the authoritative policy is lo
   expect(bridges).toHaveLength(1);
 });
 
+it('ignores a late frame error after replacing a cached app with fresh policy', async () => {
+  let load!: () => void;
+  vi.mocked(readMcpAppResource).mockReturnValueOnce(
+    new Promise((resolve) => {
+      load = () =>
+        resolve({
+          uri: source.resourceUri,
+          mimeType: 'text/html',
+          text: 'Fresh',
+          _meta: { ui: { csp } },
+        });
+    })
+  );
+  const { container } = render(<McpAppRenderer {...source} cachedHtml="Cached" />, {
+    wrapper: IntlTestWrapper,
+  });
+  await waitFor(() => expect(bridges).toHaveLength(1));
+  const iframe = container.querySelector('iframe')!;
+  let fail!: () => void;
+  bridges[0].sendSandboxResourceReady.mockReturnValueOnce(
+    new Promise((_resolve, reject) => {
+      fail = () => reject(new Error('Closed frame'));
+    })
+  );
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: iframe.contentWindow,
+        data: { method: 'ui/notifications/sandbox-proxy-ready' },
+      })
+    );
+  });
+  expect(bridges[0].sendSandboxResourceReady).toHaveBeenCalledOnce();
+  await act(async () => {
+    load();
+  });
+  await waitFor(() => expect(bridges).toHaveLength(2));
+  expect(bridges[0].close).toHaveBeenCalledOnce();
+  const replacement = container.querySelector('iframe')!;
+  expect(replacement).not.toBe(iframe);
+  await act(async () => {
+    fail();
+  });
+  expect(container.querySelector('iframe')).toBe(replacement);
+  expect(bridges[1].close).not.toHaveBeenCalled();
+});
+
+it('ignores a cached sandbox failure batched with a fresh policy', async () => {
+  getMcpAppProxyUrl.mockResolvedValueOnce(null);
+  const { container } = render(<McpAppRenderer {...source} cachedHtml="Cached" />, {
+    wrapper: IntlTestWrapper,
+  });
+  await waitFor(() => expect(getMcpAppProxyUrl).toHaveBeenLastCalledWith(csp));
+  await waitFor(() =>
+    expect(container.querySelector('iframe')?.src).toBe('https://proxy.example/one')
+  );
+});
+
+it('does not leave the frame loading when a replacement resource has empty HTML', async () => {
+  const { container, rerender } = render(<McpAppRenderer {...source} />, {
+    wrapper: IntlTestWrapper,
+  });
+  await waitFor(() => expect(bridges).toHaveLength(1));
+  vi.mocked(readMcpAppResource).mockResolvedValueOnce({
+    uri: 'ui://empty',
+    mimeType: 'text/html',
+    text: '',
+  });
+  rerender(<McpAppRenderer {...source} resourceUri="ui://empty" />);
+  await waitFor(() => expect(container.textContent).toContain('Failed to load MCP app'));
+  expect(container.querySelector('iframe')).toBeNull();
+});
+
+it('applies the current CSP to cached HTML when the resource contains only metadata', async () => {
+  vi.mocked(readMcpAppResource).mockResolvedValueOnce({
+    uri: source.resourceUri,
+    mimeType: 'text/html',
+    text: '',
+    _meta: { ui: { csp } },
+  });
+  const { container } = render(<McpAppRenderer {...source} cachedHtml="Cached" />, {
+    wrapper: IntlTestWrapper,
+  });
+  await waitFor(() => expect(getMcpAppProxyUrl).toHaveBeenLastCalledWith(csp));
+  await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+  const iframe = container.querySelector('iframe')!;
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: iframe.contentWindow,
+        data: { method: 'ui/notifications/sandbox-proxy-ready' },
+      })
+    );
+  });
+  expect(bridges[bridges.length - 1].sendSandboxResourceReady).toHaveBeenCalledWith({
+    html: 'Cached',
+    csp,
+  });
+});
+
 it('rejects blocked protocols without offering an override and permits a web link', async () => {
   render(<McpAppRenderer {...source} />, { wrapper: IntlTestWrapper });
   await waitFor(() => expect(bridges).toHaveLength(1));

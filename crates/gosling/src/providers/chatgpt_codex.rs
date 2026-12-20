@@ -667,6 +667,16 @@ struct TokenResponse {
     expires_in: Option<i64>,
 }
 
+async fn parse_token_response(resp: reqwest::Response, operation: &str) -> Result<TokenResponse> {
+    // Token endpoints may echo credentials. Keep their bodies out of diagnostics.
+    if !resp.status().is_success() {
+        return Err(anyhow!("Token {operation} failed ({})", resp.status()));
+    }
+    let body = gosling_providers::http_status::read_bounded_response_body(resp).await?;
+    serde_json::from_slice(&body)
+        .map_err(|_| anyhow!("Token {operation} returned an invalid response"))
+}
+
 async fn exchange_code_for_tokens_with_issuer(
     issuer: &str,
     code: &str,
@@ -693,13 +703,7 @@ async fn exchange_code_for_tokens_with_issuer(
         .send()
         .await?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Token exchange failed ({}): {}", status, text));
-    }
-
-    Ok(resp.json().await?)
+    parse_token_response(resp, "exchange").await
 }
 
 async fn refresh_access_token_with_issuer(
@@ -724,13 +728,7 @@ async fn refresh_access_token_with_issuer(
         .send()
         .await?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Token refresh failed ({}): {}", status, text));
-    }
-
-    Ok(resp.json().await?)
+    parse_token_response(resp, "refresh").await
 }
 
 const HTML_SUCCESS_TEMPLATE: &str = r#"<!doctype html>
@@ -1758,6 +1756,31 @@ mod tests {
         assert_eq!(tokens.refresh_token, "refresh-1");
         assert_eq!(tokens.id_token.as_deref(), Some("id-1"));
         assert_eq!(tokens.expires_in, Some(3600));
+    }
+
+    #[tokio::test]
+    async fn token_errors_do_not_echo_response_bodies() {
+        for status in [400, 200] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/oauth/token"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "error": "private-value",
+                    "expires_in": "private-value"
+                })))
+                .mount(&server)
+                .await;
+            let err = refresh_access_token_with_issuer(&server.uri(), "refresh-123")
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("private-value"));
+            if status == 400 {
+                assert!(err.contains("400"));
+            } else {
+                assert!(err.contains("invalid response"));
+            }
+        }
     }
 
     #[tokio::test]

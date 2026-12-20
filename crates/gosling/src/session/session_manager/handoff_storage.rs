@@ -256,6 +256,7 @@ impl SessionStorage {
     pub(super) async fn ensure_handoff_source_in_tx(
         tx: &mut Transaction<'_, Sqlite>,
         snapshot: &SessionHandoffSnapshotV1Dto,
+        session: &super::Session,
     ) -> Result<()> {
         let latest_message_row = sqlx::query_scalar::<_, Option<i64>>(
             "SELECT MAX(id) FROM messages WHERE session_id = ?",
@@ -268,14 +269,19 @@ impl SessionStorage {
             "session changed after the handoff checkpoint was prepared"
         );
 
-        // MAX(id) alone misses edits in place. Existing unversioned
-        // snapshots retain their original high-water check.
+        // Older snapshots retain their high-water and v2 revision checks.
+        // V3 also fences mode, credential, provider and tool-policy changes.
         let hash = &snapshot.coverage.source_hash;
-        if hash.starts_with("v2:") {
+        if hash.starts_with("v2:") || hash.starts_with("v3:") {
             let source = super::SummarySource::read(tx, &snapshot.session_id).await?;
+            let authority = if hash.starts_with("v3:") {
+                Some(crate::session::handoff::source_authority(session)?)
+            } else {
+                None
+            };
             let content = hash.rsplit(':').next().unwrap_or_default();
             anyhow::ensure!(
-                source.handoff_hash(content)? == *hash,
+                source.handoff_hash(authority, content)? == *hash,
                 "session changed after the handoff checkpoint was prepared"
             );
         }
@@ -313,7 +319,16 @@ impl SessionStorage {
             latest_generation == snapshot.generation as i64,
             "handoff snapshot was superseded before activation"
         );
-        Self::ensure_handoff_source_in_tx(&mut tx, &snapshot).await?;
+        self.ensure_turn_write_in_tx(&mut tx, &snapshot.session_id)
+            .await?;
+        let session = Self::fetch_session_row(&mut *tx, &snapshot.session_id).await?;
+        Self::ensure_handoff_source_in_tx(&mut tx, &snapshot, &session).await?;
+        anyhow::ensure!(
+            snapshot.target.provider_id.as_deref() == Some(provider_name)
+                && snapshot.target.requested_model.as_deref()
+                    == Some(model_config.model_name.as_str()),
+            "The handoff checkpoint does not match the target provider and model"
+        );
 
         let current_context_tokens =
             if snapshot.delivery_strategy == HandoffDeliveryStrategyDto::NewContext {

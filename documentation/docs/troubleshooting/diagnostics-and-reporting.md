@@ -95,6 +95,8 @@ The diagnostics JSON file contains structured sections:
 
 :::warning Privacy Notice
 Diagnostics bundles contain your session messages and system information. Values in gosling's secret store, provider keys set in the environment, and credential-shaped text (API keys, bearer tokens, `password=`-style assignments) are replaced with `[REDACTED]`, but redaction cannot recognize every secret, personal detail, or piece of proprietary code. Review the contents before sharing publicly.
+
+If gosling cannot read the secret store, full diagnostics stop before including the session or prompts. You can still generate a summary report while you restore access.
 :::
 
 ## Bug Reports

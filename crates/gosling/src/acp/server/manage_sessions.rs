@@ -4,7 +4,7 @@ static SYSTEM_PROMPT_EXTRAS_PERSIST_LOCK: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());
 
 impl GoslingAcpAgent {
-    async fn with_idle_session_edit<T>(
+    pub(super) async fn with_idle_session_edit<T>(
         &self,
         session_id: &str,
         edit: impl std::future::Future<Output = Result<T, agent_client_protocol::Error>>,
@@ -1025,6 +1025,21 @@ mod tests {
             .add_message(&session.id, &Message::user().with_text("Keep this"))
             .await
             .unwrap();
+        manager
+            .update(&session.id)
+            .provider_name("ollama")
+            .model_config(gosling_providers::model::ModelConfig::new("local"))
+            .apply()
+            .await
+            .unwrap();
+        let reload = |session| {
+            agent.prepare_session_for_activation(
+                session,
+                temp.path().join("reloaded"),
+                vec![],
+                false,
+            )
+        };
         let snapshot = crate::session::handoff::SessionHandoffBuilder::new(manager)
             .build(
                 &session.id,
@@ -1048,6 +1063,13 @@ mod tests {
             .await
             .unwrap();
         assert!(restrict().await.is_err());
+        assert!(
+            reload(manager.get_session(&session.id, false).await.unwrap())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("active turn")
+        );
         assert!(agent
             .on_truncate_session_conversation(TruncateSessionConversationRequest {
                 session_id: session.id.clone(),
@@ -1069,12 +1091,15 @@ mod tests {
             .contains("active turn"));
         let unchanged = manager.get_session(&session.id, false).await.unwrap();
         assert_eq!(unchanged.message_count, 1);
+        assert_eq!(unchanged.working_dir, session.working_dir);
         assert_eq!(
             unchanged.restrict_tools_to_working_dirs,
             session.restrict_tools_to_working_dirs
         );
 
         lease.release().await.unwrap();
+        let changed = reload(unchanged).await.unwrap();
+        assert_eq!(changed.working_dir, temp.path().join("reloaded"));
         restrict().await.unwrap();
         assert!(manager
             .create_handoff_session(

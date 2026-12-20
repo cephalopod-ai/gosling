@@ -6,6 +6,15 @@ export interface ExternalGoslingdConfig {
   certFingerprint?: string;
 }
 
+export function sameExternalBackend(
+  current: ExternalGoslingdConfig,
+  next: ExternalGoslingdConfig
+): boolean {
+  return (
+    current.url === next.url && (current.certFingerprint ?? '') === (next.certFingerprint ?? '')
+  );
+}
+
 export type RecentModel = {
   provider: string;
   model: string;

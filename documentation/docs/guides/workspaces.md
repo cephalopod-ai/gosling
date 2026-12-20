@@ -105,6 +105,9 @@ ignore-file contents are preserved with an append-only write. Rust and Desktop s
 using the same adjacent `.gitignore.lock` directory protocol. Research Library ignore rules require
 a separate native confirmation.
 
+If Desktop no longer recognizes a custom Research Library folder, select it again in the native
+folder chooser. A saved path alone cannot grant access to a folder that moved or changed.
+
 A folder whose path goes through a symbolic link that points outside the folder holding the link
 (for example an output `project/out` linked to `/elsewhere`) produces a warning such as "folder
 …/project/out resolves to /elsewhere outside …/project". The workspace stays usable, but sessions

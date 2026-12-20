@@ -1,6 +1,6 @@
 use super::api_client::{ApiClient, AuthMethod};
 use super::base::MessageStream;
-use super::openai_compatible::{handle_status, map_http_error_to_provider_error, sanitize_url};
+use super::openai_compatible::{handle_response, handle_status};
 use super::retry::ProviderRetry;
 use crate::conversation::message::Message;
 use gosling_providers::errors::ProviderError;
@@ -152,15 +152,7 @@ impl Provider for GoogleProvider {
             .request("v1beta/models")
             .response_get()
             .await?;
-        let status = response.status();
-        if !status.is_success() {
-            let url = sanitize_url(response.url().as_str());
-            let body = response.text().await.unwrap_or_default();
-            let payload = serde_json::from_str::<serde_json::Value>(&body).ok();
-            return Err(map_http_error_to_provider_error(status, payload, &url));
-        }
-
-        let json: serde_json::Value = response.json().await?;
+        let json = handle_response(response).await?;
         let arr = json
             .get("models")
             .and_then(|v| v.as_array())

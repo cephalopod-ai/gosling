@@ -2,7 +2,7 @@ use crate::context_mgmt::observation::{self, Observation};
 use crate::conversation::message::{ActionRequiredData, Message, MessageContent};
 use crate::conversation::Conversation;
 use crate::providers::base::{CapabilitySupport, ContextOwnership, ProviderCapabilities};
-use crate::session::{SessionManager, SessionSummaryStatus};
+use crate::session::{Session, SessionManager, SessionSummaryStatus};
 use anyhow::Result;
 use gosling_providers::secret_redaction::SECRET_PATTERNS;
 use gosling_sdk_types::session_handoff::*;
@@ -755,13 +755,57 @@ fn canonical_json_bytes<T: serde::Serialize + ?Sized>(value: &T) -> Result<Vec<u
     Ok(serde_json::to_vec(&value)?)
 }
 
+// A peer can change authority without writing a message or changing folders.
+// Keep this part of the preview reproducible inside the commit transaction.
+pub(super) fn source_authority(session: &Session) -> Result<blake3::Hash> {
+    let states = &session.extension_data.extension_states;
+    Ok(blake3::hash(&canonical_json_bytes(&(
+        (
+            &session.id,
+            &session.working_dir,
+            &session.additional_working_dirs,
+            session.restrict_tools_to_working_dirs,
+            &session.workspace_id,
+            &session.project_id,
+        ),
+        session.session_type,
+        session.gosling_mode,
+        &session.provider_name,
+        &session.model_config,
+        &session.workspace_context,
+        &session.credential_profile_id,
+        &session.credential_binding_id,
+        states.get(crate::authentication::SESSION_AUTHENTICATION_KEY),
+        states.get(crate::session::client_tool_policy::KEY),
+        session
+            .extension_data
+            .get_extension_state("enabled_extensions", "v0"),
+    ))?))
+}
+
 pub struct SessionHandoffBuilder<'a> {
     session_manager: &'a SessionManager,
+    expected_authority: Option<blake3::Hash>,
 }
 
 impl<'a> SessionHandoffBuilder<'a> {
     pub fn new(session_manager: &'a SessionManager) -> Self {
-        Self { session_manager }
+        Self {
+            session_manager,
+            expected_authority: None,
+        }
+    }
+
+    /// Match the selection used to configure the provider before the
+    /// checkpoint builder reads its own copy of the session.
+    pub(crate) fn for_session(
+        session_manager: &'a SessionManager,
+        session: &Session,
+    ) -> Result<Self> {
+        Ok(Self {
+            session_manager,
+            expected_authority: Some(source_authority(session)?),
+        })
     }
 
     pub async fn build(
@@ -784,6 +828,12 @@ impl<'a> SessionHandoffBuilder<'a> {
         );
         let version = self.session_manager.summary_source(session_id).await?;
         let session = self.session_manager.get_session(session_id, false).await?;
+        let authority = source_authority(&session)?;
+        anyhow::ensure!(
+            self.expected_authority
+                .is_none_or(|expected| expected == authority),
+            "session changed before the handoff checkpoint was prepared"
+        );
         // Parentage lives only in the snapshot body, and `latest_handoff_snapshot`
         // reads the newest generation, so every new generation must carry the
         // ancestor forward or `continuity_lineage` loses it the moment this
@@ -1169,7 +1219,8 @@ impl<'a> SessionHandoffBuilder<'a> {
                 covered_through_row_id,
                 covered_message_count: 0,
                 total_message_count: total_message_count as u64,
-                source_hash: version.handoff_hash(hasher.finalize().to_hex().as_str())?,
+                source_hash: version
+                    .handoff_hash(Some(authority), hasher.finalize().to_hex().as_str())?,
                 summary_status,
                 recent_tail_message_count: recent_conversation_tail.len() as u64,
                 estimated_tokens: 0,
@@ -1389,6 +1440,76 @@ mod tests {
             canonical_json_bytes(&first).unwrap(),
             canonical_json_bytes(&reversed).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_checkpoint_preserves_the_revision_check_and_new_builds_check_authority(
+    ) -> Result<()> {
+        use crate::config::GoslingMode;
+        use crate::session::SessionType;
+        use gosling_providers::model::ModelConfig;
+        let root = tempfile::tempdir()?;
+        let manager = SessionManager::new(root.path().to_path_buf());
+        let session = manager
+            .create_session(
+                root.path().to_path_buf(),
+                "source".into(),
+                SessionType::User,
+                GoslingMode::Approve,
+            )
+            .await?;
+        let builder = SessionHandoffBuilder::for_session(&manager, &session)?;
+        let build = || {
+            builder.build(
+                &session.id,
+                "test",
+                "model",
+                128_000,
+                ProviderCapabilities::gosling_managed(),
+                SessionHandoffTriggerDto::SessionFork,
+            )
+        };
+        let mut legacy = build().await?;
+        let fields: Vec<_> = legacy.coverage.source_hash.split(':').collect();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[0], "v3");
+        legacy.coverage.source_hash = format!("v2:{}:{}", fields[1], fields[3]);
+        let create = || {
+            manager.create_handoff_session(
+                &session.id,
+                "copy".into(),
+                "test".into(),
+                ModelConfig::new("model"),
+                legacy.clone(),
+            )
+        };
+        manager
+            .update(&session.id)
+            .restrict_tools_to_working_dirs(true)
+            .apply()
+            .await?;
+        assert!(create()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("session changed"));
+        manager
+            .update(&session.id)
+            .restrict_tools_to_working_dirs(false)
+            .apply()
+            .await?;
+        create().await?;
+        manager
+            .update(&session.id)
+            .gosling_mode(GoslingMode::Chat)
+            .apply()
+            .await?;
+        assert!(build()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("session changed"));
+        Ok(())
     }
 
     #[test]

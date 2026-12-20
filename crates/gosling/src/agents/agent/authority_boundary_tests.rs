@@ -100,6 +100,7 @@ impl McpClientTrait for EffectFixture {
 struct ScriptedProvider {
     script: tokio::sync::Mutex<VecDeque<Message>>,
     compaction_calls: AtomicUsize,
+    park_after_message: bool,
 }
 
 impl ScriptedProvider {
@@ -107,6 +108,7 @@ impl ScriptedProvider {
         Arc::new(Self {
             script: tokio::sync::Mutex::new(script.into()),
             compaction_calls: AtomicUsize::new(0),
+            park_after_message: false,
         })
     }
 
@@ -137,7 +139,11 @@ impl crate::providers::base::Provider for ScriptedProvider {
                 .pop_front()
                 .unwrap_or_else(|| Message::assistant().with_text("done"))
         };
-        Ok(stream_from_single_message(message, usage))
+        let stream = stream_from_single_message(message, usage);
+        if self.park_after_message {
+            return Ok(Box::pin(stream.chain(stream::pending())));
+        }
+        Ok(stream)
     }
 
     fn get_name(&self) -> &str {
@@ -671,8 +677,140 @@ async fn managing_extensions_rechecks_session_authority_and_disconnected_credent
     }
 }
 
+#[test_case::test_case(GoslingMode::Auto; "extension rejects the operation")]
+#[test_case::test_case(GoslingMode::Approve; "user denies the operation")]
 #[tokio::test]
-async fn cancelling_an_approval_does_not_require_a_confirmation() {
+async fn rejected_extension_changes_leave_saved_extensions_untouched(mode: GoslingMode) {
+    use crate::agents::platform_extensions::ext_manager::ExtensionManagerClient;
+    let harness = Harness::new();
+    let session = harness.session(mode, SessionType::Hidden).await;
+    let call = CallToolRequestParams::new(MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE).with_arguments(
+        rmcp::object!({
+            "action": "disable",
+            "extension_name": crate::agents::interaction_policy::PLANNING_EXTENSION_NAME
+        }),
+    );
+    let provider = ScriptedProvider::new(vec![
+        Message::assistant().with_tool_request("disable", Ok(call))
+    ]);
+    let agent = harness.agent(&session, mode, provider, "").await;
+    let client = ExtensionManagerClient::new(crate::agents::extension::PlatformExtensionContext {
+        extension_manager: Some(Arc::downgrade(&agent.extension_manager)),
+        session_manager: harness.sessions.clone(),
+        session: Some(Arc::new(session.clone())),
+        use_login_shell_path: false,
+        code_execution_runtime: CodeExecutionRuntime::Enabled,
+    })
+    .unwrap();
+    agent
+        .extension_manager
+        .add_client(
+            "extensionmanager".into(),
+            ExtensionConfig::Platform {
+                name: "extensionmanager".into(),
+                description: "Manage extensions".into(),
+                display_name: None,
+                bundled: None,
+                available_tools: Vec::new(),
+            },
+            Arc::new(client),
+            None,
+            None,
+        )
+        .await;
+    let mut data = session.extension_data.clone();
+    EnabledExtensionsState::new(vec![])
+        .to_extension_data(&mut data)
+        .unwrap();
+    harness
+        .sessions
+        .update(&session.id)
+        .extension_data(data)
+        .apply()
+        .await
+        .unwrap();
+    let transcript = harness
+        .run(
+            &agent,
+            &session,
+            "Try disabling a protected extension",
+            |_| Permission::DenyOnce,
+        )
+        .await;
+    assert_eq!(transcript.tool_errors.len(), 1);
+    if mode == GoslingMode::Auto {
+        assert!(
+            transcript.tool_errors[0].contains("cannot be disabled"),
+            "{:?}",
+            transcript.tool_errors
+        );
+    } else {
+        assert!(prompted_for(
+            &transcript,
+            MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE
+        ));
+    }
+    let stored = harness
+        .sessions
+        .get_session(&session.id, false)
+        .await
+        .unwrap();
+    assert!(
+        EnabledExtensionsState::from_extension_data(&stored.extension_data)
+            .unwrap()
+            .extensions
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn cancelled_approval_finishes_without_another_provider_chunk() {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Approve, SessionType::Hidden)
+        .await;
+    let mut provider = ScriptedProvider::new(vec![tool_call("parked", EFFECT_TOOL)]);
+    Arc::get_mut(&mut provider).unwrap().park_after_message = true;
+    let agent = harness
+        .agent(&session, GoslingMode::Approve, provider, "")
+        .await;
+    let token = CancellationToken::new();
+    let mut reply = agent
+        .reply(
+            Message::user().with_text("Try the change"),
+            SessionConfig {
+                id: session.id.clone(),
+                max_turns: Some(1),
+                compacted_context: false,
+                tail_limit: None,
+            },
+            Some(token.clone()),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = reply.next().await {
+            if let AgentEvent::Message(message) = event.unwrap() {
+                if message
+                    .content
+                    .iter()
+                    .any(|c| c.as_action_required().is_some())
+                {
+                    token.cancel();
+                }
+            }
+        }
+    })
+    .await
+    .expect("cancelled turn must release the provider stream");
+    assert!(token.is_cancelled());
+    assert_eq!(harness.effects(), 0);
+}
+
+#[test_case::test_case(false; "waiting for a decision")]
+#[test_case::test_case(true; "before retrying the decision")]
+#[tokio::test]
+async fn cancelling_an_approval_does_not_require_a_confirmation(retry: bool) {
     let harness = Harness::new();
     let session = harness
         .session(GoslingMode::Approve, SessionType::Hidden)
@@ -711,6 +849,21 @@ async fn cancelling_an_approval_does_not_require_a_confirmation() {
         .content
         .iter()
         .any(|c| c.as_action_required().is_some()));
+    if retry {
+        agent
+            .handle_confirmation(
+                "approve".into(),
+                PermissionConfirmation {
+                    principal_type: PrincipalType::Tool,
+                    permission: Permission::AlwaysAllowDomain,
+                },
+            )
+            .await;
+        let error = stream.next().await.unwrap().unwrap();
+        assert!(error
+            .as_concat_text()
+            .contains("Could not save the permission"));
+    }
     token.cancel();
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())

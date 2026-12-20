@@ -274,6 +274,59 @@ describe('ChatInput submit guards', () => {
     expect(screen.getByRole('textbox')).toHaveValue('private draft');
   });
 
+  it.each(['before', 'after'])(
+    'does not auto-submit speech transcribed %s switching away and back',
+    async (when) => {
+      const handleSubmit = vi.fn();
+      const input = (inactive: boolean) => (
+        <TooltipProvider>
+          <ChatInput
+            sessionId="voice"
+            inactive={inactive}
+            handleSubmit={handleSubmit}
+            chatState={ChatState.Idle}
+            setView={vi.fn()}
+          />
+        </TooltipProvider>
+      );
+      audio.isTranscribing = when === 'after';
+      const { rerender } = render(input(false), { wrapper: IntlTestWrapper });
+      if (when === 'before') act(() => audio.onTranscription!('private draft submit'));
+      rerender(input(true));
+      rerender(input(false));
+      if (when === 'after') {
+        act(() => audio.onTranscription!('private draft submit'));
+        audio.isTranscribing = false;
+        rerender(input(false));
+      }
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+      expect(handleSubmit).not.toHaveBeenCalled();
+      expect(screen.getByRole('textbox')).toHaveValue('private draft');
+    }
+  );
+
+  it('accepts a newly started dictation after reactivating the chat', async () => {
+    const handleSubmit = vi.fn();
+    const input = (inactive: boolean) => (
+      <TooltipProvider>
+        <ChatInput
+          sessionId="voice"
+          inactive={inactive}
+          handleSubmit={handleSubmit}
+          chatState={ChatState.Idle}
+          setView={vi.fn()}
+        />
+      </TooltipProvider>
+    );
+    const { rerender } = render(input(true), { wrapper: IntlTestWrapper });
+    rerender(input(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Voice dictation' }));
+    expect(audio.startRecording).toHaveBeenCalledOnce();
+    act(() => audio.onTranscription!('new recording submit'));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+    expect(handleSubmit).toHaveBeenCalledWith({ msg: 'new recording', images: [] });
+  });
+
   it('submits completed dictation from an empty composer after transcription ends', async () => {
     const handleSubmit = vi.fn();
     const input = () => (
@@ -318,9 +371,10 @@ describe('ChatInput submit guards', () => {
     expect(handleSubmit).toHaveBeenCalledWith({ msg: 'queue this', images: [] });
   });
 
-  it.each(['recording', 'transcribing', 'restarting', 'image', 'file'])(
+  it.each(['starting', 'recording', 'transcribing', 'restarting', 'image', 'file'])(
     'preserves the draft across keyboard and form submission while %s is pending',
     async (pending) => {
+      audio.isStarting = pending === 'starting';
       audio.isRecording = pending === 'recording';
       audio.isTranscribing = pending === 'transcribing';
       const handleSubmit = vi.fn();

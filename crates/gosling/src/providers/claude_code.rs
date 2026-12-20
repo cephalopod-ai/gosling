@@ -1364,10 +1364,15 @@ impl Provider for ClaudeCodeProvider {
         confirmation: &PermissionConfirmation,
     ) -> bool {
         let mut pending = self.pending_confirmations.lock().await;
-        if let Some(tx) = pending.remove(request_id) {
-            let _ = tx.send(confirmation.clone());
+        let Some(tx) = pending.remove(request_id) else {
+            return false;
+        };
+        if tx.send(confirmation.clone()).is_ok() {
             return true;
         }
+        // The next stream still owes the CLI a denial for this abandoned request.
+        let (cancel_guard, _) = oneshot::channel();
+        pending.insert(request_id.to_owned(), cancel_guard);
         false
     }
 
@@ -1662,8 +1667,7 @@ impl Provider for ClaudeCodeProvider {
                                     if tool_name == ASK_USER_QUESTION_TOOL {
                                         let questions = parse_ask_user_questions(&input);
                                         let pending = ActionRequiredManager::global()
-                                            .open_pending(session_id.clone())
-                                            .await;
+                                            .open_pending(session_id.clone());
                                         // Registered so a cancelled stream's cleanup
                                         // above still sends the CLI a deny for this
                                         // request instead of leaving it blocked.
@@ -3060,12 +3064,23 @@ sleep 30
         let process_arc = Arc::new(tokio::sync::Mutex::new(process));
         provider.cli_process.set(process_arc).unwrap();
 
-        let (tx, _rx) = oneshot::channel();
+        let (tx, _) = oneshot::channel();
         provider
             .pending_confirmations
             .lock()
             .await
             .insert("stale_1".to_string(), tx);
+        assert!(
+            !provider
+                .handle_permission_confirmation(
+                    "stale_1",
+                    &PermissionConfirmation {
+                        principal_type: PrincipalType::Tool,
+                        permission: Permission::AllowOnce,
+                    },
+                )
+                .await
+        );
 
         let messages = vec![Message::user().with_text("test")];
         let model = ModelConfig::new(CLAUDE_CODE_DEFAULT_MODEL)

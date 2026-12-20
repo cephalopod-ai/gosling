@@ -47,6 +47,7 @@ pub use plans::{
 };
 pub use redaction::{
     installation_secret_redactor, redact_exported_session_json, redact_session_export,
+    try_installation_secret_redactor,
 };
 pub use session_manager::{
     CompactionHistoryError, CompactionHistoryPolicyV1, CompactionRevision, CompactionRevisionDraft,

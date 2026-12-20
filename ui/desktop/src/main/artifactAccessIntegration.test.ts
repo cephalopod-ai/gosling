@@ -124,6 +124,32 @@ async function createMainFileIpc() {
 }
 
 describe('live main artifact authorization', () => {
+  it('preserves explicit parent grants in the native mixed file and directory dialog', async () => {
+    const { invoke, reportPath, outputRoot, directoryGrants } = await createMainFileIpc();
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [reportPath],
+    });
+    expect(await invoke('select-file-or-directory', 7)).toBe(reportPath);
+    expect(directoryGrants.isGrantedDirectory(7, outputRoot)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a replacement symlink at a previously approved directory root',
+    async () => {
+      const { invoke, reportPath, launchRoot, outputRoot } = await createMainFileIpc();
+      await fs.rmdir(launchRoot);
+      await fs.symlink(outputRoot, launchRoot, 'dir');
+      expect(await invoke('read-artifact-file', 7, reportPath)).toMatchObject({ found: false });
+      expect(
+        await invoke('read-artifact-file', 7, path.join(launchRoot, path.basename(reportPath)))
+      ).toMatchObject({ found: false });
+      expect(await invoke('trash-artifact-files', 7, [reportPath])).toMatchObject([
+        { status: 'failed' },
+      ]);
+      expect(shell.trashItem).not.toHaveBeenCalled();
+    }
+  );
   it('copies complete UTF-8 contents beyond the preview limit, including relative paths', async () => {
     const { invoke, pickReport, reportPath, outputRoot } = await createMainFileIpc();
     const contents = '# Report\n\n' + 'é — 😀\n'.repeat(220_000) + '\nFinal paragraph.';
