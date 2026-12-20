@@ -40,31 +40,30 @@ gosling's current source includes these controls. Their presence is not a securi
 * **Option Injection Protection**: Added `--` end-of-options guards to `git clone` during plugin installation, preventing command/option injection attacks via malicious URL strings starting with a hyphen.
 * **Persisted Permission Denials**: A stored denial takes precedence over an allow in the same policy category; unreadable permission state is treated as denied. Ordinary actions can still proceed automatically in Autonomous mode.
 
-### Dated feature comparison (Goose v1.50.1 vs. gosling v1.2.5 source)
+### Dated feature comparison
 
-Checked **2026-09-16** against [Goose's latest stable release, v1.50.1](https://github.com/aaif-goose/goose/releases/tag/v1.50.1)
-(published September 14) and the gosling `v1.2.5` source on `main`.
-These are source observations, not runtime parity or security certification.
-The [detailed comparison](documentation/docs/guides/goose-comparison.md) pins the
-upstream commit, links the evidence, and records the refresh procedure.
+On **2026-12-20** we compared [Goose v1.64.0](https://github.com/aaif-goose/goose/releases/tag/v1.64.0)
+with [gosling v1.6.0 source](https://github.com/cephalopod-ai/gosling/tree/4c83926efc270041d7c16996b95061d03b548433).
+Both support CLI and Desktop chats, MCP extensions, ACP integrations and multiple providers.
+The [detailed comparison](documentation/docs/guides/goose-comparison.md) links the source
+for each difference. Installed features depend on build options and configuration.
 
-| Feature | Goose v1.50.1 | gosling v1.2.5 source |
+| Workflow | Goose v1.64.0 | gosling v1.6.0 source |
 |---|---|---|
-| **Agent, MCP, and providers** | Chat/tool loops, MCP extensions, cloud and local-service providers | Same capability categories; provider and extension coverage must be checked individually |
-| **Local models** | Ollama plus integrated llama.cpp inference and optional MLX support | Ollama and other configured services; no bundled inference runtime |
-| **Fast-model routing** | Removed in v1.50.0 | Retained: `GOSLING_FAST_MODEL` or the provider default handles naming, compaction, and summaries |
-| **CLI** | Sessions, run, ACP, serve, MCP, skills, plugins, review, terminal integration; also recipes, schedules, gateways, local-model management, and optional peer-to-peer `roam` | Same shared commands; also projects, stored secrets, shell-document validation, and TUI; no recipe/schedule/gateway/local-models/roam commands |
-| **Context and memory** | Conversation compaction and a built-in memory MCP extension | Conversation compaction, summarization, and file-backed retrieved memory |
-| **Desktop Git branch menu** | Branch display and switching | Branch display and local switching through authorized-directory IPC |
-| **Registered OAuth clients for HTTP MCP** | `client_id`, `client_secret_key`, `scopes` | Same configuration fields, with gosling's own resolver and transport implementation |
-| **Recent model picker** | Stores up to five model/provider pairs | Stores up to five successful model/provider selections |
-| **Tool lifecycle hooks** | Includes `PreToolUseResult`, `tool_call_id`, and `on_failure` | Earlier hook events; these newer fields/events are not implemented |
-| **Inspector errors** | Manager logs the error and continues; other controls still apply | Manager adds an approval requirement for every affected tool request |
-| **Separate app state** | Uses Goose's product namespace | Uses gosling's namespace, allowing both apps to coexist; `~/.agents` remains shared |
+| **Find MCP servers** | The directory still reads `servers.json`. New submissions go to the official MCP Registry. | Desktop can search the Registry or open `server.json`. Review the command or endpoint before testing or saving. |
+| **Choose a model** | The model catalog uses models.dev. Local inference includes llama.cpp and optional MLX. | If models.dev is unavailable, gosling uses cached or bundled metadata. Compatible providers can report their own context limits. Run local models through a service such as Ollama. |
+| **Route lighter tasks** | Goose removed separate fast-model routing in v1.50.0. | `GOSLING_FAST_MODEL` can select a model for naming, compaction and summaries. |
+| **Run CLI workflows** | Includes `recipe`, `gateway` and, in default builds, `schedule` and `local-models`. The `roam` command is optional. | Includes `review`, `project`, `projects`, `secret` and `shell-validate`. The `tui` command is optional. |
+| **Continue a delegate** | Use `resume`. Five delegates can run per parent session by default. Additional work waits. | Use `resume_id` and new instructions in the original chat. Five delegates can run per process by default. Excess requests return an error. |
+| **Inspect context** | Desktop breaks down estimated token use and offers compaction. | Context History lets you inspect and compare saved summaries. Review a checkpoint when switching providers. |
+| **Handle inspector errors** | The manager logs the failure and continues with other inspectors. | Each affected request requires approval, including in Autonomous mode. |
 
-gosling also provides Desktop workspace credential profiles and a session **Outputs**
-inventory. In `v1.2.2`, **Hide repository files** hides files within confirmed repository directories. See [Workspaces and Outputs](documentation/docs/guides/workspaces.md#product-outputs-and-exports)
-for extension settings, previews, and filter behavior.
+### Using gosling Desktop
+
+In a saved chat, click the [context meter](documentation/docs/guides/sessions/smart-context-management.md)
+for a read-only breakdown of token counts and estimates. For saved work, open
+[Outputs](documentation/docs/guides/workspaces.md#product-outputs-and-exports).
+Use **Hide repository files** to filter the list or **History** to compare saved document revisions.
 
 **Settings → Connections** brings together provider setup, profiles, tools, website logins and email.
 Use the key beside the prompt to inspect sources or change accounts in one chat. Share a website
@@ -74,10 +73,13 @@ password from returned tool content. Folder-specific permission prompts can also
 the current session or add a durable trusted folder. See the [v1.3.0 source notes](documentation/docs/release-notes/v1.3.0.md)
 and [Website logins manual](documentation/docs/guides/website-logins.md).
 
-The current source version is `1.5.0`; see the [v1.5.0 source notes](documentation/docs/release-notes/v1.5.0.md).
-The verified September 29 local macOS arm64 build was `1.4.0`. Its installation evidence remains
-in the [v1.4.0 source and build notes](documentation/docs/release-notes/v1.4.0.md); it does not
-verify a later source revision or installed package.
+### Source and build history
+
+The [Rust workspace](Cargo.toml) and [Desktop package](ui/desktop/package.json) declare `1.6.0`.
+The [December 20 change record](docs/logs/session/2026-12-20-upstream-adaptations.md)
+documents selected changes and their validation limits. The September 29 macOS arm64
+[installation record](documentation/docs/release-notes/v1.4.0.md) covers the local `1.4.0`
+build. Check published artifacts separately.
 
 `v1.2.3` adds file timestamps, workspace unread-chat indicators, output contributor/revision history,
 and a separate **Copy contents** action for complete text documents. It also fixes modal layering
@@ -240,7 +242,7 @@ for configuration, trust, and removal guidance.
 ## Quick links
 
 - [Documentation index](documentation/INDEX.md) - user manuals, architecture, publishing, and stewardship
-- [v1.5.0 source notes](documentation/docs/release-notes/v1.5.0.md), [v1.4.0 source and build notes](documentation/docs/release-notes/v1.4.0.md), [v1.3.0 source notes](documentation/docs/release-notes/v1.3.0.md), and [release-note archive](documentation/docs/release-notes/)
+- [v1.6.0 source changes](docs/logs/session/2026-12-20-upstream-adaptations.md), [v1.5.0 source notes](documentation/docs/release-notes/v1.5.0.md), [v1.4.0 source and build notes](documentation/docs/release-notes/v1.4.0.md), and [release-note archive](documentation/docs/release-notes/)
 - [Website logins](documentation/docs/guides/website-logins.md)
 - [Release process](RELEASE.md) and [release checklist](RELEASE_CHECKLIST.md)
 - [Context History and compaction](documentation/docs/guides/sessions/smart-context-management.md#context-history) and [CLI commands](documentation/docs/guides/gosling-cli-commands.md)

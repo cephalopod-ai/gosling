@@ -9,9 +9,14 @@ import { AlertBox } from '../alerts';
 interface AlertPopoverProps {
   alerts: Alert[];
   children?: React.ReactNode;
+  dialogAction?: { label: string; descriptionId: string; open: (restoreFocus: () => void) => void };
 }
 
-export default function BottomMenuAlertPopover({ alerts, children }: AlertPopoverProps) {
+export default function BottomMenuAlertPopover({
+  alerts,
+  children,
+  dialogAction,
+}: AlertPopoverProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [wasAutoShown, setWasAutoShown] = useState(false);
@@ -20,7 +25,41 @@ export default function BottomMenuAlertPopover({ alerts, children }: AlertPopove
   const previousAlertsRef = useRef<Alert[]>([]);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const restoringFocus = useRef(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(
+    () => () => {
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    },
+    []
+  );
+
+  const showAlerts = () => {
+    if (!alerts.length || restoringFocus.current) return;
+    setIsOpen(true);
+    setIsHovered(true);
+    setWasAutoShown(false);
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+  };
+
+  const restoreFocus = () => {
+    restoringFocus.current = true;
+    triggerRef.current?.focus({ preventScroll: true });
+    restoringFocus.current = false;
+  };
+
+  const hideOnBlur = (event: React.FocusEvent) => {
+    const next = event.relatedTarget;
+    if (
+      next instanceof Node &&
+      (triggerRef.current?.contains(next) || popoverRef.current?.contains(next))
+    ) {
+      return;
+    }
+    setIsHovered(false);
+    setIsOpen(false);
+  };
 
   // Calculate popover position
   const calculatePosition = useCallback(() => {
@@ -207,28 +246,24 @@ export default function BottomMenuAlertPopover({ alerts, children }: AlertPopove
         <button
           type="button"
           ref={triggerRef}
+          aria-label={dialogAction?.label}
+          aria-describedby={dialogAction?.descriptionId}
+          aria-haspopup={dialogAction ? 'dialog' : undefined}
           className="cursor-pointer flex items-center gap-1.5 min-h-5 rounded hover:bg-background-secondary px-1"
           onClick={() => {
-            if (alerts.length > 0) setIsOpen(true);
-          }}
-          onMouseEnter={() => {
-            if (alerts.length > 0) {
+            if (dialogAction) {
+              setIsOpen(false);
+              setIsHovered(false);
+              dialogAction.open(restoreFocus);
+            } else if (alerts.length > 0) {
               setIsOpen(true);
-              setIsHovered(true);
-              setWasAutoShown(false);
-              if (hideTimerRef.current) {
-                clearTimeout(hideTimerRef.current);
-              }
             }
           }}
+          onFocus={dialogAction ? showAlerts : undefined}
+          onBlur={hideOnBlur}
+          onMouseEnter={showAlerts}
           onMouseLeave={() => {
-            // Start a short timer to allow moving to content
-            hideTimerRef.current = setTimeout(() => {
-              if (!isHovered) {
-                setIsHovered(false);
-                setIsOpen(false);
-              }
-            }, 100);
+            if (!dialogAction || document.activeElement !== triggerRef.current) setIsHovered(false);
           }}
         >
           {shouldShowIndicator && (
@@ -244,6 +279,8 @@ export default function BottomMenuAlertPopover({ alerts, children }: AlertPopove
       {isOpen && (
         <div
           ref={popoverRef}
+          onFocus={showAlerts}
+          onBlur={hideOnBlur}
           className="fixed w-[275px] p-0 rounded-lg overflow-hidden bg-app border z-50 shadow-lg pointer-events-auto text-left"
           style={{
             top: `${popoverPosition.top}px`,
@@ -257,6 +294,7 @@ export default function BottomMenuAlertPopover({ alerts, children }: AlertPopove
             }
           }}
           onMouseLeave={() => {
+            if (popoverRef.current?.contains(document.activeElement)) return;
             setIsHovered(false);
             setIsOpen(false);
           }}

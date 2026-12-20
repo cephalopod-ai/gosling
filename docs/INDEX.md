@@ -56,6 +56,7 @@ for the relationship to cephalopod-ai/gosling.
 - [polish/documentation-stewardship-report.md](polish/documentation-stewardship-report.md) — latest stewardship gate results and remaining risks
 - [polish/test-ledger.md](polish/test-ledger.md) — current validation commands, results, and evidence limits
 - [logs/](logs/) — retained session evidence and logging conventions
+- [Goose follow-ups](logs/session/2026-12-20-upstream-followups.md) — context inspection, provider transitions, hook diagnostics, version comparison, sidecar measurements and TLS review
 - [logs/session/2026-10-12-mistral-comprehensive-audit.md](logs/session/2026-10-12-mistral-comprehensive-audit.md) — comprehensive read-only screening audit (13 lenses + 21 standalones; playtest excluded); 45 findings (3 High) and validation limits; full report at repo root `mistral-audit-comprehensive-12OCT2026.md`
 - [logs/session/2026-10-12-mistral-findings-repair.md](logs/session/2026-10-12-mistral-findings-repair.md) — staged repairs, independent critique, contract-based dispositions and static-only validation limits
 - [logs/session/2026-10-13-grok-comprehensive-audit.md](logs/session/2026-10-13-grok-comprehensive-audit.md) — comprehensive read-only audit of applicable skills (13 lenses plus standalone triage; playtest not executed); 20 findings (3 High) and validation limits; full report at repo root `grok-comprehensive-audit-13oct2026.md`
@@ -121,7 +122,8 @@ for the relationship to cephalopod-ai/gosling.
 ## Repo entry points
 
 - [../README.md](../README.md) — project overview
-- [../documentation/docs/release-notes/v1.5.0.md](../documentation/docs/release-notes/v1.5.0.md) — current source notes
+- [Selected v1.6.0 source changes](logs/session/2026-12-20-upstream-adaptations.md) and [comparison with Goose v1.64.0](../documentation/docs/guides/goose-comparison.md) — checked 2026-12-20
+- [../documentation/docs/release-notes/v1.5.0.md](../documentation/docs/release-notes/v1.5.0.md) — October source notes
 - [../documentation/docs/release-notes/v1.4.0.md](../documentation/docs/release-notes/v1.4.0.md) — September 29 verified local installation evidence
 - [../ui/desktop/README.md](../ui/desktop/README.md) — Desktop development, packaging, and installed-bundle checks
 - [../AGENTS.md](../AGENTS.md) — canonical agent operating contract

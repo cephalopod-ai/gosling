@@ -25,7 +25,7 @@ This file is the durable map for the repository's documentation surface.
 - [workspaces guide](./docs/guides/workspaces.md)
 - [website logins](./docs/guides/website-logins.md)
 - [dedicated email](./docs/guides/dedicated-email.md)
-- [Goose and gosling feature comparison](./docs/guides/goose-comparison.md) — Goose v1.50.1 / gosling v1.2.5 source, checked 2026-09-16
+- [Goose and gosling feature comparison](./docs/guides/goose-comparison.md) — Goose v1.64.0 / gosling v1.6.0 source, checked 2026-12-20
 - [historical Goose v1.47 compatibility record](./docs/guides/goose-v1-47-compatibility.md)
 - [troubleshooting](./docs/troubleshooting/)
 - [v1.0.0 release notes](./docs/release-notes/v1.0.0.md)
@@ -37,6 +37,8 @@ This file is the durable map for the repository's documentation surface.
 - [v1.2.5 source-candidate notes](./docs/release-notes/v1.2.5.md)
 - [v1.3.0 source notes](./docs/release-notes/v1.3.0.md)
 - [v1.4.0 source and local build notes](./docs/release-notes/v1.4.0.md)
+- [v1.5.0 source notes](./docs/release-notes/v1.5.0.md)
+- [Selected v1.6.0 source changes and checks](../docs/logs/session/2026-12-20-upstream-adaptations.md)
 - [release-note archive](./docs/release-notes/)
 - [tutorials](./docs/tutorials/)
 - [experimental](./docs/experimental/)
@@ -73,7 +75,7 @@ This file is the durable map for the repository's documentation surface.
 - Root `README.md` is the product entry point; `documentation/README.md` is the docs-site build and publishing guide.
 - Session-share deep links are documented with the `gosling://` scheme only. Legacy `goose://` share-link compatibility is not part of the current docs contract.
 - Durable documentation governance artifacts currently live in this directory as point-in-time records rather than a full log/archive program.
-- The repository and verified September 29 local macOS arm64 build report `1.4.0`; see the [source and build notes](./docs/release-notes/v1.4.0.md). Normal installed GUI/backend launch passed. Source-version changes and local ad-hoc packaging do not establish publication, notarization, or updater readiness; verify those separately through the release page and [release process](../RELEASE.md).
+- The [Rust workspace](../Cargo.toml) and [Desktop package](../ui/desktop/package.json) declare `1.6.0`. The [September 29 build notes](./docs/release-notes/v1.4.0.md) record a successful local macOS arm64 launch of `1.4.0`. Verify publication, notarization and updater readiness separately through the release page and [release process](../RELEASE.md).
 
 ## follow-up disposition
 

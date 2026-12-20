@@ -107,6 +107,7 @@ use extensions::ExtensionLoadControl;
 mod frontend_extensions;
 mod hooks;
 mod prompt_apis;
+mod provider_lifecycle;
 mod provider_transitions;
 mod reply_context;
 mod reply_entry;
@@ -428,11 +429,10 @@ fn resolve_use_login_shell_path(explicit: Option<bool>, platform: &GoslingPlatfo
 
 /// The main gosling Agent
 pub struct Agent {
-    pub(super) provider: SharedProvider,
+    providers: provider_lifecycle::ProviderLifecycle,
     pub config: AgentConfig,
     pub(super) current_gosling_mode: Arc<Mutex<GoslingMode>>,
     pub(super) gosling_mode_changes: tokio::sync::watch::Sender<GoslingMode>,
-    state_transition: Mutex<()>,
 
     pub extension_manager: Arc<ExtensionManager>,
     pub(super) frontend_extensions: Mutex<HashMap<String, ExtensionConfig>>,
@@ -444,6 +444,7 @@ pub struct Agent {
     pub(super) frontend_instructions: Mutex<Option<String>>,
     pub(super) prompt_manager: Mutex<PromptManager>,
     pub(super) subdirectory_hint_tracker: Arc<Mutex<SubdirectoryHintTracker>>,
+    pub(crate) last_context_check: Mutex<Option<crate::context_mgmt::inspection::ContextCheck>>,
     pub tool_confirmation_router: ToolConfirmationRouter,
     pub(super) frontend_tool_result_router: FrontendToolResultRouter,
 
@@ -620,7 +621,8 @@ impl Agent {
         config: AgentConfig,
         manager: Option<std::sync::Weak<crate::execution::manager::AgentManager>>,
     ) -> Self {
-        let provider = Arc::new(Mutex::new(None));
+        let providers = provider_lifecycle::ProviderLifecycle::default();
+        let provider = providers.shared();
 
         let gosling_platform = config.gosling_platform.clone();
         let initial_mode = config.gosling_mode;
@@ -659,11 +661,10 @@ impl Agent {
             .with_delegation_services(&config, manager),
         );
         Self {
-            provider: provider.clone(),
+            providers,
             config,
             current_gosling_mode: Arc::new(Mutex::new(initial_mode)),
             gosling_mode_changes,
-            state_transition: Mutex::new(()),
             extension_manager: extension_manager.clone(),
             frontend_extensions: Mutex::new(HashMap::new()),
             config_extension_keys: Mutex::new(HashSet::new()),
@@ -672,11 +673,12 @@ impl Agent {
             frontend_instructions: Mutex::new(None),
             prompt_manager: Mutex::new(PromptManager::new()),
             subdirectory_hint_tracker: Arc::new(Mutex::new(SubdirectoryHintTracker::new())),
+            last_context_check: Mutex::new(None),
             tool_confirmation_router: ToolConfirmationRouter::new(),
             frontend_tool_result_router: FrontendToolResultRouter::new(),
             tool_inspection_manager: Self::create_tool_inspection_manager(
                 permission_manager,
-                provider.clone(),
+                provider,
                 inspection_session_manager,
                 &extension_manager,
             ),

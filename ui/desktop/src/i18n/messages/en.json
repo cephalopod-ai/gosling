@@ -899,6 +899,114 @@
   "contextHistorySettings.title": {
     "defaultMessage": "Context History"
   },
+  "contextWindow.after": {
+    "defaultMessage": "Tokens after"
+  },
+  "contextWindow.applied": {
+    "defaultMessage": "Applied selection"
+  },
+  "contextWindow.assistant": {
+    "defaultMessage": "Assistant replies"
+  },
+  "contextWindow.background": {
+    "defaultMessage": "Model-only text"
+  },
+  "contextWindow.before": {
+    "defaultMessage": "Tokens before"
+  },
+  "contextWindow.budget": {
+    "defaultMessage": "Token budget before processing"
+  },
+  "contextWindow.count": {
+    "defaultMessage": "{count,plural,one{# token} other{# tokens}}"
+  },
+  "contextWindow.coverage": {
+    "defaultMessage": "{visible,plural,one{# message counted for the model · {saved, number} saved} other{# messages counted for the model · {saved, number} saved}}"
+  },
+  "contextWindow.definitions": {
+    "defaultMessage": "Tool definitions"
+  },
+  "contextWindow.details": {
+    "defaultMessage": "Latest context checks"
+  },
+  "contextWindow.dropped": {
+    "defaultMessage": "Blocks dropped"
+  },
+  "contextWindow.empty": {
+    "defaultMessage": "No messages to count yet."
+  },
+  "contextWindow.estimate": {
+    "defaultMessage": "Active context estimate"
+  },
+  "contextWindow.exclusions": {
+    "defaultMessage": "Excludes system instructions, tool definitions and non-text content."
+  },
+  "contextWindow.failed": {
+    "defaultMessage": "Could not load token counts for this chat."
+  },
+  "contextWindow.framing": {
+    "defaultMessage": "Message formatting"
+  },
+  "contextWindow.history": {
+    "defaultMessage": "Provider-reported tokens"
+  },
+  "contextWindow.input": {
+    "defaultMessage": "Session input"
+  },
+  "contextWindow.lastRequest": {
+    "defaultMessage": "Last model request"
+  },
+  "contextWindow.limit": {
+    "defaultMessage": "Effective limit"
+  },
+  "contextWindow.loading": {
+    "defaultMessage": "Loading token counts…"
+  },
+  "contextWindow.local": {
+    "defaultMessage": "Local message estimate"
+  },
+  "contextWindow.managed": {
+    "defaultMessage": "The connected CLI manages its own context. The effective limit is a reference."
+  },
+  "contextWindow.messages": {
+    "defaultMessage": "Messages"
+  },
+  "contextWindow.meter": {
+    "defaultMessage": "{used, number} of {limit, number} tokens ({percent} of the effective limit)"
+  },
+  "contextWindow.omitted": {
+    "defaultMessage": "{count,plural,one{# older saved message is omitted. The estimate may include a summary.} other{# older saved messages are omitted. The estimate may include a summary.}}"
+  },
+  "contextWindow.output": {
+    "defaultMessage": "Session output"
+  },
+  "contextWindow.preview": {
+    "defaultMessage": "Selection preview (not applied)"
+  },
+  "contextWindow.refresh": {
+    "defaultMessage": "Refresh"
+  },
+  "contextWindow.retry": {
+    "defaultMessage": "Try again"
+  },
+  "contextWindow.summarized": {
+    "defaultMessage": "Blocks summarized"
+  },
+  "contextWindow.system": {
+    "defaultMessage": "System instructions"
+  },
+  "contextWindow.toolCalls": {
+    "defaultMessage": "Tool calls"
+  },
+  "contextWindow.toolResults": {
+    "defaultMessage": "Tool results"
+  },
+  "contextWindow.user": {
+    "defaultMessage": "Your messages"
+  },
+  "contextWindow.view": {
+    "defaultMessage": "View context window"
+  },
   "conversationLimitsDropdown.conversationLimits": {
     "defaultMessage": "Conversation Limits"
   },

@@ -1608,6 +1608,7 @@ export default function ChatInput({
 
             {/* Right: context window indicator */}
             <ContextWindowIndicator
+              sessionId={inactive ? null : sessionId}
               totalTokens={totalTokens || 0}
               tokenLimit={effectiveTokenLimit}
               alerts={alerts}

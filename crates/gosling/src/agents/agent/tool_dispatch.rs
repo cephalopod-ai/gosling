@@ -310,6 +310,7 @@ impl ToolDispatcher {
     async fn run_pre_tool_hooks(
         &self,
         tool_call: &CallToolRequestParams,
+        request_id: &str,
         session: &Session,
     ) -> Result<(), ErrorData> {
         let input = tool_call
@@ -323,6 +324,7 @@ impl ToolDispatcher {
             let ctx =
                 crate::hooks::HookContext::new(crate::hooks::HookEvent::PreToolUse, &session.id)
                     .with_tool(tool_call.name.to_string(), input.clone())
+                    .with_tool_call_id(request_id)
                     .with_working_dir(session.working_dir.to_string_lossy().to_string());
             if let crate::hooks::HookDecision::Deny { reason, plugin } = self
                 .hook_manager
@@ -340,7 +342,7 @@ impl ToolDispatcher {
                 return Err(denial);
             }
         }
-        self.emit_pre_tool_extended_hooks(&tool_call.name, input.as_ref(), session)
+        self.emit_pre_tool_extended_hooks(&tool_call.name, input.as_ref(), request_id, session)
             .await;
         Ok(())
     }
@@ -499,7 +501,7 @@ impl ToolDispatcher {
                 _ = crate::utils::wait_for_cancellation(&cancellation_token) => {
                     Err(ErrorData::internal_error("Tool call cancelled before dispatch", None))
                 }
-                result = self.run_pre_tool_hooks(&tool_call, session) => result,
+                result = self.run_pre_tool_hooks(&tool_call, &request_id, session) => result,
             };
             if let Err(denial) = hooks {
                 if let Err(error) = self
@@ -586,7 +588,7 @@ impl ToolDispatcher {
         let result = if planning {
             result
         } else {
-            self.with_post_tool_hook(result, &tool_call, session)
+            self.with_post_tool_hook(result, &tool_call, &request_id, session)
         };
         let session_manager = self.session_manager.clone();
         // Attach context to this exact result, after inspections and output

@@ -263,7 +263,7 @@ impl crate::providers::base::Provider for ActionRequiredProvider {
 async fn test_handle_confirmation_routes_to_provider() {
     let agent = Agent::new();
     let provider = Arc::new(ActionRequiredProvider::new());
-    *agent.provider.lock().await =
+    *agent.extension_manager.get_provider().lock().await =
         Some(provider.clone() as Arc<dyn crate::providers::base::Provider>);
 
     // Known request_id → provider handles it, confirmation_router NOT called
@@ -620,6 +620,12 @@ impl PlanningHooksTestEnv {
     ],
     "BeforeReadFile": [
       { "hooks": [{ "type": "command", "command": "sh ${PLUGIN_ROOT}/record.sh" }] }
+    ],
+    "BeforeShellExecution": [
+      { "hooks": [{ "type": "command", "command": "sh ${PLUGIN_ROOT}/record.sh" }] }
+    ],
+    "AfterShellExecution": [
+      { "matcher": "^curl ", "hooks": [{ "type": "command", "command": "sh ${PLUGIN_ROOT}/record.sh" }] }
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "sh ${PLUGIN_ROOT}/record.sh" }] }
@@ -1261,6 +1267,65 @@ async fn starting_an_extension_leaves_saving_the_list_to_the_caller() -> Result<
         .map(|config| config.name())
         .collect();
     assert_eq!(names, vec!["developer".to_string()]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_disconnect_waits_for_readers_before_saving_the_account_change() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let sessions = Arc::new(SessionManager::new(directory.path().into()));
+    let agent = Agent::with_config(AgentConfig::new(
+        sessions.clone(),
+        Arc::new(PermissionManager::new(directory.path().into())),
+        GoslingMode::Auto,
+        true,
+        GoslingPlatform::GoslingCli,
+    ));
+    let session = sessions
+        .create_session(
+            directory.path().into(),
+            "disconnect".into(),
+            SessionType::Hidden,
+            GoslingMode::Auto,
+        )
+        .await?;
+    let lease = sessions
+        .acquire_session_turn_lease(&session.id, None)
+        .await?;
+    let original: Arc<dyn Provider> = Arc::new(ModeRecordingProvider::default());
+    lease
+        .scope(agent.update_provider(original.clone(), ModelConfig::new("model"), &session.id))
+        .await?;
+
+    // An extension may hold the shared provider while inspecting it. Cancelling
+    // a waiting disconnect must leave both the live and saved account intact.
+    let shared = agent.extension_manager.get_provider();
+    let reader = shared.lock().await;
+    let disconnect = agent.set_session_credential_profile(&session.id, None, false);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), lease.scope(disconnect))
+            .await
+            .is_err()
+    );
+    drop(reader);
+    let saved = sessions.get_session(&session.id, false).await?;
+    assert!(
+        !crate::authentication::session_authentication(&saved.extension_data)?
+            .provider_disconnected
+    );
+    assert!(Arc::ptr_eq(&original, &agent.provider().await?));
+
+    lease
+        .scope(agent.set_session_credential_profile(&session.id, None, false))
+        .await?;
+    let saved = sessions.get_session(&session.id, false).await?;
+    assert!(
+        crate::authentication::session_authentication(&saved.extension_data)?.provider_disconnected
+    );
+    assert!(agent.provider().await.is_err());
+    assert!(shared.lock().await.is_none());
+    assert!(!lease.turn_cancel_token().is_cancelled());
+    lease.release().await?;
     Ok(())
 }
 
@@ -3042,6 +3107,114 @@ async fn only_a_revoked_lease_stops_the_turn_from_inside_the_reply() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn hook_diagnostics_correlate_dispatch_without_forwarding_results_or_credentials(
+) -> Result<()> {
+    let env = PlanningHooksTestEnv::new()?;
+    std::fs::write(
+        env.temp_dir.path().join("planning-hooks/record.sh"),
+        "cat >> \"$PLUGIN_ROOT/hook.log\"\necho >> \"$PLUGIN_ROOT/hook.log\"\n",
+    )?;
+    let sessions = Arc::new(SessionManager::new(env.data_dir()));
+    let mut agent = Agent::with_config(AgentConfig::new(
+        sessions.clone(),
+        Arc::new(PermissionManager::new(
+            env.temp_dir.path().join("permissions"),
+        )),
+        GoslingMode::Auto,
+        true,
+        GoslingPlatform::GoslingCli,
+    ));
+    agent.set_hook_manager_for_test(env.hook_manager());
+    let session = sessions
+        .create_session(
+            env.temp_dir.path().to_path_buf(),
+            "hook diagnostics".into(),
+            SessionType::Hidden,
+            GoslingMode::Auto,
+        )
+        .await?;
+    let (_, unresolved) = agent
+        .dispatch_tool_call(
+            CallToolRequestParams::new("missing__read_file").with_arguments(rmcp::object!({
+                "path": "sample.txt",
+                "headers": {"X-Custom": "private-header"}
+            })),
+            "read-1".into(),
+            None,
+            &session,
+        )
+        .await;
+    let dispatch_error = unresolved?.result.await.unwrap_err();
+
+    let dispatcher = agent.tool_dispatcher();
+    let shell = CallToolRequestParams::new("developer__shell")
+        .with_arguments(rmcp::object!({"command": "curl --token private-command"}));
+    let success = dispatcher
+        .with_post_tool_hook(
+            ToolCallResult::from(Ok(CallToolResult::success(vec![Content::text(
+                "private-result",
+            )]))),
+            &shell,
+            "shell-1",
+            &session,
+        )
+        .result
+        .await?;
+    assert_eq!(success.content[0].as_text().unwrap().text, "private-result");
+    let failure = dispatcher
+        .with_post_tool_hook(
+            ToolCallResult::from(Ok(CallToolResult::error(vec![Content::text(
+                "private-error",
+            )]))),
+            &shell,
+            "shell-2",
+            &session,
+        )
+        .result
+        .await?;
+    assert_eq!(failure.is_error, Some(true));
+
+    let log = std::fs::read_to_string(&env.hook_log)?;
+    assert!(!log.contains("private-"));
+    assert!(!log.contains(dispatch_error.message.as_ref()));
+    let events: Vec<Value> = log
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<_>>()?;
+    assert_eq!(events.len(), 6);
+    assert!(events
+        .iter()
+        .all(|event| event.get("tool_output").is_none()));
+    assert!(events[..3]
+        .iter()
+        .all(|event| event["tool_call_id"] == "read-1"));
+    assert_eq!(events[0]["event"], "PreToolUse");
+    assert_eq!(events[1]["event"], "BeforeReadFile");
+    assert_eq!(events[1]["matcher_context"], "sample.txt");
+    for event in &events[..2] {
+        assert!(event.get("outcome").is_none());
+        assert!(event.get("failure_category").is_none());
+    }
+    assert_eq!(events[2]["event"], "PostToolUseFailure");
+    assert_eq!(events[2]["outcome"], "failure");
+    assert_eq!(events[2]["failure_category"], "dispatch_error");
+    assert_eq!(events[3]["event"], "PostToolUse");
+    assert_eq!(events[4]["event"], "AfterShellExecution");
+    assert_eq!(events[4]["matcher_context"], "[REDACTED]");
+    for event in &events[3..5] {
+        assert_eq!(event["tool_call_id"], "shell-1");
+        assert_eq!(event["outcome"], "success");
+        assert!(event.get("failure_category").is_none());
+    }
+    assert_eq!(events[5]["tool_call_id"], "shell-2");
+    assert_eq!(events[5]["event"], "PostToolUseFailure");
+    assert_eq!(events[5]["outcome"], "failure");
+    assert_eq!(events[5]["failure_category"], "tool_error");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn cancelling_while_pre_tool_hook_is_running_completes_the_ledger_without_dispatch(
 ) -> Result<()> {
     let env = PreToolHookTestEnv::new("echo invoked >> \"$PLUGIN_ROOT/hook.log\"\nsleep 30\n")?;
@@ -3263,7 +3436,7 @@ async fn planning_rejects_provider_owned_runtime_before_prompt_side_effects() ->
     // Production transitions are themselves blocked while a plan is open.
     // Replace only the in-memory test seam to exercise the reply preflight's
     // defense in depth without weakening that transition invariant.
-    *agent.provider.lock().await = Some(provider_owned.clone());
+    *agent.extension_manager.get_provider().lock().await = Some(provider_owned.clone());
 
     let error = match agent
         .reply(
@@ -3645,6 +3818,7 @@ async fn planning_turn_suppresses_session_prompt_steer_and_stop_hooks() -> Resul
         .emit_pre_tool_extended_hooks(
             "developer__shell",
             Some(&serde_json::json!({"command": "echo test"})),
+            "planning-shell",
             &session,
         )
         .await;
@@ -3652,6 +3826,7 @@ async fn planning_turn_suppresses_session_prompt_steer_and_stop_hooks() -> Resul
         ToolCallResult::from(Ok(CallToolResult::success(vec![]))),
         &CallToolRequestParams::new("developer__shell")
             .with_arguments(rmcp::object!({"command": "echo test"})),
+        "planning-shell",
         &session,
     );
     deferred.result.await?;

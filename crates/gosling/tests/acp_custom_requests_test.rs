@@ -192,6 +192,112 @@ fn test_custom_get_tools() {
 
 #[test]
 #[serial]
+fn test_custom_context_window_is_scoped_and_read_only() {
+    use agent_client_protocol::{
+        schema::v1::{LoadSessionRequest, SessionId},
+        ErrorCode,
+    };
+    use gosling::conversation::message::Message;
+    use gosling::session::SessionType;
+    const METHOD: &str = "_gosling/unstable/session/context-window";
+    write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
+    run_test(async move {
+        let openai = OpenAiFixture::new(
+            vec![(
+                "what is 1+1".to_string(),
+                include_str!("acp_test_data/openai_basic.txt"),
+            )],
+            Arc::new(IgnoreSessionId),
+        )
+        .await;
+        let mut conn = AcpServerConnection::new(TestConnectionConfig::default(), openai).await;
+        let manager = SessionManager::new(conn.data_root());
+        for (id, code) in [
+            ("  ", ErrorCode::InvalidParams),
+            ("missing", ErrorCode::ResourceNotFound),
+        ] {
+            let error = send_custom(conn.cx(), METHOD, serde_json::json!({"sessionId": id}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code);
+        }
+
+        let SessionData { mut session, .. } = conn.new_session().await.unwrap();
+        let request = serde_json::json!({"sessionId": session.session_id().0});
+        let empty = send_custom(conn.cx(), METHOD, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(empty["savedMessages"], 0);
+        assert_eq!(empty["framingTokens"], 0);
+        assert!(empty.get("lastBudget").is_none());
+        session
+            .prompt("what is 1+1", PermissionDecision::Cancel)
+            .await
+            .unwrap();
+        let active = send_custom(conn.cx(), METHOD, request).await.unwrap();
+        assert!(active["userTokens"].as_u64().unwrap() > 0);
+        assert!(active["assistantTokens"].as_u64().unwrap() > 0);
+        assert_eq!(active["lastRequestTokens"], 110);
+        assert_eq!(active["sessionInputTokens"], 100);
+        assert_eq!(active["sessionOutputTokens"], 10);
+        assert!(active["lastBudget"]["systemTokens"].as_u64().unwrap() > 0);
+        assert!(active["lastBudget"]["messageTokens"].as_u64().unwrap() > 0);
+        assert!(!active.to_string().contains("what is 1+1"));
+
+        let other = manager
+            .create_session(
+                conn.data_root(),
+                "another session".into(),
+                SessionType::User,
+                gosling::config::GoslingMode::Auto,
+            )
+            .await
+            .unwrap();
+        manager
+            .add_message(&other.id, &Message::user().with_text("private-text"))
+            .await
+            .unwrap();
+        let before = manager.get_session(&other.id, true).await.unwrap();
+        let dormant = send_custom(
+            conn.cx(),
+            METHOD,
+            serde_json::json!({"sessionId": other.id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dormant["visibleMessages"], 1);
+        assert!(dormant.get("lastBudget").is_none());
+        assert!(dormant.get("lastSelection").is_none());
+        assert!(!dormant.to_string().contains("private-text"));
+        let after = manager.get_session(&other.id, true).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(after).unwrap()
+        );
+
+        manager
+            .add_message(&other.id, &Message::assistant().with_text("final reply"))
+            .await
+            .unwrap();
+        let load = LoadSessionRequest::new(SessionId::new(other.id.clone()), conn.data_root())
+            .meta(serde_json::Map::from_iter([(
+                "gosling".into(),
+                serde_json::json!({"loadMode":"compacted", "tailLimit":1}),
+            )]));
+        conn.cx().send_request(load).block_task().await.unwrap();
+        let resumed = send_custom(conn.cx(), METHOD, serde_json::json!({"sessionId":other.id}))
+            .await
+            .unwrap();
+        assert_eq!(resumed["savedMessages"], 2);
+        assert_eq!(resumed["olderMessagesOmitted"], 1);
+        assert_eq!(resumed["userTokens"], 0);
+        assert!(resumed["backgroundTokens"].as_u64().unwrap() > 0);
+        assert!(resumed["assistantTokens"].as_u64().unwrap() > 0);
+    });
+}
+
+#[test]
+#[serial]
 fn test_custom_context_history_policy_and_empty_session() {
     write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
     run_test(async move {

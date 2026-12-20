@@ -1,119 +1,154 @@
 ---
 title: Goose and gosling feature comparison
-description: Dated source comparison of Goose v1.50.1 and the gosling v1.2.5 source, including shared features and implementation differences.
+description: Compare Goose v1.64.0 and gosling v1.6.0 source for MCP setup, model selection, commands, delegation, context and tool permissions.
 ---
 
 # Goose and gosling feature comparison
 
-Last checked: **2026-09-16**.
+Both projects let you chat from Desktop or a terminal, connect MCP servers and
+choose a model provider. If you use both, check your command names, extension
+setup and delegate limits before running the same workflow in each app.
 
-- **Goose:** [v1.50.1][goose-release], published 2026-09-14, was the latest
-  non-prerelease returned by GitHub's release API. Source was checked out at
-  `881f96c00d618ab6fca9b2aaa3a0abf07673cc2c`; all upstream source links below pin
-  that commit. Later `main` commits are outside this comparison.
-- **gosling:** the `main` working tree at `274955f7b`, whose `Cargo.toml` and
-  `ui/desktop/package.json` declare `1.2.5`. The `v1.2.5` tag (`4c3dbdf32`) predates
-  this source by more than 100 commits, so this identifies source behavior, not a
-  packaged release. See the [v1.2.5 notes](../release-notes/v1.2.5.md).
+This comparison uses two source snapshots checked on **2026-12-20**.
 
-This is a source review of the listed features. It does not establish identical
-behavior across providers, MCP servers, operating systems, or packaged builds.
-The [v1.47 compatibility record](goose-v1-47-compatibility.md) preserves the older
-three-feature import; use this page for the current comparison. The previous
-snapshot compared Goose v1.49.0 with gosling v1.2.3 on 2026-09-08.
+- **Goose v1.64.0** was [published on December 17][goose-tag]. Its tag points
+  to [`360f14ee4`](https://github.com/aaif-goose/goose/tree/360f14ee4502bc815f57a632632dd516c983e816).
+- **gosling v1.6.0** identifies the source at
+  [`4c83926ef`](https://github.com/cephalopod-ai/gosling/tree/4c83926efc270041d7c16996b95061d03b548433).
+  Both the [Rust workspace][gosling-rust] and [Desktop package][gosling-desktop]
+  declare that version. The [December change record][gosling-validation]
+  describes the checks run on selected features.
+
+The tables cover these commits. Build options, provider capabilities and
+extension versions can change what you see in an installation. The review
+did not compare running builds or verify gosling release availability.
+The [v1.47 compatibility record](goose-v1-47-compatibility.md) preserves an earlier import.
 
 ## Shared capabilities and differences
 
-The gosling paths identify files in this source tree. Upstream links identify the
-corresponding evidence in the pinned Goose release.
+### Setting up extensions and models
 
-| Capability | Goose v1.50.1 | gosling v1.2.5 source |
+| Task | Goose v1.64.0 | gosling v1.6.0 source |
 |---|---|---|
-| Agent and MCP | Chat/tool execution and configurable MCP extensions. [Extension configuration][goose-extension]. | Chat/tool execution and MCP extensions in `crates/gosling/src/agents/`. Catalog discovery intentionally retains the AAIF compatibility adapter; support varies by extension and transport. |
-| Cloud and local-service providers | Configurable providers, including [Ollama][goose-ollama]. | Configurable providers, including Ollama in `crates/gosling/src/providers/ollama_def.rs`. Provider counts do not imply identical authentication, model catalogs, or feature support. |
-| Integrated local inference | [llama.cpp/GGUF runtime with optional MLX][goose-local]. v1.50.0 removed the managed model registry; Hugging Face discovery and cache management sit behind the `hf-hub` feature. | No bundled inference-runtime crate. A separately managed service such as Ollama can run models locally. See [provider setup](../getting-started/providers.md#local-llms). |
-| CLI workflows | [Command registration][goose-cli] includes `session`, `run`, `acp`, `serve`, `mcp`, `skills`, `plugin`, `term`, `review`, and `completion`, plus `recipe`, `schedule`, and `gateway`. `local-models` is behind the default `local-inference` feature; `roam` is behind the non-default `roaming` feature. | `crates/gosling-cli/src/cli.rs` registers the shared command names plus `project`/`projects`, `secret`, `shell-validate`, and the feature-gated `tui`. It does not register `recipe`, `schedule`, `gateway`, `local-models`, or `roam`. This is a command-surface comparison, not flag compatibility. |
-| Conversation context | [Context-management crate][goose-context] provides compaction and structured summaries. | `crates/gosling/src/context_mgmt/` implements compaction, summarization, budget/selection logic, and memory retrieval. Goose is not missing context management. |
-| Fast-model routing | Removed in v1.50.0 ([release notes][goose-release-v150]); no `fast_model` configuration remains in the pinned source. | `crates/gosling/src/model_config.rs` resolves a fast model from `GOSLING_FAST_MODEL`, then the provider default, then the main model, for session naming, compaction, and tool summaries. |
-| Peer-to-peer agent access | [`goose-roaming`][goose-roaming] provides an iroh-based transport so a remote ACP client can drive an agent without port-forwarding. It is an optional build feature. | No equivalent crate or command. Remote clients use the ACP server started by `gosling serve`. |
-| Durable memory | [Memory MCP extension][goose-memory] supports local/global memory categories and retrieval. | `crates/gosling/src/context_mgmt/memory.rs` provides `FileMemorySource` for retrieved facts. These are different storage and retrieval contracts, not interchangeable memory formats. |
-| Git branch menu | [Desktop branch indicator][goose-git] displays the branch and can switch it. | `ui/desktop/src/components/bottom_menu/GitBranchIndicator.tsx` provides branch display and local switching; `ui/desktop/src/main/gitIpc.ts` checks the renderer's directory grant. |
-| Pre-registered OAuth clients | [Streamable HTTP configuration][goose-extension] accepts `client_id`, `client_secret_key`, and `scopes`. | `crates/gosling/src/agents/extension.rs` supports those fields. The client secret is resolved from the extension environment or secret store. Shared field names do not establish identical OAuth flows. |
-| Recent model choices | [Recent-model helper][goose-recent] retains up to five model/provider pairs. | `ui/desktop/src/utils/recentModels.ts` retains up to five successful model/provider choices for the Desktop picker. |
-| Tool lifecycle hooks | [Hook contract][goose-hooks] includes `PreToolUseResult`, `tool_call_id`, and `on_failure` handling for pre-tool hooks. | `crates/gosling/src/hooks/mod.rs` has earlier hook events, including `PreToolUse` and `PostToolUseFailure`, but lacks those newer fields/events. Do not assume a current Goose hook configuration transfers unchanged. |
-| Coexistence | [Goose paths][goose-paths] use the `goose` application name and shared `~/.agents` paths. | `crates/gosling/src/config/paths.rs` uses `gosling` for product-owned state while retaining shared `~/.agents` interoperability. Separate app identities enable coexistence; it is not a feature one app alone can lack. |
+| Find MCP servers | The [directory][goose-directory] still reads `servers.json`. The [submission policy][goose-registry] directs new servers to the official MCP Registry. | [Desktop import](../getting-started/using-extensions.md#import-an-mcp-server) accepts a file, pasted JSON or a Registry search. The [documentation site][gosling-directory] tries local and Goose catalogs first, then shows Registry metadata. |
+| Register an OAuth client | [Streamable HTTP][goose-client] accepts `client_id`, `client_secret_key` and `scopes`. | The [same fields][gosling-client] are available. Put the lookup key in `client_secret_key` and store the secret separately. |
+| Discover models | The [catalog][goose-models] loads cached metadata and refreshes it from models.dev when [online metadata][goose-build] is enabled. | [Discovery][gosling-models] can refresh models.dev with cached and bundled fallbacks. A compatible provider's [reported context limit][gosling-limits] takes precedence over catalog defaults. An explicit user override takes priority. |
+| Run a local model | Supports [Ollama][goose-ollama] and [integrated inference][goose-local] with llama.cpp or optional MLX on Apple silicon. | Connect a [local service](../getting-started/providers.md#local-llms) such as Ollama. Install and manage the runtime separately. |
+| Use a lighter model | Goose [removed fast-model routing][goose-fast] in v1.50.0. See the [v1.64.0 model configuration][goose-model-config]. | For naming, compaction and summaries, [model selection][gosling-fast] checks `GOSLING_FAST_MODEL`, then the provider's fast model, then the main model. |
+
+In gosling, choose **Settings → Extensions → Import MCP server** and select
+**Review**. The [importer][gosling-import] leaves credential fields blank.
+It supports HTTPS Streamable HTTP endpoints and pinned npm or PyPI stdio
+packages with literal arguments. **Test connection** can start the displayed
+command or contact the endpoint with your credentials. Saving is a separate step.
+
+To skip downloads from models.dev in gosling, set
+[`GOSLING_MODELS_DEV_OFFLINE=1`](environment-variables.md#public-model-metadata).
+Your configured provider can still receive model discovery requests.
+
+### Running and continuing work
+
+| Task | Goose v1.64.0 | gosling v1.6.0 source |
+|---|---|---|
+| Run a CLI workflow | [Commands][goose-cli] include `session`, `run`, `acp`, `recipe` and `gateway`. [Default features][goose-build] include `serve`, `schedule` and `local-models`. Enable `roaming` for [peer-to-peer ACP][goose-roaming]. | [Commands][gosling-cli] include `session`, `run`, `acp`, `serve`, `review`, `project`, `projects`, `secret` and `shell-validate`. The `tui` command requires its build feature. |
+| Continue a delegate | Pass the previous subagent ID as [`resume`][goose-resume]. A completed task needs follow-up instructions. | Supply [`resume_id` and new instructions](context-engineering/subagents.mdx#continue-a-delegate) in the original chat. Foreground and background tasks share [checks on the parent, role, access and plan state][gosling-resume]. |
+| Limit parallel delegates | [`GOOSE_MAX_CONCURRENT_SUBAGENTS`][goose-cap] defaults to five [per parent session][goose-limit]. Extra tasks [wait for capacity][goose-queue]. | [`GOSLING_MAX_CONCURRENT_SUBAGENTS`][gosling-cap] defaults to five per process. An excess request returns an error immediately. Zero disables new delegation. |
+| Manage long chats | The [Context window][goose-window] dialog shows estimated token use by category for supported providers. [Compaction][goose-context] summarizes conversation history. | [Context History](sessions/smart-context-management.md#context-history) lets you compare summaries and inspect covered messages. [Session handoff](sessions/session-handoff.md) offers a checkpoint to review before switching models or providers. |
+| Retrieve memory | The [memory MCP extension][goose-memory] stores and retrieves local or global categories. | The [context manager][gosling-memory] can select facts from a file-backed memory source. |
+| Switch branches or models | Desktop offers a [branch switcher][goose-git] and keeps [five recent model and provider pairs][goose-recent]. | Desktop checks [access to the directory][gosling-git] before switching branches. Its [recent list][gosling-recent] also holds up to five pairs. |
+| Run both apps | The [application paths][goose-paths] use `goose` for product state. | The [application paths][gosling-paths] use `gosling`. Both apps share agent and plugin directories under `~/.agents`. |
+
+Check scripts before moving them. The Goose command list has no `review`
+subcommand. The gosling command list has no `recipe`, `gateway`, `schedule`,
+`local-models` or `roam` subcommand.
+
+For integrations, Goose assembles its agent from [oi-kit state machine operations][goose-state]
+and runs Code Mode JavaScript with [Boa][goose-engine]. gosling uses its own
+[agent and session services][gosling-agent]. Its [Code Mode][gosling-engine] uses
+PCTX and routes callbacks through host tool inspection.
 
 ## Security behavior checked
 
-| Control | Goose v1.50.1 | gosling v1.2.5 source |
+| Situation | Goose v1.64.0 | gosling v1.6.0 source |
 |---|---|---|
-| An enabled inspector returns an error | The [inspection manager][goose-inspection] logs the error and continues to other inspectors without adding a fallback verdict. | `crates/gosling/src/tool_inspection.rs` adds `RequireApproval` for every affected request, including in Autonomous mode. |
-| A tool is stored in both allow and deny lists within a policy category | [Permission lookup][goose-permission] checks `never_allow` first. | `crates/gosling/src/config/permission.rs` also checks `never_allow` first. This protection is shared. |
+| A tool inspector returns an error | The [manager][goose-inspection] logs the failure and continues with the other inspectors. | The [manager][gosling-inspection] requires approval for each affected request, including in [Autonomous mode][gosling-test]. |
+| Both allow and deny entries match within one policy category | The [permission lookup][goose-permission] checks `never_allow` first. | The [permission lookup][gosling-permission] also checks `never_allow` first. |
+| A plugin listens for a tool result | The [hook contract][goose-hooks] supports `PreToolUseResult` and a tool-call ID. [Post-tool hooks][goose-post] can receive output and failure details. | The [post-tool handler at this commit][gosling-hooks] distinguishes success from failure and supplies the tool name, input and working directory. Check what your plugin reads before reusing it. |
 
-The inspector row describes one error path. A missing inspector verdict does not
-prove that every tool executes: other permissions, hooks, and visibility controls
-still apply. Goose v1.50.0 also contains security fixes, including enforced subagent
-platform guards and permission revocations preserved across managers, documented in
-its [release notes][goose-release-v150]. Neither project is assigned an overall
-security rating here.
-
-The old README's generic "Path Sandbox Enforcement: Weak/Yes" and MCP `cache`
-claims have been removed. gosling's current bundled MCP command registry,
-`crates/gosling-mcp/src/mcp_server_runner.rs`, does not expose that cache command.
-Current Desktop file access instead follows the artifact authorization boundary
-described in [Workspaces](workspaces.md#product-outputs-and-exports).
+An inspector error alone cannot tell you whether a tool will run. Other
+inspectors, permission checks and hooks can still block it. These observations
+cover specific decisions and do not establish an overall security ranking.
+For the current gosling fields and redaction rules, see [Hook payload](context-engineering/hooks.md#hook-payload).
 
 ## gosling Desktop outputs
 
-gosling's Desktop workspaces bind working folders, output destinations, and
-credential profiles to sessions. The session Outputs inventory retains file
-provenance separately from preview tabs. Its display is controlled by **Settings
-→ App → Output files** and, in `v1.2.2`, the remembered **Hide repository files**
-switch. The switch is off by default and can hide source/project files as well as
-documents located inside a repository. It changes the list and count, not the
-files or stored inventory.
+[Workspaces](workspaces.md) associate a chat with a working folder, output
+destination and credential profile. In **Outputs**, [Hide repository files](workspaces.md#filter-repository-files)
+also hides reports saved inside a repository. Turn it off to see them again.
+The filter leaves the files and their saved history intact.
 
-The reviewed Goose Desktop/session source did not contain an equivalent to this
-session Outputs inventory and repository-file switch. This observation does not
-mean Goose cannot create files or display file references. The gosling
-implementation is in `ui/desktop/src/components/artifacts/ArtifactPane.tsx`,
-`ui/desktop/src/utils/artifactRepository.ts`, and
-`ui/desktop/src/main/fileIpc.ts`. See the [Outputs guide](workspaces.md#filter-repository-files)
-for exact filter behavior and unavailable-file handling.
-
-The `v1.2.3` source update added filesystem timestamps to Outputs and Library rows, workspace
-readiness indicators, output contributor/model attribution with saved revisions, and a separate
-**Copy contents** action for complete UTF-8 text files. These additions are documented in the
-[Outputs guide](workspaces.md#output-agents-and-revision-history); they do not change the pinned
-Goose evidence or establish runtime parity with Goose.
+Choose [History](workspaces.md#output-agents-and-revision-history) on a supported
+document to check contributors and model attribution, compare text or export a
+saved revision. A restore requires confirmation and preserves the current version.
 
 ## Refreshing this comparison
 
-1. Check [Goose's latest stable release](https://github.com/aaif-goose/goose/releases/latest)
-   and resolve its tag to a commit. Record the release publication date separately
-   from the source commit date; exclude canary/prerelease builds unless explicitly compared.
-2. Read both projects' command registrations, configuration contracts, and feature
-   implementations. Release notes identify candidates to check, not proof that
-   gosling has or lacks them. Recheck every negative claim.
-3. Record gosling's manifest version and whether it is a working tree, tag, or
-   published artifact. Update this page and the README matrix together. Preserve
-   versioned release notes and import logs as historical evidence.
-4. Update the documentation index/inventory and regenerate the docs map. Run the
-   docs tests and Docusaurus content build; record source-review and runtime-test
-   limits separately in the session log.
+1. Select a Goose release, resolve its tag to a commit and record its publication date.
+2. Pin the gosling commit and read both version manifests. Keep source, installation
+   and publication evidence separate.
+3. Check the command lists, build features, implementations and regression tests
+   at those commits. Recheck any claim that a feature is absent.
+4. Update this guide, the README table, both indexes and the documentation
+   inventory together. Check the source links, headings and rendered tables.
+   Record validation and any untested behavior in the session log.
 
-[goose-release]: https://github.com/aaif-goose/goose/releases/tag/v1.50.1
-[goose-release-v150]: https://github.com/aaif-goose/goose/releases/tag/v1.50.0
-[goose-roaming]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose-roaming/README.md
-[goose-cli]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose-cli/src/cli.rs
-[goose-extension]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose/src/agents/extension.rs
-[goose-ollama]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose/src/providers/ollama_def.rs
-[goose-local]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose-local-inference/README.md
-[goose-context]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose-context-management/README.md
-[goose-memory]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose-mcp/src/memory/mod.rs
-[goose-git]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/ui/desktop/src/components/GitBranchIndicator.tsx
-[goose-recent]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/ui/desktop/src/utils/recentModels.ts
-[goose-hooks]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose/src/hooks/mod.rs
-[goose-paths]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose/src/config/paths.rs
-[goose-inspection]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose/src/tool_inspection.rs
-[goose-permission]: https://github.com/aaif-goose/goose/blob/881f96c00d618ab6fca9b2aaa3a0abf07673cc2c/crates/goose/src/config/permission.rs
+[goose-tag]: https://github.com/aaif-goose/goose/releases/tag/v1.64.0
+[goose-fast]: https://github.com/aaif-goose/goose/releases/tag/v1.50.0
+[goose-cli]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose-cli/src/cli.rs#L1313-L1343
+[goose-build]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose-cli/Cargo.toml#L101-L139
+[goose-roaming]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose-roaming/README.md
+[goose-registry]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/AGENTS.md#L19-L28
+[goose-directory]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/documentation/src/utils/mcp-servers.ts#L1-L16
+[goose-models]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/model_catalog.rs
+[goose-ollama]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/providers/ollama_def.rs
+[goose-local]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/oi-kit-local-inference/README.md
+[goose-model-config]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/model_config.rs
+[goose-context]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/oi-kit-context-management/README.md
+[goose-window]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/ui/desktop/src/components/context_xray/ContextXrayDialog.tsx#L178-L222
+[goose-resume]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/agents/platform_extensions/summon.rs#L519-L543
+[goose-cap]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/agents/state_machine_builder.rs#L206-L212
+[goose-queue]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/oi-kit-agent/src/subagent.rs#L252-L272
+[goose-limit]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/documentation/docs/guides/context-engineering/subagents.mdx#L274
+[goose-memory]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose-mcp/src/memory/mod.rs#L59-L82
+[goose-client]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/agents/extension.rs#L114-L135
+[goose-git]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/ui/desktop/src/components/GitBranchIndicator.tsx
+[goose-recent]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/ui/desktop/src/utils/recentModels.ts
+[goose-paths]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/config/paths.rs#L20-L35
+[goose-state]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/agents/state_machine_builder.rs
+[goose-engine]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/agents/platform_extensions/javascript.rs
+[goose-hooks]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/hooks/mod.rs#L224-L260
+[goose-post]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/agents/state_machine/tool_hooks.rs#L285-L317
+[goose-inspection]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/tool_inspection.rs#L95-L119
+[goose-permission]: https://github.com/aaif-goose/goose/blob/360f14ee4502bc815f57a632632dd516c983e816/crates/goose/src/config/permission.rs#L133-L156
+[gosling-rust]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/Cargo.toml#L13
+[gosling-desktop]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/ui/desktop/package.json#L4
+[gosling-validation]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/docs/logs/session/2026-12-20-upstream-adaptations.md
+[gosling-cli]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling-cli/src/cli.rs#L1596-L1624
+[gosling-directory]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/documentation/GOOSE_COMPATIBILITY.md
+[gosling-import]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/ui/desktop/src/components/extensions/RegistryImport.test.tsx
+[gosling-models]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/providers/model_catalog.rs
+[gosling-limits]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling-providers/tests/model_catalog_discovery.rs#L180-L238
+[gosling-fast]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/model_config.rs#L89-L123
+[gosling-resume]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/agents/platform_extensions/summon/tests/follow_ups.rs
+[gosling-cap]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/agents/subagent_handler.rs#L27-L49
+[gosling-memory]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/context_mgmt/memory.rs
+[gosling-client]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/agents/extension.rs#L334-L351
+[gosling-git]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/ui/desktop/src/main/gitIpc.ts#L160-L175
+[gosling-recent]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/ui/desktop/src/utils/recentModels.ts
+[gosling-paths]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/config/paths.rs#L19-L36
+[gosling-agent]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/agents/agent.rs
+[gosling-engine]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/agents/platform_extensions/code_execution.rs
+[gosling-hooks]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/agents/agent/hooks.rs#L366-L396
+[gosling-inspection]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/tool_inspection.rs#L137-L172
+[gosling-test]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/tool_inspection.rs#L684-L714
+[gosling-permission]: https://github.com/cephalopod-ai/gosling/blob/4c83926efc270041d7c16996b95061d03b548433/crates/gosling/src/config/permission.rs#L50-L65

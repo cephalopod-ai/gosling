@@ -23,9 +23,19 @@ vi.mock('./bottom_menu/BottomMenuExtensionSelection', () => ({
 }));
 vi.mock('./bottom_menu/CostTracker', () => ({ CostTracker: () => null }));
 vi.mock('./bottom_menu/ContextWindowIndicator', () => ({
-  ContextWindowIndicator: ({ alerts, totalTokens }: { alerts: Alert[]; totalTokens: number }) => (
+  ContextWindowIndicator: ({
+    sessionId,
+    alerts,
+    totalTokens,
+  }: {
+    sessionId: string | null;
+    alerts: Alert[];
+    totalTokens: number;
+  }) => (
     <div>
-      <span data-testid="context-usage">{totalTokens}</span>
+      <span data-testid="context-usage" data-session={sessionId}>
+        {totalTokens}
+      </span>
       {alerts.some((alert) => alert.showCompactButton) && <button>Compact now</button>}
     </div>
   ),
@@ -273,11 +283,15 @@ describe('ChatInput attach button', () => {
     expect(new Set(ids).size).toBe(2);
     expect(ids.every(Boolean)).toBe(true);
     expect(screen.getByTestId('chat-input')).toHaveValue('session-1');
+    const meterSessions = () =>
+      screen.getAllByTestId('context-usage').map((meter) => meter.dataset.session);
+    expect(meterSessions()).toEqual(['session-1', undefined]);
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(screen.getByTestId('chat-input')).toHaveFocus();
     fireEvent.change(screen.getAllByRole('textbox')[1], { target: { value: 'retained draft' } });
 
     rerender(inputs('session-2'));
+    expect(meterSessions()).toEqual([undefined, 'session-2']);
     expect(screen.getByTestId('chat-input')).toHaveValue('retained draft');
     expect(screen.getByTestId('chat-input')).toHaveFocus();
     expect(screen.getAllByRole('textbox').map((input) => input.id)).toEqual(ids);

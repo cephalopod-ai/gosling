@@ -137,8 +137,8 @@ You can also trigger compaction manually before reaching context or token limits
 <Tabs groupId="interface">
   <TabItem value="ui" label="gosling Desktop" default>
 
-  1. Point to the token usage indicator dot next to the model name at the bottom of the app
-  2. Click <ScrollText className="inline" size={16} /> `Compact now` in the context window that appears
+  1. Hover over the token meter next to the model name at the bottom of the chat.
+  2. Click <ScrollText className="inline" size={16} /> `Compact now` in the popover.
   3. Once complete, you'll see a confirmation message that the conversation was compacted and summarized.
   4. Continue the session. Your previous conversation remains visible, but only the compacted conversion is included in the active context for gosling.
 
@@ -348,16 +348,30 @@ After sending your first message, gosling Desktop and gosling CLI display token 
     <TabItem value="ui" label="gosling Desktop" default>
     The Desktop displays token usage next to the model name at the bottom of the session window. For gosling-managed contexts, the numerator is the same **active-context estimate** used by the auto-compaction check and carries an `est` suffix. When a distinct last-model-request count is known, the tooltip keeps it for diagnosis; it does not invent one from a compaction or handoff estimate. Before an active estimate is available, the numerator uses provider-reported last-request usage and carries a `req` suffix. The denominator is the active provider route's effective context limit when that route reports one. Public API and subscription-route limits for the same model name can differ.
 
-    The color provides a visual indicator of the displayed context usage:
-      - **Green**: Normal usage - Plenty of context space available
-      - **Orange**: Warning state - Approaching limit (80% of capacity)
-      - **Red**: Error state - Context limit reached
-    
-    Hover over this circle to display:
-      - The number of tokens used
-      - The percentage of available tokens used
-      - The total available tokens
-      - A progress bar showing your current token usage
+    Click the token meter to open a read-only breakdown. Choose **Refresh** to update
+    it after another reply. Inspecting the counts leaves the session unchanged and
+    makes no model requests.
+
+    - **Local message estimate** shows how much of the estimate comes from your text,
+      assistant replies, tool calls, tool results, model-only background text and
+      message framing. Images and other non-text content can cost extra. The viewer
+      counts model-visible messages from at most the latest 200 saved rows. A chat
+      resumed with a shorter history also includes its summary or history notice.
+      The viewer shows how many older rows it left out.
+    - **Provider-reported tokens** cover the last measured request and cumulative input and
+      output when available. A session can use more tokens across many requests than
+      fit in one context window. The saved-message estimate cannot predict your bill.
+    - **Latest context checks** are available while the agent retains the last budget check
+      or context selection. The budget includes system instructions and tool definitions.
+      A shadow selection shows what the context manager would have chosen. It leaves
+      the provider input unchanged. These figures describe earlier processing, so
+      adding them to the saved-message total would count some tokens twice.
+
+    For gosling-managed contexts, the meter turns orange above 75% and red above 90%
+    of the displayed limit. Hover over it to see the progress bar and compaction
+    controls when supported. With a provider-managed context, the meter stays neutral.
+    Gosling can inspect the locally saved messages even when the provider keeps its
+    own context private.
         
     </TabItem>
     <TabItem value="cli" label="gosling CLI">

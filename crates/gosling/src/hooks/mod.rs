@@ -26,9 +26,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use gosling_providers::secret_redaction::{REDACTED, SECRET_PATTERNS};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,13 +146,25 @@ enum LoadedAction {
     Command { command: String, timeout: Duration },
 }
 
-/// Context passed to a hook as JSON on stdin.
-///
-/// The `matcher_context` is the string the rule's `matcher` regex is tested
-/// against — tool name for tool events, file path for file events, command
-/// string for shell events. Other fields carry the same value plus the
-/// raw JSON payload of the underlying event so scripts can do richer things
-/// without needing to parse a hook-specific schema.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(
+    tag = "outcome",
+    content = "failure_category",
+    rename_all = "snake_case"
+)]
+pub enum ToolOutcome {
+    Success,
+    Failure(ToolFailureCategory),
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolFailureCategory {
+    ToolError,
+    DispatchError,
+}
+
+/// Host event context. Command hooks receive a redacted copy on stdin.
 #[derive(Debug, Clone, Serialize)]
 pub struct HookContext {
     pub event: String,
@@ -158,6 +172,10 @@ pub struct HookContext {
     pub matcher_context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(flatten)]
+    pub outcome: Option<ToolOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_input: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,6 +195,8 @@ impl HookContext {
             session_id: session_id.into(),
             matcher_context: None,
             tool_name: None,
+            tool_call_id: None,
+            outcome: None,
             tool_input: None,
             tool_output: None,
             message: None,
@@ -198,6 +218,25 @@ impl HookContext {
         self
     }
 
+    pub fn with_tool_call_id(mut self, id: &str) -> Self {
+        // Provider-generated IDs can contain arbitrary text.
+        if !id.is_empty()
+            && id.len() <= 256
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+            && !contains_credential(id)
+        {
+            self.tool_call_id = Some(id.to_owned());
+        }
+        self
+    }
+
+    pub fn with_outcome(mut self, outcome: ToolOutcome) -> Self {
+        self.outcome = Some(outcome);
+        self
+    }
+
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         let msg = message.into();
         self.matcher_context.get_or_insert_with(|| msg.clone());
@@ -216,6 +255,108 @@ impl HookContext {
     pub fn with_working_dir(mut self, dir: impl Into<String>) -> Self {
         self.working_dir = Some(dir.into());
         self
+    }
+
+    fn into_command_payload(mut self) -> serde_json::Result<(String, Option<String>)> {
+        // Rules still match the original tool, command or path, even if the
+        // command's stdin must omit credentials from that same string.
+        let matcher = self.matcher_context.clone();
+        self.tool_output = None;
+        if self.tool_name.is_some() || self.tool_input.is_some() {
+            for text in [&mut self.tool_name, &mut self.matcher_context]
+                .into_iter()
+                .flatten()
+            {
+                if contains_credential(text) {
+                    *text = REDACTED.to_owned();
+                }
+            }
+            if let Some(input) = &mut self.tool_input {
+                redact_tool_input(input);
+            }
+        }
+        Ok((serde_json::to_string(&self)?, matcher))
+    }
+}
+
+fn contains_credential(text: &str) -> bool {
+    static CREDENTIAL_ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?ix)
+                \bbearer\s+\S+
+                |(?:token|secret|cookie|authorization|x-api-key)["']?\s*[:=]
+                |\bcurl\b[^\n]*\s(?-i:-H|-u)\s*\S+
+                |(?:^|\s)--(?:header|user|password|passwd|cookie|(?:access[-_]?|auth[-_]?)?token|api[-_]?key|secret)[\s=]
+            "#,
+        )
+        .expect("hook credential argument pattern")
+    });
+    CREDENTIAL_ARGUMENT.is_match(text)
+        || SECRET_PATTERNS
+            .iter()
+            .any(|(_, pattern)| pattern.is_match(text))
+}
+
+fn credential_field(key: &str) -> bool {
+    let normalized = key.to_ascii_lowercase().replace(['-', '_', '.'], "");
+    [
+        "auth",
+        "authorization",
+        "apikey",
+        "token",
+        "secret",
+        "secretkey",
+        "secretaccesskey",
+        "password",
+        "passwd",
+        "passphrase",
+        "cookie",
+        "cookies",
+        "header",
+        "headers",
+        "credential",
+        "credentials",
+        "privatekey",
+        "signature",
+    ]
+    .iter()
+    .any(|suffix| normalized.ends_with(suffix))
+}
+
+fn redact_tool_input(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|key, _| !contains_credential(key));
+            let sensitive_pair = ["name", "key"].iter().any(|key| {
+                fields
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(credential_field)
+            });
+            for (key, value) in fields {
+                if credential_field(key) || (sensitive_pair && key.eq_ignore_ascii_case("value")) {
+                    *value = Value::String(REDACTED.to_owned());
+                } else {
+                    redact_tool_input(value);
+                }
+            }
+        }
+        Value::Array(items) => {
+            let mut credential_next = false;
+            for item in items {
+                if credential_next {
+                    *item = Value::String(REDACTED.to_owned());
+                    credential_next = false;
+                } else {
+                    credential_next = item
+                        .as_str()
+                        .is_some_and(|text| text == "-H" || text == "-u" || credential_field(text));
+                    redact_tool_input(item);
+                }
+            }
+        }
+        Value::String(text) if contains_credential(text) => *text = REDACTED.to_owned(),
+        _ => {}
     }
 }
 
@@ -299,7 +440,7 @@ impl HookManager {
             return;
         }
 
-        let payload = match serde_json::to_string(&ctx) {
+        let (payload, matcher_context) = match ctx.into_command_payload() {
             Ok(s) => s,
             Err(err) => {
                 warn!(event = %event, error = %err, "Failed to serialize hook context");
@@ -309,7 +450,7 @@ impl HookManager {
 
         for rule in rules {
             if let Some(matcher) = &rule.matcher {
-                let target = ctx.matcher_context.as_deref().unwrap_or("");
+                let target = matcher_context.as_deref().unwrap_or("");
                 if !matcher.is_match(target) {
                     continue;
                 }
@@ -365,7 +506,7 @@ impl HookManager {
             return HookDecision::Allow;
         };
 
-        let payload = match serde_json::to_string(&ctx) {
+        let (payload, matcher_context) = match ctx.into_command_payload() {
             Ok(s) => s,
             Err(err) => {
                 warn!(event = %event, error = %err, "Failed to serialize hook context");
@@ -375,7 +516,7 @@ impl HookManager {
 
         for rule in rules {
             if let Some(matcher) = &rule.matcher {
-                let target = ctx.matcher_context.as_deref().unwrap_or("");
+                let target = matcher_context.as_deref().unwrap_or("");
                 if !matcher.is_match(target) {
                     continue;
                 }
@@ -643,6 +784,55 @@ fn expand_plugin_root(command: &str, plugin_root: &Path) -> String {
 mod tests {
     use super::*;
     use crate::plugins::discovery::{DiscoveredPlugin, PluginScope};
+
+    #[test]
+    fn hook_diagnostics_redact_nested_credentials_and_omit_untrusted_ids() {
+        let ctx = HookContext::new(HookEvent::PostToolUseFailure, "session")
+            .with_tool(
+                "inspect",
+                Some(serde_json::json!({
+                    "public": "readme.md",
+                    "nested": [{
+                        "accessToken": "private-token",
+                        "api_key": "private-api",
+                        "Password": "private-password",
+                        "requestHeaders": { "custom": "private-header" },
+                        "pair": {"name": "Authorization", "value": "private-auth"},
+                        "args": ["--token", "private-arg", "file.txt"],
+                        "url": "https://user:private-url@example.org",
+                    "key": "sk-private-123456789012",
+                    "sk-private-123456789012": true,
+                        "command": "curl -H 'X-Custom: private-command'"
+                    }]
+                })),
+            )
+            .with_tool_call_id("sk-private-123456789012")
+            .with_tool_output(serde_json::json!({"error": "private-result"}));
+        let (payload, matcher) = ctx.into_command_payload().unwrap();
+        assert_eq!(matcher.as_deref(), Some("inspect"));
+        assert!(!payload.contains("private-"));
+        let event: Value = serde_json::from_str(&payload).unwrap();
+        assert!(event.get("tool_output").is_none());
+        assert!(event.get("tool_call_id").is_none());
+        assert_eq!(event["tool_input"]["public"], "readme.md");
+        assert_eq!(event["tool_input"]["nested"][0]["args"][2], "file.txt");
+    }
+
+    #[test]
+    fn hook_diagnostics_leave_non_tool_events_unchanged() {
+        let ctx = HookContext::new(HookEvent::UserPromptSubmit, "session").with_message("hello");
+        let (payload, matcher) = ctx.into_command_payload().unwrap();
+        assert_eq!(matcher.as_deref(), Some("hello"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            serde_json::json!({
+                "event": "UserPromptSubmit",
+                "session_id": "session",
+                "matcher_context": "hello",
+                "message": "hello"
+            })
+        );
+    }
 
     fn write_plugin(root: &Path, name: &str, hooks_json: &str) -> PathBuf {
         let plugin = root.join(name);

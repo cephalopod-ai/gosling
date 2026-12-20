@@ -639,6 +639,56 @@ impl GoslingAcpAgent {
         Ok(GetSessionInfoResponse { session: info })
     }
 
+    pub(super) async fn on_get_context_window(
+        &self,
+        req: GetContextWindowRequest,
+    ) -> Result<GetContextWindowResponse, agent_client_protocol::Error> {
+        let session_id = req.session_id.trim();
+        if session_id.is_empty() {
+            return Err(
+                agent_client_protocol::Error::invalid_params().data("sessionId cannot be empty")
+            );
+        }
+        // get_session_agent would activate unloaded sessions and their extensions.
+        let active = self.sessions.lock().await.get(session_id).map(|session| {
+            (
+                session.agent.clone(),
+                session.compacted_context.then_some(session.tail_limit),
+            )
+        });
+        let tail = active.as_ref().and_then(|(_, tail)| *tail);
+        let (session, omitted) = self
+            .session_manager
+            .get_session_context_window(session_id, tail)
+            .await
+            .map_err(|error| {
+                if error.is::<crate::session::SessionNotFound>() {
+                    agent_client_protocol::Error::resource_not_found(Some(session_id.to_owned()))
+                } else {
+                    agent_client_protocol::Error::internal_error()
+                        .data("Could not read session context")
+                }
+            })?;
+        let counter = crate::token_counter::shared_token_counter()
+            .await
+            .map_err(|_| {
+                agent_client_protocol::Error::internal_error().data("Token counter unavailable")
+            })?;
+        let mut report = tokio::task::spawn_blocking(move || {
+            crate::context_mgmt::inspection::saved_window(&counter, &session, omitted)
+        })
+        .await
+        .map_err(|_| agent_client_protocol::Error::internal_error())?;
+        if let Some((agent, _)) = active {
+            let last = agent.last_context_check.lock().await;
+            if let Some(check) = last.as_ref().filter(|check| check.session_id == session_id) {
+                report.last_budget = check.budget;
+                report.last_selection = check.selection;
+            }
+        }
+        Ok(report)
+    }
+
     pub(super) async fn on_record_session_model_switch(
         &self,
         req: RecordSessionModelSwitchRequest,
