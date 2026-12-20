@@ -7,12 +7,16 @@
 //! are never exported, imported, copied, or forked: they restrict one live
 //! task and are not authority to transfer.
 
-use super::SessionStorage;
+use super::{Session, SessionManager, SessionStorage, SessionType};
+use crate::config::GoslingMode;
+use crate::session::extension_data::ExtensionData;
 use crate::skills::admission::{
     ActiveSkillCeiling, AdmissionScope, AuthorityCeiling, SkillAdmission, SkillCeilingDenied,
 };
 use anyhow::Result;
+use gosling_providers::model::ModelConfig;
 use sqlx::{Sqlite, Transaction};
+use std::path::PathBuf;
 
 /// Bounds the skill ids named in denial messages and approval prompts.
 const MAX_REPORTED_SKILL_IDS: usize = 8;
@@ -27,6 +31,80 @@ pub(crate) enum SkillScopeGate {
     },
     #[cfg(test)]
     NotApplicable,
+}
+
+impl SessionManager {
+    /// A child must never be observable (or resumable) without all the restrictions
+    /// of the parent snapshot used to prepare its provider and extensions.
+    pub(crate) async fn create_subagent_session(
+        &self,
+        parent: &Session,
+        working_dir: PathBuf,
+        name: String,
+        mode: GoslingMode,
+        extension_data: ExtensionData,
+        provider: (&str, &ModelConfig),
+    ) -> Result<Session> {
+        super::validate_session_name(&name)?;
+        let _write_guard = self.storage.acquire_write_guard().await;
+        let pool = self.storage.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.storage
+            .ensure_turn_write_in_tx(&mut tx, &parent.id)
+            .await?;
+        let current = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(&parent.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        anyhow::ensure!(
+            current.session_type != SessionType::SubAgent
+                && current.gosling_mode == GoslingMode::Auto
+                && current.working_dir == parent.working_dir
+                && current.restrict_tools_to_working_dirs == parent.restrict_tools_to_working_dirs
+                && current.additional_working_dirs == parent.additional_working_dirs
+                && current.workspace_context == parent.workspace_context
+                && current.workspace_id == parent.workspace_id
+                && current.credential_profile_id == parent.credential_profile_id
+                && current.credential_binding_id == parent.credential_binding_id
+                && current.provider_name == parent.provider_name
+                && current.extension_data.extension_states
+                    == parent.extension_data.extension_states
+                && !SessionStorage::has_open_plan_in_tx(&mut tx, &parent.id).await?,
+            "Parent no longer permits this delegation. Retry in the current session."
+        );
+
+        let child = SessionStorage::create_session_in_tx(
+            &mut tx,
+            working_dir,
+            name,
+            SessionType::SubAgent,
+            mode,
+        )
+        .await?;
+        let mut snapshot = self
+            .update(&child.id)
+            .additional_working_dirs(parent.additional_working_dirs.clone())
+            .restrict_tools_to_working_dirs(parent.restrict_tools_to_working_dirs)
+            .workspace_context(parent.workspace_context.clone())
+            .extension_data(extension_data)
+            .provider_name(provider.0)
+            .model_config(provider.1.clone());
+        snapshot.workspace_id = Some(parent.workspace_id.clone());
+        snapshot.workspace_name = Some(parent.workspace_name.clone());
+        snapshot.credential_profile_id = Some(parent.credential_profile_id.clone());
+        snapshot.credential_profile_name = Some(parent.credential_profile_name.clone());
+        snapshot.credential_binding_id = Some(parent.credential_binding_id.clone());
+        SessionStorage::apply_update_in_tx(&mut tx, snapshot).await?;
+        SessionStorage::inherit_skill_admissions_in_tx(&mut tx, &parent.id, &child.id).await?;
+        let child = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(&child.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        #[cfg(feature = "telemetry")]
+        crate::posthog::emit_session_started();
+        Ok(child)
+    }
 }
 
 impl SessionStorage {
@@ -107,6 +185,7 @@ impl SessionStorage {
 
     /// Copies the parent's active restrictive admissions onto a delegated
     /// session. A delegate cannot shed a restriction by running elsewhere.
+    #[cfg(test)]
     pub(super) async fn inherit_skill_admissions(
         &self,
         parent_session_id: &str,
@@ -115,6 +194,18 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let count =
+            Self::inherit_skill_admissions_in_tx(&mut tx, parent_session_id, child_session_id)
+                .await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    async fn inherit_skill_admissions_in_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        parent_session_id: &str,
+        child_session_id: &str,
+    ) -> Result<usize> {
         let inserted = sqlx::query(
             r#"
             INSERT INTO skill_admissions (
@@ -147,10 +238,9 @@ impl SessionStorage {
         .bind(chrono::Utc::now().timestamp())
         .bind(parent_session_id)
         .bind(parent_session_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?
         .rows_affected();
-        tx.commit().await?;
         Ok(inserted as usize)
     }
 
@@ -419,6 +509,72 @@ mod tests {
             .messages()
             .iter()
             .any(|message| message.as_concat_text().contains("historical evidence")));
+    }
+
+    #[tokio::test]
+    async fn child_snapshot_commits_profile_and_skill_admissions_together() {
+        let dir = TempDir::new().unwrap();
+        let sessions = SessionManager::new(dir.path().join("data"));
+        let id = restricted_session(&sessions, &dir).await;
+        sessions
+            .update(&id)
+            .credential_profile_snapshot("profile".into(), "Profile".into())
+            .apply()
+            .await
+            .unwrap();
+        let parent = sessions.get_session(&id, false).await.unwrap();
+        let lease = sessions
+            .acquire_session_turn_lease(&id, None)
+            .await
+            .unwrap();
+        sessions
+            .record_skill_admission(&id, &read_only_admission(), None)
+            .await
+            .unwrap();
+        let model = gosling_providers::model::ModelConfig::new("test-model");
+        let create = || {
+            sessions.create_subagent_session(
+                &parent,
+                dir.path().to_path_buf(),
+                "Delegate".into(),
+                GoslingMode::Auto,
+                ExtensionData::new(),
+                ("test-provider", &model),
+            )
+        };
+        let child = create().await.unwrap();
+        let reloaded = sessions.get_session(&child.id, false).await.unwrap();
+        assert_eq!(reloaded.credential_profile_id, parent.credential_profile_id);
+        assert!(restricted(&sessions, &child.id).await);
+        let stale_create = lease
+            .scope(async { super::super::SessionTurnLease::bind_current_future(create()) })
+            .await;
+
+        let pool = sessions.storage.pool().await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_inheritance BEFORE INSERT ON skill_admissions
+             BEGIN SELECT RAISE(ABORT, 'admission unavailable'); END",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(create().await.is_err());
+        assert_eq!(
+            sessions
+                .list_sessions_by_types(&[SessionType::SubAgent])
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        lease.release().await.unwrap();
+        assert!(!restricted(&sessions, &id).await);
+        assert!(restricted(&sessions, &child.id).await);
+        assert!(stale_create
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("turn lease was lost"));
     }
 
     #[tokio::test]

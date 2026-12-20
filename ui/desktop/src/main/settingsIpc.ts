@@ -30,7 +30,7 @@ export async function ensureGitignoredIfInRepo(directoryPath: string): Promise<v
   const parent = path.dirname(directoryPath);
   const name = path.basename(directoryPath);
   if (/[\r\n]/.test(name)) return;
-  const entry = `/${name.replace(/[\\*?\[\] ]/g, '\\$&')}/`;
+  const entry = `/${name.replace(/[\\*?[\] ]/g, '\\$&')}/`;
   const gitignorePath = path.join(parent, '.gitignore');
   const approval = await dialog.showMessageBox({
     type: 'question',
@@ -147,32 +147,36 @@ export function registerSettingsIpcHandlers(
     for (const key of keys) values[key] = rendererSettingValue(settings, key);
     return values;
   });
-  targetIpcMain.handle(
-    desktopCommandChannels.setSetting,
-    (_event, key: unknown, value: unknown) => {
-      if (!isSettingKey(key)) throw new Error('Invalid setting key');
-      if (key === 'researchLibraryPath') {
-        throw new Error('Research Library location must be changed with the native folder chooser');
-      }
-      if (key === 'externalGoslingd') {
-        if (!isSettingValue('externalGoslingd', value)) throw new Error('Invalid setting value');
-        if (value.secret) setExternalBackendSecret(value.secret);
-        const persistedValue: Settings['externalGoslingd'] = {
-          ...value,
-          secret: '',
-          secretConfigured: getExternalBackendSecret().length > 0,
-        };
-        updateSettings((settings) => setSettingValue(settings, 'externalGoslingd', persistedValue));
-      } else {
-        if (!isSettingValue(key, value)) throw new Error('Invalid setting value');
-        updateSettings((settings) => setSettingValue(settings, key, value as Settings[typeof key]));
-      }
-      if (key === 'language') updateConfiguredLocale();
-      // Re-register shortcuts if keyboard shortcuts changed
-      if (key === 'keyboardShortcuts') registerGlobalShortcuts();
-      if (key === 'disableAutoDownload') setAutoDownloadDisabled(value === true);
+  targetIpcMain.handle(desktopCommandChannels.setSetting, (event, key: unknown, value: unknown) => {
+    if (!isSettingKey(key)) throw new Error('Invalid setting key');
+    if (key === 'researchLibraryPath') {
+      throw new Error('Research Library location must be changed with the native folder chooser');
     }
-  );
+    if (key === 'archiveFolder' && value !== null) {
+      if (!isSettingValue('archiveFolder', value) || !value)
+        throw new Error('Invalid setting value');
+      const approved = rendererDirectoryGrants.approvedDirectory(event.sender.id, value);
+      if (!approved)
+        throw new Error('Choose an approved archive folder with the native folder chooser');
+      updateSettings((settings) => setSettingValue(settings, 'archiveFolder', approved));
+    } else if (key === 'externalGoslingd') {
+      if (!isSettingValue('externalGoslingd', value)) throw new Error('Invalid setting value');
+      if (value.secret) setExternalBackendSecret(value.secret);
+      const persistedValue: Settings['externalGoslingd'] = {
+        ...value,
+        secret: '',
+        secretConfigured: getExternalBackendSecret().length > 0,
+      };
+      updateSettings((settings) => setSettingValue(settings, 'externalGoslingd', persistedValue));
+    } else {
+      if (!isSettingValue(key, value)) throw new Error('Invalid setting value');
+      updateSettings((settings) => setSettingValue(settings, key, value as Settings[typeof key]));
+    }
+    if (key === 'language') updateConfiguredLocale();
+    // Re-register shortcuts if keyboard shortcuts changed
+    if (key === 'keyboardShortcuts') registerGlobalShortcuts();
+    if (key === 'disableAutoDownload') setAutoDownloadDisabled(value === true);
+  });
   targetIpcMain.handle(desktopCommandChannels.getResearchLibraryPath, async (event) =>
     ensureResearchLibrary(event.sender.id)
   );

@@ -3970,6 +3970,23 @@ mod continuity_tests {
             .apply()
             .await
             .is_err());
+        assert!(manager
+            .set_authentication_profile(
+                session_id,
+                Some("other"),
+                Some("Work"),
+                &Default::default()
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("open plan"));
+        assert!(manager
+            .get_session(session_id, false)
+            .await
+            .unwrap()
+            .credential_profile_id
+            .is_none());
         let handoff = crate::session::handoff::SessionHandoffBuilder::new(&manager)
             .build(
                 session_id,

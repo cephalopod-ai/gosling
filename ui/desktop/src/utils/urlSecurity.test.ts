@@ -28,19 +28,21 @@ describe('openExternalUrlIfSafe', () => {
     expect(opened).toEqual(['https://example.com/report']);
   });
 
-  it.each(['file:///etc/passwd', 'javascript:alert(1)', 'data:text/plain,secret'])(
-    'blocks %s before calling the host',
-    async (url) => {
-      const opened: string[] = [];
+  it.each([
+    'gosling://open',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'data:text/plain,secret',
+  ])('blocks %s before calling the host', async (url) => {
+    const opened: string[] = [];
 
-      await expect(
-        openExternalUrlIfSafe(url, async (safeUrl) => {
-          opened.push(safeUrl);
-        })
-      ).resolves.toBe(false);
-      expect(opened).toEqual([]);
-    }
-  );
+    await expect(
+      openExternalUrlIfSafe(url, async (safeUrl) => {
+        opened.push(safeUrl);
+      })
+    ).resolves.toBe(false);
+    expect(opened).toEqual([]);
+  });
 });
 
 describe('blockTopLevelNavigation', () => {

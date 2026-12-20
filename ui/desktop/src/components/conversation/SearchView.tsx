@@ -7,6 +7,7 @@ import debounce from 'lodash/debounce';
  * Props for the SearchView component
  */
 interface SearchViewProps {
+  active?: boolean;
   /** Optional CSS class name */
   className?: string;
   /** Optional callback for search term changes */
@@ -39,6 +40,7 @@ interface SearchContainerElement extends HTMLDivElement {
  * Features debounced search for better performance with large content.
  */
 export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
+  active = true,
   className = '',
   children,
   onSearch,
@@ -311,6 +313,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
 
   // Listen for keyboard events
   useEffect(() => {
+    if (!active) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const isMac = window.electron.platform === 'darwin';
 
@@ -357,10 +360,11 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isSearchVisible, handleNavigate, handleSearch, handleUseSelectionFind]);
+  }, [active, isSearchVisible, handleNavigate, handleUseSelectionFind]);
 
   // Listen for Find menu commands
   useEffect(() => {
+    if (!active) return;
     const unsubscribers = [
       window.electron.on('find-command', handleFindCommand),
       window.electron.on('find-next', handleFindNext),
@@ -373,8 +377,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
         unsubscribe();
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Empty dependency array - handlers are stable due to useCallback and useRef
+  }, [active, handleFindCommand, handleFindNext, handleFindPrevious, handleUseSelectionFind]);
 
   return (
     <div
@@ -387,7 +390,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
       }}
       className={`search-container ${className}`}
     >
-      {isSearchVisible && (
+      {active && isSearchVisible && (
         <SearchBar
           onSearch={handleSearch}
           onClose={handleCloseSearch}

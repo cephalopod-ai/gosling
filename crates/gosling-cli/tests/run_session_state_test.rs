@@ -572,6 +572,64 @@ fn failed_no_session_run_leaves_no_prompt_bytes() {
 
 #[cfg(unix)]
 #[test]
+fn interrupted_no_session_run_removes_storage_during_extension_startup() {
+    let env = Env::new();
+    let root = env.root.path();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let extension = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let mut child = env
+        .command(
+            root,
+            &[
+                "run",
+                "--no-session",
+                "--no-profile",
+                "--with-streamable-http-extension",
+                &extension,
+                "-t",
+                "startup check",
+            ],
+        )
+        .env("TMPDIR", root)
+        .env("NO_PROXY", "127.0.0.1")
+        .spawn()
+        .unwrap();
+
+    // Hold the extension handshake open until startup handles SIGINT.
+    let connection = (0..500).find_map(|_| {
+        if let Ok((stream, _)) = listener.accept() {
+            return Some(stream);
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("child exited before contacting extension: {status}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        None
+    });
+    if connection.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("child did not contact extension");
+    }
+    let storage = root.read_dir().unwrap().flatten().find(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("gosling-no-session-")
+    });
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    let dir = storage
+        .expect("startup did not create temporary storage")
+        .path();
+    assert!(!dir.exists(), "startup left storage at {}", dir.display());
+}
+
+#[cfg(unix)]
+#[test]
 fn cancelled_no_session_run_leaves_no_prompt_bytes() {
     let env = Env::new();
     let marker = "CX07-NO-SESSION-CANCELLED-20260913";

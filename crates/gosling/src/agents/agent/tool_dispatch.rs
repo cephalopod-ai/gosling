@@ -4,32 +4,184 @@
 //! Clients: tool request ids, errors, and result streams remain stable.
 
 use super::*;
+use crate::agents::interaction_policy::DispatchOrigin;
+
+/// An invocation can outlive the dispatch stack. Share the caller's live inspectors,
+/// mode, hooks and session store with callbacks instead of constructing a second agent.
+pub(crate) struct ToolDispatcher {
+    pub(super) session_manager: Arc<SessionManager>,
+    permission_manager: Arc<PermissionManager>,
+    extension_manager: Arc<ExtensionManager>,
+    current_gosling_mode: Arc<Mutex<GoslingMode>>,
+    frontend_tools: Arc<Mutex<HashMap<String, FrontendTool>>>,
+    subdirectory_hint_tracker: Arc<Mutex<SubdirectoryHintTracker>>,
+    tool_inspection_manager: ToolInspectionManager,
+    pub(super) hook_manager: Arc<crate::hooks::HookManager>,
+    container: Arc<Mutex<Option<Container>>>,
+}
 
 impl Agent {
+    pub(super) fn tool_dispatcher(&self) -> Arc<ToolDispatcher> {
+        Arc::new(ToolDispatcher {
+            session_manager: self.config.session_manager.clone(),
+            permission_manager: self.config.permission_manager.clone(),
+            extension_manager: self.extension_manager.clone(),
+            current_gosling_mode: self.current_gosling_mode.clone(),
+            frontend_tools: self.frontend_tools.clone(),
+            subdirectory_hint_tracker: self.subdirectory_hint_tracker.clone(),
+            tool_inspection_manager: self.tool_inspection_manager.clone(),
+            hook_manager: self.hook_manager.clone(),
+            container: self.container.clone(),
+        })
+    }
+
     pub async fn dispatch_app_tool_call(
         &self,
         session_id: &str,
         tool_call: CallToolRequestParams,
         cancellation_token: CancellationToken,
     ) -> Result<ToolCallResult, ErrorData> {
-        let interaction_policy = self
+        self.tool_dispatcher()
+            .dispatch_inspected(
+                session_id,
+                tool_call,
+                cancellation_token,
+                DispatchOrigin::AppDirect,
+            )
+            .await
+    }
+
+    /// Dispatch a single tool call to the appropriate client
+    #[instrument(skip(self, tool_call, request_id, cancellation_token, session), fields(input, output, session.id = %session.id))]
+    pub async fn dispatch_tool_call(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
+        let interaction_policy = match self
             .config
+            .session_manager
+            .plans()
+            .interaction_policy(&session.id)
+            .await
+        {
+            Ok(policy) => policy,
+            Err(error) => {
+                return (
+                    request_id,
+                    Err(ErrorData::new(
+                        ErrorCode::INTERNAL_ERROR,
+                        error.to_string(),
+                        None,
+                    )),
+                );
+            }
+        };
+        self.tool_dispatcher()
+            .dispatch_tool_call_scoped(
+                tool_call,
+                request_id,
+                cancellation_token,
+                session,
+                false,
+                &interaction_policy,
+                crate::agents::interaction_policy::DispatchOrigin::AgentDirect,
+                false,
+            )
+            .await
+    }
+
+    /// Dispatches a model-proposed call that host policy (mode, saved grants,
+    /// inspectors) approved without asking the user.
+    pub(crate) async fn dispatch_conversation_tool_call(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+        interaction_policy: &crate::session::InteractionPolicy,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
+        self.tool_dispatcher()
+            .dispatch_tool_call_scoped(
+                tool_call,
+                request_id,
+                cancellation_token,
+                session,
+                true,
+                interaction_policy,
+                crate::agents::interaction_policy::DispatchOrigin::ModelNative,
+                false,
+            )
+            .await
+    }
+
+    /// Dispatches a model-proposed call the user approved through the client
+    /// confirmation for this exact request id. The ledger binds that id to the
+    /// checkpointed payload, so the approval cannot be reused for other
+    /// arguments.
+    pub(crate) async fn dispatch_user_confirmed_conversation_tool_call(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+        interaction_policy: &crate::session::InteractionPolicy,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
+        self.tool_dispatcher()
+            .dispatch_tool_call_scoped(
+                tool_call,
+                request_id,
+                cancellation_token,
+                session,
+                true,
+                interaction_policy,
+                crate::agents::interaction_policy::DispatchOrigin::ModelNative,
+                true,
+            )
+            .await
+    }
+}
+
+impl ToolDispatcher {
+    pub(crate) async fn container(&self) -> Option<Container> {
+        self.container.lock().await.clone()
+    }
+
+    /// These callers cannot present an interactive approval. Reject any
+    /// request that an inspector would have sent to the user.
+    pub(crate) async fn dispatch_inspected(
+        self: &Arc<Self>,
+        session_id: &str,
+        tool_call: CallToolRequestParams,
+        cancellation_token: CancellationToken,
+        origin: DispatchOrigin,
+    ) -> Result<ToolCallResult, ErrorData> {
+        let interaction_policy = self
             .session_manager
             .plans()
             .interaction_policy(session_id)
             .await
             .map_err(|error| ErrorData::new(ErrorCode::INTERNAL_ERROR, error.to_string(), None))?;
+        // Bounded clients require an interactive approval for every tool.
+        // Fail before catalog lookup here, as for direct calls in planning.
         crate::agents::interaction_policy::authorize_tool_execution(
-            self.config.session_manager.as_ref(),
-            Some(self.config.permission_manager.as_ref()),
+            self.session_manager.as_ref(),
+            Some(self.permission_manager.as_ref()),
             session_id,
             &interaction_policy,
-            crate::agents::interaction_policy::DispatchOrigin::AppDirect,
+            origin,
             None,
             tool_call.name.as_ref(),
         )
         .await?;
-        let request_id = format!("app_tool_{}", Uuid::new_v4().simple());
+        let prefix = if origin == DispatchOrigin::CodeModeNested {
+            "nested"
+        } else {
+            "app"
+        };
+        let request_id = format!("{prefix}_tool_{}", Uuid::new_v4().simple());
         let request = ToolRequest {
             id: request_id.clone(),
             tool_call: Ok(tool_call.clone()),
@@ -37,10 +189,15 @@ impl Agent {
             tool_meta: None,
         };
         let requests = vec![request];
-        let gosling_mode = self.gosling_mode().await;
+        let gosling_mode = *self.current_gosling_mode.lock().await;
+        let history = self
+            .session_manager
+            .get_session_tail_page(session_id, crate::session::DEFAULT_SESSION_TAIL_LIMIT)
+            .await
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         let inspection_results = self
             .tool_inspection_manager
-            .inspect_tools(session_id, &requests, &[], gosling_mode)
+            .inspect_tools(session_id, &requests, &history.messages, gosling_mode)
             .await
             .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
 
@@ -74,9 +231,33 @@ impl Agent {
                 .as_ref()
                 .map(|call| call.name.to_string())
                 .unwrap_or_else(|_| "tool".to_string());
+            if origin == DispatchOrigin::CodeModeNested
+                && inspection_results
+                    .iter()
+                    .any(|i| i.inspector_name == "skill_authority")
+            {
+                let ceiling = self
+                    .session_manager
+                    .active_skill_ceiling(session_id)
+                    .await
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                if ceiling.ceiling.is_restrictive() {
+                    return Err(Self::ceiling_denial(
+                        &tool_name,
+                        &crate::skills::admission::SkillCeilingDenied { ceiling },
+                        origin,
+                    ));
+                }
+            }
             return Err(ErrorData::new(
                 ErrorCode::INVALID_REQUEST,
-                format!("Tool `{tool_name}` requires approval before app clients can call it"),
+                if origin == DispatchOrigin::CodeModeNested {
+                    format!(
+                        "Tool `{tool_name}` requires approval. Call it directly outside code mode."
+                    )
+                } else {
+                    format!("Tool `{tool_name}` requires approval before app clients can call it")
+                },
                 None,
             ));
         }
@@ -90,7 +271,6 @@ impl Agent {
         }
 
         let session = self
-            .config
             .session_manager
             .get_session(session_id, false)
             .await
@@ -103,105 +283,75 @@ impl Agent {
                 &session,
                 false,
                 &interaction_policy,
-                crate::agents::interaction_policy::DispatchOrigin::AppDirect,
+                origin,
                 false,
             )
             .await;
         result
     }
 
-    /// Dispatch a single tool call to the appropriate client
-    #[instrument(skip(self, tool_call, request_id, cancellation_token, session), fields(input, output, session.id = %session.id))]
-    pub async fn dispatch_tool_call(
-        &self,
-        tool_call: CallToolRequestParams,
-        request_id: String,
-        cancellation_token: Option<CancellationToken>,
-        session: &Session,
-    ) -> (String, Result<ToolCallResult, ErrorData>) {
-        let interaction_policy = match self
-            .config
-            .session_manager
-            .plans()
-            .interaction_policy(&session.id)
-            .await
-        {
-            Ok(policy) => policy,
-            Err(error) => {
-                return (
-                    request_id,
-                    Err(ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        error.to_string(),
-                        None,
-                    )),
-                );
+    fn ceiling_denial(
+        tool_name: &str,
+        denied: &crate::skills::admission::SkillCeilingDenied,
+        origin: DispatchOrigin,
+    ) -> ErrorData {
+        let mut denial = crate::skills::admission::skill_ceiling_denial(tool_name, denied);
+        if matches!(
+            origin,
+            DispatchOrigin::CodeModeNested | DispatchOrigin::AppDirect
+        ) {
+            if let Some(data) = denial.data.as_mut() {
+                data["approvalAvailable"] = false.into();
             }
-        };
-        self.dispatch_tool_call_scoped(
-            tool_call,
-            request_id,
-            cancellation_token,
-            session,
-            false,
-            &interaction_policy,
-            crate::agents::interaction_policy::DispatchOrigin::AgentDirect,
-            false,
-        )
-        .await
+        }
+        denial
     }
 
-    /// Dispatches a model-proposed call that host policy (mode, saved grants,
-    /// inspectors) approved without asking the user.
-    pub(crate) async fn dispatch_conversation_tool_call(
+    async fn run_pre_tool_hooks(
         &self,
-        tool_call: CallToolRequestParams,
-        request_id: String,
-        cancellation_token: Option<CancellationToken>,
+        tool_call: &CallToolRequestParams,
         session: &Session,
-        interaction_policy: &crate::session::InteractionPolicy,
-    ) -> (String, Result<ToolCallResult, ErrorData>) {
-        self.dispatch_tool_call_scoped(
-            tool_call,
-            request_id,
-            cancellation_token,
-            session,
-            true,
-            interaction_policy,
-            crate::agents::interaction_policy::DispatchOrigin::ModelNative,
-            false,
-        )
-        .await
-    }
-
-    /// Dispatches a model-proposed call the user approved through the client
-    /// confirmation for this exact request id. The ledger binds that id to the
-    /// checkpointed payload, so the approval cannot be reused for other
-    /// arguments.
-    pub(crate) async fn dispatch_user_confirmed_conversation_tool_call(
-        &self,
-        tool_call: CallToolRequestParams,
-        request_id: String,
-        cancellation_token: Option<CancellationToken>,
-        session: &Session,
-        interaction_policy: &crate::session::InteractionPolicy,
-    ) -> (String, Result<ToolCallResult, ErrorData>) {
-        self.dispatch_tool_call_scoped(
-            tool_call,
-            request_id,
-            cancellation_token,
-            session,
-            true,
-            interaction_policy,
-            crate::agents::interaction_policy::DispatchOrigin::ModelNative,
-            true,
-        )
-        .await
+    ) -> Result<(), ErrorData> {
+        let input = tool_call
+            .arguments
+            .as_ref()
+            .map(|args| serde_json::Value::Object(args.clone()));
+        if self
+            .hook_manager
+            .has_hooks(crate::hooks::HookEvent::PreToolUse)
+        {
+            let ctx =
+                crate::hooks::HookContext::new(crate::hooks::HookEvent::PreToolUse, &session.id)
+                    .with_tool(tool_call.name.to_string(), input.clone())
+                    .with_working_dir(session.working_dir.to_string_lossy().to_string());
+            if let crate::hooks::HookDecision::Deny { reason, plugin } = self
+                .hook_manager
+                .emit_blocking(crate::hooks::HookEvent::PreToolUse, ctx)
+                .await
+            {
+                let denial = ErrorData::new(
+                    ErrorCode::INTERNAL_ERROR,
+                    format!(
+                        "Tool call denied by policy hook `{plugin}`: {reason}. \
+                         Do not retry; this is a policy denial, not a transient failure."
+                    ),
+                    None,
+                );
+                return Err(denial);
+            }
+        }
+        self.subdirectory_hint_tracker
+            .lock()
+            .await
+            .record_tool_arguments(&tool_call.arguments, &session.working_dir);
+        self.emit_pre_tool_extended_hooks(&tool_call.name, input.as_ref(), session)
+            .await;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn dispatch_tool_call_scoped(
-        &self,
+        self: &Arc<Self>,
         tool_call: CallToolRequestParams,
         request_id: String,
         cancellation_token: Option<CancellationToken>,
@@ -212,7 +362,11 @@ impl Agent {
         user_confirmed: bool,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
         let tool_name = tool_call.name.to_string();
-        let is_frontend = self.is_frontend_tool(&tool_call.name).await;
+        let is_frontend = self
+            .frontend_tools
+            .lock()
+            .await
+            .contains_key(tool_call.name.as_ref());
         let mut resolution_error = None;
         let planning = matches!(
             interaction_policy,
@@ -245,8 +399,8 @@ impl Agent {
             }
         };
         let authorization = match crate::agents::interaction_policy::authorize_tool_execution(
-            self.config.session_manager.as_ref(),
-            Some(self.config.permission_manager.as_ref()),
+            self.session_manager.as_ref(),
+            Some(self.permission_manager.as_ref()),
             &session.id,
             interaction_policy,
             dispatch_origin,
@@ -262,7 +416,6 @@ impl Agent {
         };
 
         let operation_id = match self
-            .config
             .session_manager
             .authorize_and_begin_tool_operation(
                 &session.id,
@@ -309,9 +462,7 @@ impl Agent {
                 {
                     return (
                         request_id,
-                        Err(crate::skills::admission::skill_ceiling_denial(
-                            &tool_name, denied,
-                        )),
+                        Err(Self::ceiling_denial(&tool_name, denied, dispatch_origin)),
                     );
                 }
                 if matches!(
@@ -337,7 +488,7 @@ impl Agent {
             }
         };
         let mut operation_guard =
-            ToolOperationGuard::new(self.config.session_manager.clone(), operation_id.clone());
+            ToolOperationGuard::new(self.session_manager.clone(), operation_id.clone());
         if crate::providers::utils::local_transcript_persistence_enabled() {
             let input_summary = serde_json::json!({
                 "tool": tool_call.name,
@@ -346,36 +497,16 @@ impl Agent {
             tracing::Span::current().record("input", tracing::field::display(&input_summary));
         }
 
-        if !planning
-            && self
-                .hook_manager
-                .has_hooks(crate::hooks::HookEvent::PreToolUse)
-        {
-            let ctx =
-                crate::hooks::HookContext::new(crate::hooks::HookEvent::PreToolUse, &session.id)
-                    .with_tool(
-                        tool_call.name.to_string(),
-                        tool_call
-                            .arguments
-                            .as_ref()
-                            .map(|a| serde_json::Value::Object(a.clone())),
-                    )
-                    .with_working_dir(session.working_dir.to_string_lossy().to_string());
-            if let crate::hooks::HookDecision::Deny { reason, plugin } = self
-                .hook_manager
-                .emit_blocking(crate::hooks::HookEvent::PreToolUse, ctx)
-                .await
-            {
-                let denial = ErrorData::new(
-                    ErrorCode::INTERNAL_ERROR,
-                    format!(
-                        "Tool call denied by policy hook `{plugin}`: {reason}. \
-                         Do not retry; this is a policy denial, not a transient failure."
-                    ),
-                    None,
-                );
+        if !planning {
+            let hooks = tokio::select! {
+                biased;
+                _ = crate::utils::wait_for_cancellation(&cancellation_token) => {
+                    Err(ErrorData::internal_error("Tool call cancelled before dispatch", None))
+                }
+                result = self.run_pre_tool_hooks(&tool_call, session) => result,
+            };
+            if let Err(denial) = hooks {
                 if let Err(error) = self
-                    .config
                     .session_manager
                     .complete_tool_operation(&operation_id, &Err(denial.clone()))
                     .await
@@ -394,30 +525,12 @@ impl Agent {
             }
         }
 
-        let tool_input_for_extended = tool_call
-            .arguments
-            .as_ref()
-            .map(|a| serde_json::Value::Object(a.clone()));
-        if !planning {
-            self.subdirectory_hint_tracker
-                .lock()
-                .await
-                .record_tool_arguments(&tool_call.arguments, &session.working_dir);
-            self.emit_pre_tool_extended_hooks(
-                &tool_call.name,
-                tool_input_for_extended.as_ref(),
-                session,
-            )
-            .await;
-        }
-
         let output_capture = self
-            .config
             .session_manager
             .prepare_output_capture(session, &tool_call, &request_id)
             .await;
 
-        let ctx = crate::agents::tool_execution::ToolCallContext::new(
+        let mut ctx = crate::agents::tool_execution::ToolCallContext::new(
             session.id.clone(),
             Some(session.working_dir.clone()),
             Some(request_id.clone()),
@@ -425,6 +538,8 @@ impl Agent {
         .with_tool_operation_id(operation_id.clone())
         .with_interaction_policy(interaction_policy.clone())
         .with_dispatch_origin(dispatch_origin);
+        ctx.user_confirmed = user_confirmed;
+        ctx.dispatcher = Some(self.clone());
 
         debug!("WAITING_TOOL_START: {}", tool_call.name);
         let result: ToolCallResult = if is_frontend {
@@ -477,7 +592,7 @@ impl Agent {
         } else {
             self.with_post_tool_hook(result, &tool_call, session)
         };
-        let session_manager = self.config.session_manager.clone();
+        let session_manager = self.session_manager.clone();
         let ToolCallResult {
             result,
             notification_stream,
@@ -527,9 +642,8 @@ impl Agent {
 }
 
 /// Inserts saved website passwords for `{{login:NAME}}` placeholders. Only a
-/// model-proposed call receives one, because only those pass through the
-/// tool inspectors and the session's approval mode; nested code-mode calls and
-/// direct app calls bypass both and are refused.
+/// model-proposed call receives one, because nested code and app clients
+/// cannot obtain per-use confirmation for a saved password.
 fn insert_website_login_passwords(
     tool_call: &mut CallToolRequestParams,
     dispatch_origin: crate::agents::interaction_policy::DispatchOrigin,
@@ -593,7 +707,6 @@ fn redact_website_login_passwords(
 #[cfg(test)]
 mod website_login_tests {
     use super::*;
-    use crate::agents::interaction_policy::DispatchOrigin;
     use serde_json::json;
 
     fn call(arguments: serde_json::Value) -> CallToolRequestParams {

@@ -3,7 +3,7 @@ use crate::config::extensions::get_enabled_extensions;
 use crate::config::paths::Paths;
 use crate::prompt_template::list_templates;
 use crate::providers::utils::{LLM_LOG_SESSION_ID_KEY, LOGS_TO_KEEP};
-use crate::session::redaction::installation_secret_redactor;
+use crate::session::redaction::{installation_secret_redactor, redact_session_export};
 use crate::session::SessionManager;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -321,7 +321,7 @@ pub async fn generate_diagnostics(
                     if let Some(object) = value.as_object_mut() {
                         object.remove(crate::session::session_manager::NATIVE_PLAN_HISTORY_KEY);
                     }
-                    Some(redactor.redact_json(value))
+                    Some(redact_session_export(value, &redactor))
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -464,7 +464,8 @@ pub async fn generate_diagnostics(
             .into_iter()
             .map(|template| DiagnosticsPrompt {
                 name: template.name,
-                content: template.user_content.unwrap_or(template.default_content),
+                content: redactor
+                    .redact(&template.user_content.unwrap_or(template.default_content)),
             })
             .collect()
     } else {
@@ -714,6 +715,13 @@ mod tests {
                 .await
                 .unwrap();
 
+            crate::prompt_template::save_template("system.md", "keep prompt FAKESECRET-AC04-KEY-q7w8").unwrap();
+            session_manager.merge_extension_state(
+                &session.id,
+                "fixture.v0",
+                serde_json::json!({"extensions": [{"envs": {"OPAQUE": "inline-fixture-value"}}]}),
+            ).await.unwrap();
+
             let logger = RequestLog::new(LOGS_TO_KEEP).unwrap();
             let mut handle = crate::session_context::with_session_id(
                 Some(session.id.clone()),
@@ -731,6 +739,9 @@ mod tests {
                 .unwrap();
 
             let bundle = serde_json::to_string(&report).unwrap();
+            assert!(report.prompts.iter().any(|prompt| prompt.name == "system.md" && prompt.content == "keep prompt [REDACTED]"));
+            assert_eq!(report.session.as_ref().unwrap()["extension_data"]["fixture.v0"]["extensions"][0]["envs"]["OPAQUE"], "[REDACTED]");
+            assert!(!bundle.contains("inline-fixture-value"));
             for marker in MARKERS {
                 assert!(!bundle.contains(marker), "{marker} leaked: {bundle}");
             }

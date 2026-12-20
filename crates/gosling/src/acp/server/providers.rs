@@ -856,7 +856,11 @@ impl GoslingAcpAgent {
     pub(super) async fn provider_config_status(provider_id: String) -> ProviderConfigStatusDto {
         let is_configured = match crate::providers::get_from_registry(&provider_id).await {
             Ok(entry) => {
-                match tokio::task::spawn_blocking(move || entry.inventory_configured()).await {
+                match tokio::task::spawn_blocking(Paths::bind_current(move || {
+                    entry.inventory_configured()
+                }))
+                .await
+                {
                     Ok(is_configured) => is_configured,
                     Err(error) => {
                         warn!(
@@ -910,7 +914,7 @@ impl GoslingAcpAgent {
             let provider_factory = Arc::clone(&self.provider_factory);
             let provider_id = refresh_job.provider_id.clone();
             let identity = refresh_job.identity.clone();
-            tokio::spawn(async move {
+            tokio::spawn(Paths::scope(self.runtime_paths.clone(), async move {
                 let mut refresh_guard = provider_inventory.refresh_guard(&identity);
                 let provider_result = AssertUnwindSafe(async {
                     provider_factory(provider_id.clone(), Vec::new(), None).await
@@ -970,7 +974,7 @@ impl GoslingAcpAgent {
                         warn!(provider = %provider_id, error = %error_message, "provider inventory refresh failed");
                     }
                 }
-            });
+            }));
         }
     }
 

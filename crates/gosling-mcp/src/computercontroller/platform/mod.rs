@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(any(target_os = "linux", target_os = "android", all(test, unix)))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -6,32 +6,31 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "windows")]
-pub use self::windows::WindowsAutomation;
+pub use self::windows::WindowsAutomation as PlatformAutomation;
 
 #[cfg(target_os = "macos")]
-pub use self::macos::MacOSAutomation;
+pub use self::macos::MacOSAutomation as PlatformAutomation;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use self::linux::LinuxAutomation;
+pub use self::linux::LinuxAutomation as PlatformAutomation;
 
 #[allow(dead_code)]
-pub trait SystemAutomation: Send + Sync {
-    fn execute_system_script(&self, script: &str) -> std::io::Result<String>;
-    fn get_shell_command(&self) -> (&'static str, &'static str); // (shell, arg)
+pub(super) trait SystemAutomation: Send + Sync {
+    async fn execute_system_script(&self, script: &str) -> std::io::Result<String>;
     fn get_temp_path(&self) -> std::path::PathBuf;
     fn has_display(&self) -> bool {
         true
     }
 }
 
-pub fn create_system_automation() -> Box<dyn SystemAutomation + Send + Sync> {
+pub fn create_system_automation() -> PlatformAutomation {
     #[cfg(target_os = "windows")]
     {
-        Box::new(WindowsAutomation)
+        PlatformAutomation
     }
     #[cfg(target_os = "macos")]
     {
-        Box::new(MacOSAutomation)
+        PlatformAutomation
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -40,7 +39,7 @@ pub fn create_system_automation() -> Box<dyn SystemAutomation + Send + Sync> {
         target_os = "none"
     )))]
     {
-        Box::new(LinuxAutomation::new())
+        PlatformAutomation::new()
     }
     #[cfg(any(target_os = "ios", target_os = "none"))]
     {
@@ -48,15 +47,18 @@ pub fn create_system_automation() -> Box<dyn SystemAutomation + Send + Sync> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-fn checked_output(output: std::process::Output) -> std::io::Result<String> {
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+pub(super) async fn checked_output(
+    cmd: &mut tokio::process::Command,
+    input: Option<&str>,
+) -> std::io::Result<String> {
+    let (status, stdout, stderr) =
+        super::output_capped_with_timeout(cmd, input, super::DEFAULT_AUTOMATION_SCRIPT_TIMEOUT)
+            .await?;
+    if status.success() {
+        Ok(stdout)
     } else {
         Err(std::io::Error::other(format!(
-            "Automation process exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "Automation process exited with {status}: {stderr}\n{stdout}"
         )))
     }
 }

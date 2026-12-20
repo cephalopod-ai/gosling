@@ -156,21 +156,24 @@ impl agent_client_protocol::ConnectTo<Client> for GoslingAgentConnection {
         self,
         client: impl agent_client_protocol::ConnectTo<SacpAgent>,
     ) -> std::result::Result<(), agent_client_protocol::Error> {
-        let agent = self.server.create_agent().await.internal_err()?;
-        let _ = self.control.agent.set(Arc::downgrade(&agent));
-        let handler = GoslingAcpHandler { agent };
-        let serve = SacpAgent
-            .builder()
-            .name("gosling-acp")
-            .with_handler(handler)
-            .connect_to(client);
-        tokio::select! {
-            // A request that raced the close is dropped unhandled rather than
-            // started on a connection that is going away.
-            biased;
-            () = self.control.close.cancelled() => Ok(()),
-            result = serve => result,
-        }
+        Paths::scope(self.server.runtime_paths(), async move {
+            let agent = self.server.create_agent().await.internal_err()?;
+            let _ = self.control.agent.set(Arc::downgrade(&agent));
+            let handler = GoslingAcpHandler { agent };
+            let serve = SacpAgent
+                .builder()
+                .name("gosling-acp")
+                .with_handler(handler)
+                .connect_to(client);
+            tokio::select! {
+                // A request that raced the close is dropped unhandled rather than
+                // started on a connection that is going away.
+                biased;
+                () = self.control.close.cancelled() => Ok(()),
+                result = serve => result,
+            }
+        })
+        .await
     }
 }
 
@@ -196,4 +199,73 @@ pub async fn run(builtins: Vec<String>) -> Result<()> {
     let result = serve(agent, incoming, outgoing).await;
     server.shutdown().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
+
+    #[tokio::test]
+    async fn http_connection_uses_server_paths_and_limits_config_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let config_dir = root.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join(CONFIG_YAML_NAME),
+            "ACP_FIXTURE_VALUE: scoped\nGOSLING_DISABLE_KEYRING: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir.join("secrets.yaml"),
+            "ACP_FIXTURE_SECRET: test-private-value\n",
+        )
+        .unwrap();
+        let server = Arc::new(AcpServer::new(AcpServerFactoryConfig {
+            builtins: vec![],
+            state_dir: root.path().join("state"),
+            data_dir: root.path().join("data"),
+            platform_data_dir: root.path().join("data"),
+            config_dir,
+            gosling_platform: GoslingPlatform::GoslingCli,
+            additional_source_roots: vec![],
+            shell_runtime: Default::default(),
+        }));
+        let outside = root.path().join("outside");
+        let caller_paths = RuntimePaths::new(
+            outside.join("config"),
+            outside.join("data"),
+            outside.join("state"),
+        );
+        Paths::scope(
+            caller_paths,
+            Client.builder().connect_with(
+                GoslingAgentConnection::new(server.clone()),
+                async move |cx: ConnectionTo<SacpAgent>| {
+                    cx.send_request(InitializeRequest::new(ProtocolVersion::LATEST))
+                        .block_task()
+                        .await?;
+                    for (key, is_secret, expected) in [
+                        ("ACP_FIXTURE_VALUE", false, serde_json::json!("scoped")),
+                        ("ACP_FIXTURE_SECRET", true, serde_json::json!("test***")),
+                        ("ACP_FIXTURE_SECRET", false, serde_json::Value::Null),
+                        ("path", false, serde_json::Value::Null),
+                    ] {
+                        let read = cx
+                            .send_request(ConfigReadRequest {
+                                key: key.into(),
+                                is_secret,
+                            })
+                            .block_task()
+                            .await?;
+                        assert!(read.value == expected, "unexpected config result for {key}");
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        server.shutdown().await;
+    }
 }

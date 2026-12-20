@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::pin;
 use tokio_stream::StreamExt;
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::codec::FramedRead;
 use tokio_util::io::StreamReader;
 use url::Url;
 
@@ -503,7 +503,7 @@ fn stream_ollama(
 
     Ok(Box::pin(try_stream! {
         let stream_reader = StreamReader::new(stream);
-        let framed = FramedRead::new(stream_reader, LinesCodec::new())
+        let framed = FramedRead::new(stream_reader, crate::http_status::provider_line_codec())
             .map_err(Error::from);
 
         let timed_lines = with_line_timeout(framed, chunk_timeout);

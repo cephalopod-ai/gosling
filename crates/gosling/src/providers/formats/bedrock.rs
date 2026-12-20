@@ -8,10 +8,7 @@ use aws_sdk_bedrockruntime::types as bedrock;
 use aws_smithy_types::{Document, Number};
 use base64::Engine;
 use chrono::Utc;
-use rmcp::model::{
-    object, CallToolRequestParams, Content, ErrorCode, ErrorData, RawContent, ResourceContents,
-    Role, Tool,
-};
+use rmcp::model::{Content, ErrorCode, ErrorData, RawContent, ResourceContents, Role, Tool};
 use serde_json::Value;
 
 use crate::conversation::message::{Message, MessageContent};
@@ -471,8 +468,10 @@ pub fn from_bedrock_content_block(block: &bedrock::ContentBlock) -> Result<Messa
         bedrock::ContentBlock::Text(text) => MessageContent::text(text),
         bedrock::ContentBlock::ToolUse(tool_use) => MessageContent::tool_request(
             tool_use.tool_use_id.to_string(),
-            Ok(CallToolRequestParams::new(tool_use.name.clone())
-                .with_arguments(object(from_bedrock_json(&tool_use.input.clone())?))),
+            gosling_providers::json::tool_call_with_arguments(
+                tool_use.name.clone(),
+                from_bedrock_json(&tool_use.input)?,
+            ),
         ),
         bedrock::ContentBlock::ToolResult(tool_res) => MessageContent::tool_response(
             tool_res.tool_use_id.to_string(),
@@ -610,8 +609,25 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use gosling_test_support::TEST_IMAGE_B64;
-    use rmcp::model::{AnnotateAble, RawImageContent};
+    use rmcp::model::{object, AnnotateAble, RawImageContent};
     use serde_json::json;
+
+    #[test]
+    fn non_object_tool_input_is_rejected() {
+        let tool = bedrock::ToolUseBlock::builder()
+            .tool_use_id("call1")
+            .name("read")
+            .input(to_bedrock_json(&json!([])))
+            .build()
+            .unwrap();
+        let content = from_bedrock_content_block(&bedrock::ContentBlock::ToolUse(tool)).unwrap();
+        let request = content.as_tool_request().unwrap();
+        assert_eq!(request.id, "call1");
+        assert_eq!(
+            request.tool_call.as_ref().unwrap_err().code,
+            ErrorCode::INVALID_PARAMS
+        );
+    }
 
     #[test]
     fn test_bedrock_anthropic_thinking_fields_enabled() {

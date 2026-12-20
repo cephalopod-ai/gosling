@@ -53,6 +53,18 @@ impl PromptInjectionScanner {
         }
     }
 
+    pub(super) fn unavailable_classifiers(
+        command_classifier_enabled: bool,
+        prompt_classifier_enabled: bool,
+    ) -> Self {
+        // Preserve requested coverage so a missing classifier still requires approval.
+        Self {
+            command_classifier_enabled,
+            prompt_classifier_enabled,
+            ..Self::new()
+        }
+    }
+
     pub fn with_ml_detection() -> Result<Self> {
         let command_classifier_enabled = Self::classifier_enabled(ClassifierType::Command);
         let prompt_classifier_enabled = Self::classifier_enabled(ClassifierType::Prompt);

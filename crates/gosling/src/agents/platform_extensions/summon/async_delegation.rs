@@ -60,7 +60,7 @@ impl SummonClient {
 
         let mut background_tasks = self.background_tasks.lock().await;
         let task_slot_guard = Arc::clone(&task_slot);
-        let handle = tokio::spawn(async move {
+        let handle = tokio::spawn(Paths::bind_current_future(async move {
             // Keep admission occupied until cancellation actually drops the child future.
             let _task_slot = task_slot_guard;
             run_subagent_task(SubagentRunParams {
@@ -78,7 +78,7 @@ impl SummonClient {
                 parent_tool_request_id: None,
             })
             .await
-        });
+        }));
 
         let task = BackgroundTask {
             id: task_id.clone(),

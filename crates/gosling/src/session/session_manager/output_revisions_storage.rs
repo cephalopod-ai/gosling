@@ -607,26 +607,20 @@ impl SessionManager {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let history = history_in_tx(&mut tx, &path).await?;
         let current_digest = digest(&current.body);
-        // A previous restore/capture can commit its revision row and then be
-        // interrupted (crash, kill) before the paired file replacement lands
-        // — `restore_output_revision` and `finish_output_capture` both stage
-        // and fsync the new bytes before committing, but the DB commit still
-        // precedes the final atomic rename. Detect that specific signature —
-        // the live file exactly matches an EARLIER revision while a newer one
-        // is already recorded as latest — and refuse rather than silently
-        // layering another "Restored" row on top of the phantom one. A
-        // genuine external edit doesn't match this: its content matches no
-        // prior revision at all, so it still falls through to the baseline
-        // handling below, unchanged.
+        // An interrupted rename and an intentional revert look identical.
+        // Require an explicit reapply of the latest revision, with the normal
+        // full-file hash check and baseline capture, before other restores.
         if let Some(latest) = history.last() {
-            if latest.content_hash != current_digest
+            if request.version != latest.version
+                && latest.content_hash != current_digest
                 && history.iter().any(|revision| {
                     revision.version != latest.version && revision.content_hash == current_digest
                 })
             {
-                anyhow::bail!(OutputRevisionError::Conflict(
-                    "A previous write to this output was recorded but never reached the file (interrupted mid-save); refresh its history before restoring again".into()
-                ));
+                anyhow::bail!(OutputRevisionError::Conflict(format!(
+                    "The file matches an older revision. A write may have been interrupted mid-save. Review and restore the latest revision (v{}) first to reconcile its history.",
+                    latest.version
+                )));
             }
         }
         let contributor = OutputContributor {

@@ -148,6 +148,29 @@ tokio::task_local! {
 }
 
 impl Paths {
+    /// Carry a scoped configuration into a blocking worker without changing unscoped calls.
+    pub(crate) fn bind_current<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let paths = RUNTIME_PATHS.try_with(Clone::clone).ok();
+        move || match paths {
+            Some(paths) => RUNTIME_PATHS.sync_scope(paths, work),
+            None => work(),
+        }
+    }
+
+    /// Capture before spawning. Tokio task locals are not inherited by child tasks.
+    pub(crate) fn bind_current_future<F>(future: F) -> impl std::future::Future<Output = F::Output>
+    where
+        F: std::future::Future,
+    {
+        let paths = RUNTIME_PATHS.try_with(Clone::clone).ok();
+        async move {
+            match paths {
+                Some(paths) => RUNTIME_PATHS.scope(paths, future).await,
+                None => future.await,
+            }
+        }
+    }
+
     pub async fn scope<F>(runtime_paths: RuntimePaths, future: F) -> F::Output
     where
         F: std::future::Future,
@@ -199,7 +222,11 @@ mod runtime_paths_tests {
                 (Paths::config_dir(), Paths::data_dir(), Paths::state_dir())
             }),
             Paths::scope(second_paths.clone(), async {
-                (Paths::config_dir(), Paths::data_dir(), Paths::state_dir())
+                tokio::task::spawn_blocking(Paths::bind_current(|| {
+                    (Paths::config_dir(), Paths::data_dir(), Paths::state_dir())
+                }))
+                .await
+                .unwrap()
             }),
         );
 

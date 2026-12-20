@@ -179,7 +179,7 @@ impl SummonClient {
         // delegate.
         let delegate_token = cancellation_token.child_token();
         let run_token = delegate_token.clone();
-        let mut handle = tokio::spawn(async move {
+        let mut handle = tokio::spawn(Paths::bind_current_future(async move {
             run_subagent_task(SubagentRunParams {
                 config: agent_config,
                 task: SubagentTask {
@@ -195,7 +195,7 @@ impl SummonClient {
                 parent_tool_request_id,
             })
             .await
-        });
+        }));
 
         // `Err(budget)` is the timeout, carrying the budget it exceeded.
         let outcome = match sync_delegate_timeout() {

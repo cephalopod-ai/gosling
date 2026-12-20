@@ -1,27 +1,18 @@
 use super::SystemAutomation;
 use crate::subprocess::SubprocessExt;
 use std::path::PathBuf;
-use std::process::Command;
+use tokio::process::Command;
 
 pub struct WindowsAutomation;
 
 impl SystemAutomation for WindowsAutomation {
-    fn execute_system_script(&self, script: &str) -> std::io::Result<String> {
-        let output = Command::new("powershell")
-            .arg("-NoProfile")
-            .arg("-NonInteractive")
-            .arg("-Command")
-            .arg(script)
+    async fn execute_system_script(&self, script: &str) -> std::io::Result<String> {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("GOSLING_TERMINAL", "1")
             .env("AGENT", "gosling")
-            .set_no_window()
-            .output()?;
-
-        super::checked_output(output)
-    }
-
-    fn get_shell_command(&self) -> (&'static str, &'static str) {
-        ("powershell", "-Command")
+            .set_no_window();
+        super::checked_output(&mut cmd, None).await
     }
 
     fn get_temp_path(&self) -> PathBuf {

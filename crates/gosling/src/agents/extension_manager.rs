@@ -265,12 +265,22 @@ pub struct ExtensionManagerCapabilities {
     pub host_info: Option<GoslingMcpHostInfo>,
 }
 
+/// ACP can store credentials outside the session database and keep distinct
+/// permission and cancellation registries for each host.
+#[derive(Clone)]
+pub(crate) struct DelegationServices {
+    pub(crate) permissions: Arc<crate::config::PermissionManager>,
+    pub(crate) workspace: Option<Arc<crate::workspace::WorkspaceService>>,
+    pub(crate) manager: Option<std::sync::Weak<crate::execution::manager::AgentManager>>,
+}
+
 /// Manages gosling extensions / MCP clients and their interactions
 pub struct ExtensionManager {
     extensions: Mutex<HashMap<String, Extension>>,
     lifecycle_lock: Mutex<()>,
     runtime_blocked_extensions: Mutex<HashMap<String, ExtensionConfig>>,
     context: PlatformExtensionContext,
+    pub(crate) delegation_services: Option<DelegationServices>,
     provider: SharedProvider,
     tools_cache: Mutex<Option<Arc<Vec<Tool>>>>,
     tools_cache_version: AtomicU64,
@@ -343,6 +353,7 @@ impl ExtensionManager {
                 use_login_shell_path,
                 code_execution_runtime,
             },
+            delegation_services: None,
             provider,
             tools_cache: Mutex::new(None),
             tools_cache_version: AtomicU64::new(0),
@@ -351,6 +362,19 @@ impl ExtensionManager {
             code_execution_runtime,
             extension_staging_root,
         }
+    }
+
+    pub(super) fn with_delegation_services(
+        mut self,
+        config: &super::AgentConfig,
+        manager: Option<std::sync::Weak<crate::execution::manager::AgentManager>>,
+    ) -> Self {
+        self.delegation_services = Some(DelegationServices {
+            permissions: config.permission_manager.clone(),
+            workspace: config.workspace_service.clone(),
+            manager,
+        });
+        self
     }
 
     pub fn new_without_provider(data_dir: std::path::PathBuf) -> Self {

@@ -949,6 +949,7 @@ struct RefusingProvider {
 
 #[derive(Default)]
 struct ModeRecordingProvider {
+    pending_change: Option<(tokio::sync::Notify, tokio::sync::Notify)>,
     updates: tokio::sync::Mutex<Vec<(String, GoslingMode)>>,
 }
 
@@ -973,6 +974,12 @@ impl crate::providers::base::Provider for ModeRecordingProvider {
             .lock()
             .await
             .push((session_id.to_string(), mode));
+        if mode == GoslingMode::SmartApprove {
+            if let Some((started, resume)) = &self.pending_change {
+                started.notify_one();
+                resume.notified().await;
+            }
+        }
         Ok(())
     }
 }
@@ -1377,6 +1384,100 @@ async fn provider_switch_rejected_when_it_disagrees_with_pinned_credential_profi
     assert!(
         error.to_string().contains("pinned to provider 'ollama'"),
         "unexpected error: {error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mode_change_waits_for_provider_and_preserves_concurrent_choice() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let sessions = Arc::new(SessionManager::new(temp.path().to_path_buf()));
+    let agent = Agent::with_config(AgentConfig::new(
+        sessions.clone(),
+        Arc::new(PermissionManager::new(temp.path().to_path_buf())),
+        GoslingMode::Auto,
+        true,
+        GoslingPlatform::GoslingCli,
+    ));
+    let session = sessions
+        .create_session(
+            temp.path().to_path_buf(),
+            "mode transition".into(),
+            SessionType::Hidden,
+            GoslingMode::Auto,
+        )
+        .await?;
+    let provider = Arc::new(ModeRecordingProvider {
+        pending_change: Some(Default::default()),
+        ..Default::default()
+    });
+    agent
+        .update_provider(
+            provider.clone(),
+            gosling_providers::model::ModelConfig::new("model"),
+            &session.id,
+        )
+        .await?;
+    let (started, resume) = provider.pending_change.as_ref().unwrap();
+    let concurrent = async {
+        started.notified().await;
+        assert_eq!(
+            sessions
+                .get_session(&session.id, false)
+                .await
+                .unwrap()
+                .gosling_mode,
+            GoslingMode::Auto
+        );
+        sessions
+            .update(&session.id)
+            .gosling_mode(GoslingMode::Chat)
+            .apply()
+            .await
+            .unwrap();
+        resume.notify_one();
+    };
+    let change = agent.update_gosling_mode(GoslingMode::SmartApprove, &session.id);
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(change, concurrent)
+    })
+    .await?;
+    assert!(result.unwrap_err().to_string().contains("persist"));
+    assert_eq!(
+        sessions.get_session(&session.id, false).await?.gosling_mode,
+        GoslingMode::Chat
+    );
+    assert_eq!(agent.gosling_mode().await, GoslingMode::Chat);
+    let modes: Vec<_> = provider
+        .updates
+        .lock()
+        .await
+        .iter()
+        .map(|(_, mode)| *mode)
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            GoslingMode::Auto,
+            GoslingMode::SmartApprove,
+            GoslingMode::Chat
+        ]
+    );
+    assert!(agent.provider().await.is_ok());
+
+    // Cancellation while the provider has the request must leave the
+    // persisted choice intact and no unconfirmed provider attached.
+    tokio::select! {
+        _ = started.notified() => {},
+        result = agent.update_gosling_mode(GoslingMode::SmartApprove, &session.id) => {
+            panic!("provider should have pending mode change: {result:?}");
+        }
+    }
+    assert!(agent.provider().await.is_err());
+    assert_eq!(agent.gosling_mode().await, GoslingMode::Chat);
+    assert_eq!(
+        sessions.get_session(&session.id, false).await?.gosling_mode,
+        GoslingMode::Chat
     );
     Ok(())
 }
@@ -2263,8 +2364,10 @@ async fn already_cancelled_reply_does_not_persist_a_user_message() -> Result<()>
     Ok(())
 }
 
+#[test_case::test_case(false; "successful result")]
+#[test_case::test_case(true; "cancellation while waiting")]
 #[tokio::test]
-async fn frontend_tool_execution_uses_the_durable_operation_ledger() -> Result<()> {
+async fn frontend_tool_execution_uses_the_durable_operation_ledger(cancel: bool) -> Result<()> {
     let temp_dir = tempfile::tempdir()?;
     let session_manager = Arc::new(SessionManager::new(temp_dir.path().join("data")));
     let permission_manager = Arc::new(PermissionManager::new(temp_dir.path().join("config")));
@@ -2310,6 +2413,31 @@ async fn frontend_tool_execution_uses_the_durable_operation_ledger() -> Result<(
             ),
         },
     );
+    if cancel {
+        let mut response = Message::user().with_generated_id();
+        let token = CancellationToken::new();
+        let mut stream = agent.handle_frontend_tool_request(
+            &request,
+            &mut response,
+            Some(token.clone()),
+            &session,
+            &crate::session::InteractionPolicy::Normal,
+        );
+        assert!(stream.next().await.transpose()?.is_some());
+        token.cancel();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+                .await?
+                .is_none()
+        );
+        drop(stream);
+        let _ = session_manager.recover_tool_operations(&session.id).await?;
+        let operations = session_manager
+            .handoff_tool_operations(&session.id, 1)
+            .await?;
+        assert_eq!(operations[0].state, "in_doubt");
+        return Ok(());
+    }
     let terminal_result = Ok(CallToolResult::success(vec![Content::text("saved")]));
     agent
         .handle_tool_result(request.id.clone(), terminal_result.clone())
@@ -2320,6 +2448,7 @@ async fn frontend_tool_execution_uses_the_durable_operation_ledger() -> Result<(
         .handle_frontend_tool_request(
             &request,
             &mut response,
+            None,
             &session,
             &crate::session::InteractionPolicy::Normal,
         )
@@ -2400,7 +2529,7 @@ async fn planning_frontend_call_is_denied_before_request_and_ledger() -> Result<
     let mut response = Message::user().with_generated_id();
 
     let events = agent
-        .handle_frontend_tool_request(&request, &mut response, &session, &interaction_policy)
+        .handle_frontend_tool_request(&request, &mut response, None, &session, &interaction_policy)
         .try_collect::<Vec<_>>()
         .await?;
 
@@ -2875,6 +3004,57 @@ async fn only_a_revoked_lease_stops_the_turn_from_inside_the_reply() {
     let turn_without_caller = CancellationToken::new();
     turn_without_caller.cancel();
     assert!(wait(&turn_without_caller, None).await);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_while_pre_tool_hook_is_running_completes_the_ledger_without_dispatch(
+) -> Result<()> {
+    let env = PreToolHookTestEnv::new("echo invoked >> \"$PLUGIN_ROOT/hook.log\"\nsleep 30\n")?;
+    let sessions = Arc::new(SessionManager::new(env.data_dir()));
+    let mut agent = Agent::with_config(AgentConfig::new(
+        sessions.clone(),
+        Arc::new(PermissionManager::new(
+            env.temp_dir.path().join("permissions"),
+        )),
+        GoslingMode::Auto,
+        true,
+        GoslingPlatform::GoslingCli,
+    ));
+    agent.set_hook_manager_for_test(env.hook_manager());
+    let session = sessions
+        .create_session(
+            env.temp_dir.path().to_path_buf(),
+            "cancel hook".into(),
+            SessionType::Hidden,
+            GoslingMode::Auto,
+        )
+        .await?;
+    let token = CancellationToken::new();
+    let call = agent.dispatch_tool_call(
+        CallToolRequestParams::new("inspect"),
+        "cancel-before-effect".into(),
+        Some(token.clone()),
+        &session,
+    );
+    let cancel = async {
+        while env.hook_invocations() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        token.cancel();
+    };
+    let ((_, result), ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(call, cancel)
+    })
+    .await?;
+    assert!(result
+        .err()
+        .unwrap()
+        .message
+        .contains("cancelled before dispatch"));
+    let operations = sessions.handoff_tool_operations(&session.id, 1).await?;
+    assert_eq!(operations[0].state, "completed");
+    Ok(())
 }
 
 #[tokio::test]
@@ -3426,14 +3606,15 @@ async fn planning_turn_suppresses_session_prompt_steer_and_stop_hooks() -> Resul
     agent
         .emit_steer_prompt_hook(&session.id, &Message::user().with_text("steer"))
         .await;
-    agent
+    let dispatcher = agent.tool_dispatcher();
+    dispatcher
         .emit_pre_tool_extended_hooks(
             "developer__shell",
             Some(&serde_json::json!({"command": "echo test"})),
             &session,
         )
         .await;
-    let deferred = agent.with_post_tool_hook(
+    let deferred = dispatcher.with_post_tool_hook(
         ToolCallResult::from(Ok(CallToolResult::success(vec![]))),
         &CallToolRequestParams::new("developer__shell")
             .with_arguments(rmcp::object!({"command": "echo test"})),

@@ -793,6 +793,7 @@ mod tests {
         let config_file = NamedTempFile::new().unwrap();
         let secrets_file = NamedTempFile::new().unwrap();
         std::fs::write(config_file.path(), content).unwrap();
+        std::fs::write(secrets_file.path(), "{}\n").unwrap();
         let config =
             Config::new_with_file_secrets(config_file.path(), secrets_file.path()).unwrap();
         (config, config_file, secrets_file)

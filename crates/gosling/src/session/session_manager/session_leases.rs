@@ -55,6 +55,27 @@ pub(crate) struct SessionTurnLease {
 }
 
 impl SessionTurnLease {
+    /// A spawned tool must keep the writer fence even though it does not
+    /// own or extend the parent turn's lease.
+    pub(crate) fn bind_current_future<F: Future>(future: F) -> impl Future<Output = F::Output> {
+        let owner = TURN_WRITE_OWNER.try_with(Arc::clone).ok();
+        async move {
+            match owner {
+                Some(owner) => TURN_WRITE_OWNER.scope(owner, future).await,
+                None => future.await,
+            }
+        }
+    }
+
+    #[cfg(feature = "code-mode")]
+    pub(crate) fn bind_current<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let owner = TURN_WRITE_OWNER.try_with(Arc::clone).ok();
+        move || match owner {
+            Some(owner) => TURN_WRITE_OWNER.sync_scope(owner, work),
+            None => work(),
+        }
+    }
+
     pub(crate) async fn scope<T>(&self, operation: impl Future<Output = T>) -> T {
         TURN_WRITE_OWNER
             .scope(Arc::clone(&self.owner), operation)
@@ -84,7 +105,6 @@ impl SessionTurnLease {
         .await
     }
 
-    #[cfg(test)]
     pub(crate) async fn release(mut self) -> Result<()> {
         self.heartbeat_cancel.cancel();
         self.storage

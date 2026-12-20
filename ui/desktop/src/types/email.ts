@@ -31,7 +31,7 @@ export interface EmailActivity {
   subject: string;
   status: string;
   at: string;
-  draft: { recipient: string; text: string } | null;
+  draft: { recipient: string; subject: string; text: string; digest: string } | null;
   localBody: string | null;
   localFolder: string | null;
   taskRequest?: boolean;
@@ -71,7 +71,8 @@ export interface EmailSnapshot {
 export type EmailRequest =
   | { op: 'status' | 'test' | 'poll' }
   | { op: 'enable' | 'pause' | 'disconnect' | 'forget' | 'reset'; revision: number }
-  | { op: 'send' | 'restore' | 'discard' | 'retryResearch'; id: string; revision: number }
+  | { op: 'send'; id: string; revision: number }
+  | { op: 'restore' | 'discard' | 'retryResearch'; id: string; revision: number }
   | {
       op: 'save';
       revision: number;

@@ -917,7 +917,6 @@ where
             };
 
             if data_line == "[DONE]" {
-                saw_completion = true;
                 break 'outer;
             }
 
@@ -1073,6 +1072,21 @@ mod tests {
     use futures::StreamExt;
     use rmcp::model::CallToolRequestParams;
     use rmcp::object;
+
+    #[tokio::test]
+    async fn done_without_response_completed_does_not_release_tools() {
+        let lines = [
+            r#"data: {"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"type":"function_call","call_id":"call_abc","name":"read","arguments":"{}"}}"#,
+            "data: [DONE]",
+        ];
+        let stream = tokio_stream::iter(lines.map(|line| Ok(line.to_owned())));
+        let mut messages = std::pin::pin!(responses_api_to_streaming_message(stream));
+        let error = messages.next().await.unwrap().unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::NetworkError(_))
+        ));
+    }
 
     #[tokio::test]
     async fn test_responses_stream_ignores_keepalive_event() -> anyhow::Result<()> {

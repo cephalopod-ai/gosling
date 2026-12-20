@@ -4,11 +4,103 @@
 //! Clients: provider restoration, fallback, and mode behavior remain stable.
 
 use super::*;
+use gosling_sdk_types::session_handoff::{SessionHandoffSnapshotV1Dto, SessionHandoffStatusDto};
+
+struct HandoffActivation {
+    manager: Arc<SessionManager>,
+    snapshot_id: Option<String>,
+}
+
+impl HandoffActivation {
+    async fn begin(
+        manager: &Arc<SessionManager>,
+        snapshot_id: &str,
+    ) -> Result<(Self, SessionHandoffSnapshotV1Dto)> {
+        let mut guard = Self {
+            manager: manager.clone(),
+            snapshot_id: Some(snapshot_id.to_owned()),
+        };
+        match manager
+            .update_handoff_status(snapshot_id, SessionHandoffStatusDto::Activating, None)
+            .await
+        {
+            Ok(snapshot) => Ok((guard, snapshot)),
+            Err(error) => {
+                guard.disarm();
+                Err(error)
+            }
+        }
+    }
+
+    async fn fail(&mut self, message: &str) {
+        let Some(id) = &self.snapshot_id else { return };
+        if self
+            .manager
+            .update_handoff_status(id, SessionHandoffStatusDto::Failed, Some(message))
+            .await
+            .is_ok()
+        {
+            self.disarm();
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.snapshot_id = None;
+    }
+}
+
+impl Drop for HandoffActivation {
+    fn drop(&mut self) {
+        // A cancelled transition leaves the process alive. Startup's owner
+        // check alone cannot distinguish that from a running provider RPC.
+        let Some(id) = self.snapshot_id.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let manager = self.manager.clone();
+            runtime.spawn(async move {
+                // A commit or explicit failure may have won the race. The
+                // storage transition guard rejects a second terminal status.
+                let _ = manager
+                    .update_handoff_status(
+                        &id,
+                        SessionHandoffStatusDto::Failed,
+                        Some("Provider activation was interrupted"),
+                    )
+                    .await;
+            });
+        }
+    }
+}
 
 /// Bounds the whole acknowledgement turn, not just model latency: a CLI-backed
 /// target cold-starts its process and runs the user's own prompt hooks (each
 /// capped by the CLI, commonly at 30s) before the model sees the checkpoint.
 const HANDOFF_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(120);
+const PROVIDER_MODE_UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn request_provider_mode(
+    provider: &Arc<dyn Provider>,
+    session_id: &str,
+    mode: GoslingMode,
+) -> Result<()> {
+    tokio::time::timeout(
+        PROVIDER_MODE_UPDATE_TIMEOUT,
+        provider.update_mode(session_id, mode),
+    )
+    .await
+    .map_err(|_| anyhow!("Provider mode update timed out"))?
+    .map_err(|error| anyhow!("Provider rejected mode update: {error}"))
+}
+
+async fn await_native_handoff(
+    delivery: impl Future<Output = Result<crate::providers::base::NativeHandoffReceipt, ProviderError>>,
+    timeout: Duration,
+) -> Result<crate::providers::base::NativeHandoffReceipt, ProviderError> {
+    tokio::time::timeout(timeout, delivery).await.map_err(|_| {
+        ProviderError::RequestFailed(format!("Native handoff timed out after {timeout:?}"))
+    })?
+}
 
 async fn deliver_bootstrap_handoff(
     candidate: &Arc<dyn Provider>,
@@ -143,9 +235,7 @@ impl Agent {
         confirm_new_context: bool,
         account: Option<crate::authentication::AccountChange>,
     ) -> Result<gosling_sdk_types::session_handoff::SessionHandoffSnapshotV1Dto> {
-        use gosling_sdk_types::session_handoff::{
-            SessionContinuityClassDto, SessionHandoffStatusDto,
-        };
+        use gosling_sdk_types::session_handoff::SessionContinuityClassDto;
 
         let _transition = self.state_transition.lock().await;
         let session = self
@@ -212,26 +302,19 @@ impl Agent {
                 || confirm_new_context,
             "The selected provider supports new context only; explicit confirmation is required"
         );
+        let previous_provider = self.provider().await?;
         let snapshot = self
             .config
             .session_manager
             .prepare_handoff_snapshot(snapshot, expected_current_generation)
             .await?;
-        let mut snapshot = self
-            .config
-            .session_manager
-            .update_handoff_status(
-                &snapshot.snapshot_id,
-                SessionHandoffStatusDto::Activating,
-                None,
-            )
-            .await?;
+        let (mut activation, mut snapshot) =
+            HandoffActivation::begin(&self.config.session_manager, &snapshot.snapshot_id).await?;
 
         let extensions = EnabledExtensionsState::extensions_or_default(
             Some(&session.extension_data),
             Config::global(),
         );
-        let previous_provider = self.provider().await?;
         let reuses_provider = account.is_none()
             && previous_provider.get_name() == target_provider_name
             && target_entry.capabilities().in_place_model_change
@@ -245,15 +328,7 @@ impl Agent {
             {
                 Ok(candidate) => candidate,
                 Err(error) => {
-                    let _ = self
-                        .config
-                        .session_manager
-                        .update_handoff_status(
-                            &snapshot.snapshot_id,
-                            SessionHandoffStatusDto::Failed,
-                            Some(&error.to_string()),
-                        )
-                        .await;
+                    activation.fail(&error.to_string()).await;
                     return Err(error);
                 }
             }
@@ -262,15 +337,7 @@ impl Agent {
         if !reuses_provider {
             if let Err(error) = candidate.update_mode(session_id, mode).await {
                 let message = format!("Provider rejected mode update: {error}");
-                let _ = self
-                    .config
-                    .session_manager
-                    .update_handoff_status(
-                        &snapshot.snapshot_id,
-                        SessionHandoffStatusDto::Failed,
-                        Some(&message),
-                    )
-                    .await;
+                activation.fail(&message).await;
                 anyhow::bail!(message);
             }
         }
@@ -289,9 +356,11 @@ impl Agent {
         };
         if let Some(native_kind) = native_kind {
             let snapshot_json = serde_json::to_string(&snapshot)?;
-            match candidate
-                .deliver_native_handoff(native_kind, session_id, &snapshot_json)
-                .await
+            match await_native_handoff(
+                candidate.deliver_native_handoff(native_kind, session_id, &snapshot_json),
+                HANDOFF_ACKNOWLEDGEMENT_TIMEOUT,
+            )
+            .await
             {
                 Ok(receipt) => {
                     let provider_session_id = receipt
@@ -303,15 +372,7 @@ impl Agent {
                     if provider_session_id.is_none() && !acknowledged {
                         let message =
                             "Native handoff returned no provider session identity or acknowledgement";
-                        let _ = self
-                            .config
-                            .session_manager
-                            .update_handoff_status(
-                                &snapshot.snapshot_id,
-                                SessionHandoffStatusDto::Failed,
-                                Some(message),
-                            )
-                            .await;
+                        activation.fail(message).await;
                         anyhow::bail!(message);
                     }
                     snapshot.target.provider_session_id = provider_session_id;
@@ -351,15 +412,7 @@ impl Agent {
                         let message = format!(
                             "Native handoff failed ({error}); bootstrap fallback failed: {bootstrap_error}"
                         );
-                        let _ = self
-                            .config
-                            .session_manager
-                            .update_handoff_status(
-                                &snapshot.snapshot_id,
-                                SessionHandoffStatusDto::Failed,
-                                Some(&message),
-                            )
-                            .await;
+                        activation.fail(&message).await;
                         anyhow::bail!(message);
                     }
                     self.config
@@ -369,15 +422,7 @@ impl Agent {
                 }
                 Err(error) => {
                     let message = format!("Native handoff failed: {error}");
-                    let _ = self
-                        .config
-                        .session_manager
-                        .update_handoff_status(
-                            &snapshot.snapshot_id,
-                            SessionHandoffStatusDto::Failed,
-                            Some(&message),
-                        )
-                        .await;
+                    activation.fail(&message).await;
                     anyhow::bail!(message);
                 }
             }
@@ -387,15 +432,7 @@ impl Agent {
                     .await
             {
                 let message = error.to_string();
-                let _ = self
-                    .config
-                    .session_manager
-                    .update_handoff_status(
-                        &snapshot.snapshot_id,
-                        SessionHandoffStatusDto::Failed,
-                        Some(&message),
-                    )
-                    .await;
+                activation.fail(&message).await;
                 return Err(error);
             }
             self.config
@@ -419,18 +456,11 @@ impl Agent {
         {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                let _ = self
-                    .config
-                    .session_manager
-                    .update_handoff_status(
-                        &snapshot.snapshot_id,
-                        SessionHandoffStatusDto::Failed,
-                        Some(&error.to_string()),
-                    )
-                    .await;
+                activation.fail(&error.to_string()).await;
                 return Err(error);
             }
         };
+        activation.disarm();
         *current_provider = Some(candidate);
         *self.current_gosling_mode.lock().await = mode;
         let _ = self.gosling_mode_changes.send(mode);
@@ -501,51 +531,50 @@ impl Agent {
     }
 
     pub async fn update_gosling_mode(&self, mode: GoslingMode, session_id: &str) -> Result<()> {
-        // Clone the Arc out and drop the guard before awaiting: holding the
-        // lock across update_mode's round-trip to the provider (which can
-        // be an external subprocess for ACP-backed providers, with no
-        // timeout) would stall every other task that needs self.provider,
-        // including the main reply loop, for as long as that hangs.
         let _transition = self.state_transition.lock().await;
         let mut current_mode = self.current_gosling_mode.lock().await;
-        let previous_mode = *current_mode;
-        self.config
-            .session_manager
-            .clone()
-            .update(session_id)
-            .gosling_mode(mode)
-            .apply()
-            .await
-            .context("Failed to persist gosling_mode to session")?;
-
+        let manager = &self.config.session_manager;
         let provider = self.provider.lock().await.clone();
         if let Some(provider) = provider {
-            if let Err(error) = provider.update_mode(session_id, mode).await {
-                let provider_rollback = provider.update_mode(session_id, previous_mode).await;
-                let rollback = self
-                    .config
-                    .session_manager
-                    .clone()
-                    .update(session_id)
-                    .gosling_mode(previous_mode)
+            let update = manager.prepare_mode_update(session_id, mode).await?;
+            // The provider may have accepted the RPC even if the caller is
+            // cancelled. Keep it unavailable until the stored mode agrees.
+            *self.provider.lock().await = None;
+            *current_mode = GoslingMode::Chat;
+            let result = async {
+                request_provider_mode(&provider, session_id, mode).await?;
+                update
                     .apply()
-                    .await;
-                let mut rollback_errors = Vec::new();
-                if let Err(provider_rollback) = provider_rollback {
-                    rollback_errors.push(format!("provider: {provider_rollback}"));
-                }
-                if let Err(rollback_error) = rollback {
-                    rollback_errors.push(format!("session: {rollback_error}"));
-                }
-                let rollback_detail = if rollback_errors.is_empty() {
-                    String::new()
-                } else {
-                    format!("; rollback errors: {}", rollback_errors.join("; "))
-                };
-                return Err(anyhow::anyhow!(
-                    "Provider rejected mode update: {error}{rollback_detail}"
-                ));
+                    .await
+                    .context("Failed to persist gosling_mode to session")
             }
+            .await;
+            if let Err(error) = result {
+                let stored = manager
+                    .get_session(session_id, false)
+                    .await
+                    .with_context(|| {
+                        format!("{error}. Unable to confirm the stored mode. Reload this session.")
+                    })?;
+                request_provider_mode(&provider, session_id, stored.gosling_mode)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "{error}. Provider rollback failed. Reload this session to reconnect."
+                        )
+                    })?;
+                *self.provider.lock().await = Some(provider);
+                *current_mode = stored.gosling_mode;
+                let _ = self.gosling_mode_changes.send(*current_mode);
+                return Err(error);
+            }
+            *self.provider.lock().await = Some(provider);
+        } else {
+            manager
+                .update(session_id)
+                .gosling_mode(mode)
+                .apply()
+                .await?;
         }
 
         *current_mode = mode;
@@ -605,9 +634,17 @@ impl Agent {
     /// This is used when resuming a session to restore the provider state
     /// Returns true if the session's provider was replaced with a fallback.
     pub async fn restore_provider_from_session(&self, session: &Session) -> Result<bool> {
+        self.restore_provider_with_fallback(session, true).await
+    }
+
+    pub(crate) async fn restore_provider_with_fallback(
+        &self,
+        session: &Session,
+        allow_fallback: bool,
+    ) -> Result<bool> {
         use crate::providers::base::ContextOwnership;
         use gosling_sdk_types::session_handoff::{
-            SessionContinuityClassDto, SessionHandoffStatusDto, SessionHandoffTriggerDto,
+            SessionContinuityClassDto, SessionHandoffTriggerDto,
         };
 
         let _transition = self.state_transition.lock().await;
@@ -665,6 +702,10 @@ impl Agent {
         let (provider, active_provider_name, active_model_config, provider_changed) =
             match primary_result {
                 Some(Ok(p)) => (p, provider_name.clone(), model_config, false),
+                Some(Err(error)) if !allow_fallback => return Err(error),
+                None if !allow_fallback => {
+                    anyhow::bail!("Managed provider '{provider_name}' is no longer available");
+                }
                 Some(Err(error))
                     if crate::session::client_tool_policy::is_bounded(session)
                         || session.credential_profile_id.is_some()
@@ -776,30 +817,16 @@ impl Agent {
                 .session_manager
                 .prepare_handoff_snapshot(snapshot, None)
                 .await?;
-            let snapshot = self
-                .config
-                .session_manager
-                .update_handoff_status(
-                    &snapshot.snapshot_id,
-                    SessionHandoffStatusDto::Activating,
-                    None,
-                )
-                .await?;
+            let (mut activation, snapshot) =
+                HandoffActivation::begin(&self.config.session_manager, &snapshot.snapshot_id)
+                    .await?;
 
             if let Err(error) = provider
                 .update_mode(&session.id, session.gosling_mode)
                 .await
             {
                 let message = format!("Provider rejected mode update: {error}");
-                let _ = self
-                    .config
-                    .session_manager
-                    .update_handoff_status(
-                        &snapshot.snapshot_id,
-                        SessionHandoffStatusDto::Failed,
-                        Some(&message),
-                    )
-                    .await;
+                activation.fail(&message).await;
                 anyhow::bail!(message);
             }
 
@@ -814,18 +841,11 @@ impl Agent {
                 )
                 .await
             {
-                let _ = self
-                    .config
-                    .session_manager
-                    .update_handoff_status(
-                        &snapshot.snapshot_id,
-                        SessionHandoffStatusDto::Failed,
-                        Some(&error.to_string()),
-                    )
-                    .await;
+                activation.fail(&error.to_string()).await;
                 return Err(error);
             }
 
+            activation.disarm();
             *self.provider.lock().await = Some(provider);
             *self.current_gosling_mode.lock().await = session.gosling_mode;
             let _ = self.gosling_mode_changes.send(session.gosling_mode);
@@ -1107,5 +1127,69 @@ impl Agent {
             .await?;
         *self.provider.lock().await = candidate;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn interrupted_handoff_marks_a_dropped_activation_failed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
+        let session = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "handoff".into(),
+                SessionType::User,
+                GoslingMode::Approve,
+            )
+            .await?;
+        let snapshot = crate::session::handoff::SessionHandoffBuilder::new(&manager)
+            .build(
+                &session.id,
+                "test",
+                "test",
+                128_000,
+                crate::providers::base::ProviderCapabilities::gosling_managed(),
+                gosling_sdk_types::session_handoff::SessionHandoffTriggerDto::UserRequestedSwitch,
+            )
+            .await?;
+        let prepared = manager.prepare_handoff_snapshot(snapshot, None).await?;
+        let (guard, _) = HandoffActivation::begin(&manager, &prepared.snapshot_id).await?;
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let latest = manager
+                    .latest_handoff_snapshot(&session.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if latest.status == SessionHandoffStatusDto::Failed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_handoff_timeout_enters_the_delivery_error_path() {
+        let timeout = Duration::from_millis(1);
+        let failure = await_native_handoff(std::future::pending(), timeout)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failure, ProviderError::RequestFailed(message) if message.contains("timed out"))
+        );
+        let receipt = crate::providers::base::NativeHandoffReceipt {
+            provider_session_id: Some("confirmed".into()),
+            acknowledgement: None,
+        };
+        let result = await_native_handoff(std::future::ready(Ok(receipt.clone())), timeout).await;
+        assert_eq!(result.unwrap(), receipt);
     }
 }

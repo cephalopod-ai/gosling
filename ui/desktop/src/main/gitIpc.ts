@@ -17,7 +17,7 @@ function listGitWorktreeDirs(dir: string): Promise<string[]> {
 
     execFile(
       'git',
-      ['-C', dir, 'worktree', 'list', '--porcelain'],
+      gitArgs(dir, ['worktree', 'list', '--porcelain']),
       { timeout: 3000 },
       (error, stdout) => {
         if (error) {
@@ -39,7 +39,19 @@ function listGitWorktreeDirs(dir: string): Promise<string[]> {
 }
 
 export function gitArgs(dir: string, args: string[]): string[] {
-  return ['-c', 'safe.bareRepository=explicit', '-c', 'core.fsmonitor=false', '-C', dir, ...args];
+  return [
+    '-c',
+    'safe.bareRepository=explicit',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'protocol.ext.allow=never',
+    '-C',
+    dir,
+    ...args,
+  ];
 }
 
 function runGit(dir: string, args: string[], timeout = 3000): Promise<string> {

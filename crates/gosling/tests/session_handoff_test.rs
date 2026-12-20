@@ -282,6 +282,79 @@ async fn pronoun_request_retains_the_latest_assistant_antecedent() {
 }
 
 #[tokio::test]
+async fn handoff_creation_rechecks_source_and_cross_provider_authority() {
+    use gosling::authentication::AuthenticationSettings;
+
+    let temp = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(temp.path().to_path_buf());
+    let id = source_session(&manager).await;
+    manager
+        .add_message(&id, &Message::user().with_text("initial"))
+        .await
+        .unwrap();
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &id,
+            "other",
+            "model",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::SessionFork,
+        )
+        .await
+        .unwrap();
+    let create = || {
+        manager.create_handoff_session(
+            &id,
+            "target".into(),
+            "other".into(),
+            ModelConfig::new("model"),
+            snapshot.clone(),
+        )
+    };
+    manager
+        .set_authentication_profile(&id, Some("pinned"), Some("Work"), &Default::default())
+        .await
+        .unwrap();
+    assert!(create()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("credentials"));
+    manager
+        .set_authentication_profile(
+            &id,
+            None,
+            None,
+            &AuthenticationSettings {
+                provider_disconnected: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(create()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("credentials"));
+
+    manager
+        .set_authentication_profile(&id, None, None, &Default::default())
+        .await
+        .unwrap();
+    manager
+        .add_message(&id, &Message::assistant().with_text("new turn"))
+        .await
+        .unwrap();
+    assert!(create()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("session changed"));
+}
+
+#[tokio::test]
 async fn handoff_creation_commits_new_session_and_active_checkpoint_together() {
     let temp_dir = tempfile::tempdir().unwrap();
     let manager = SessionManager::new(temp_dir.path().to_path_buf());
@@ -356,6 +429,66 @@ async fn handoff_creation_commits_new_session_and_active_checkpoint_together() {
         conversation.messages()[0].content.first(),
         Some(MessageContent::Text(_))
     ));
+}
+
+#[tokio::test]
+async fn interrupted_handoff_recovery_requires_a_dead_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(temp.path().to_path_buf());
+    let id = source_session(&manager).await;
+    let snapshot = SessionHandoffBuilder::new(&manager)
+        .build(
+            &id,
+            "openai",
+            "gpt-4o",
+            128_000,
+            ProviderCapabilities::gosling_managed(),
+            SessionHandoffTriggerDto::UserRequestedSwitch,
+        )
+        .await
+        .unwrap();
+    let prepared = manager
+        .prepare_handoff_snapshot(snapshot, None)
+        .await
+        .unwrap();
+    let activating = manager
+        .update_handoff_status(
+            &prepared.snapshot_id,
+            SessionHandoffStatusDto::Activating,
+            None,
+        )
+        .await
+        .unwrap();
+    manager.update_handoff_snapshot(&activating).await.unwrap();
+    manager
+        .acknowledge_handoff_snapshot(&prepared.snapshot_id)
+        .await
+        .unwrap();
+    let peer = SessionManager::new(temp.path().to_path_buf());
+    peer.close_interrupted_turn(&id).await.unwrap();
+    assert_eq!(
+        peer.latest_handoff_snapshot(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        SessionHandoffStatusDto::Activating
+    );
+
+    let url = format!(
+        "sqlite://{}",
+        temp.path().join("sessions/sessions.db").display()
+    );
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let updated = sqlx::query(
+        "UPDATE session_handoff_snapshots SET snapshot_json = json_set(snapshot_json, '$._activationOwnerPid', ?)
+         WHERE snapshot_id = ? AND json_extract(snapshot_json, '$._activationOwnerPid') = ?",
+    ).bind(i32::MAX).bind(&prepared.snapshot_id).bind(i64::from(std::process::id())).execute(&pool).await.unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    peer.close_interrupted_turn(&id).await.unwrap();
+    let failed = manager.latest_handoff_snapshot(&id).await.unwrap().unwrap();
+    assert_eq!(failed.status, SessionHandoffStatusDto::Failed);
+    assert!(failed.failure.unwrap().contains("interrupted"));
 }
 
 #[tokio::test]

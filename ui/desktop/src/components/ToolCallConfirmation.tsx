@@ -24,7 +24,17 @@ function formatToolName(fullName: string): string {
 // title (see `summarize_tool_call` in crates/gosling/src/acp/server.rs), so
 // the approval prompt shows the same "what is this actually doing" detail
 // instead of a bare tool name.
-const DETAIL_ARG_KEYS = ['path', 'file', 'command', 'query', 'url', 'uri', 'name', 'pattern', 'source'];
+const DETAIL_ARG_KEYS = [
+  'path',
+  'file',
+  'command',
+  'query',
+  'url',
+  'uri',
+  'name',
+  'pattern',
+  'source',
+];
 // Upper bound on what the approval prompt will render. Generous on purpose:
 // this is the text the operator is being asked to approve, so it should be cut
 // only to stop a pathological payload from taking over the window.
@@ -76,6 +86,11 @@ export default function ToolConfirmation({
             ? intl.formatMessage(i18n.allowToolCallWithName, { toolName: displayName })
             : intl.formatMessage(i18n.goslingWouldLikeToCallWithName, { toolName: displayName })}
         </div>
+        {prompt && (
+          <div className="py-2 text-sm text-amber-600 dark:text-amber-400 whitespace-pre-wrap break-words">
+            {prompt}
+          </div>
+        )}
         {detail && (
           <pre className="text-sm text-text-secondary mt-0.5 font-mono whitespace-pre-wrap break-words max-h-48 overflow-auto">
             {detail}

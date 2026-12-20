@@ -1,11 +1,22 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use ignore::WalkBuilder;
 use rmcp::model::{CallToolResult, Content};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
+
+const MAX_ENTRIES: usize = 4096;
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 16 * MAX_FILE_BYTES;
+const MAX_DEPTH: usize = 64;
+
+pub(super) fn cancelled() -> CallToolResult {
+    CallToolResult::error(vec![Content::text("Tree traversal cancelled")])
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TreeParams {
@@ -27,10 +38,19 @@ impl TreeTool {
 
     pub fn tree(&self, params: TreeParams) -> CallToolResult {
         let root = PathBuf::from(&params.path);
-        self.tree_at(root, params.depth)
+        self.tree_at(root, params.depth, &CancellationToken::new())
     }
 
     pub fn tree_with_cwd(&self, params: TreeParams, working_dir: Option<&Path>) -> CallToolResult {
+        self.tree_with_cancellation(params, working_dir, &CancellationToken::new())
+    }
+
+    pub(super) fn tree_with_cancellation(
+        &self,
+        params: TreeParams,
+        working_dir: Option<&Path>,
+        cancel: &CancellationToken,
+    ) -> CallToolResult {
         let path = PathBuf::from(&params.path);
         let root = if path.is_absolute() {
             path
@@ -41,10 +61,13 @@ impl TreeTool {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(path)
         };
-        self.tree_at(root, params.depth)
+        self.tree_at(root, params.depth, cancel)
     }
 
-    fn tree_at(&self, root: PathBuf, depth: u32) -> CallToolResult {
+    fn tree_at(&self, root: PathBuf, depth: u32, cancel: &CancellationToken) -> CallToolResult {
+        if cancel.is_cancelled() {
+            return cancelled();
+        }
         if !root.exists() {
             return CallToolResult::error(vec![Content::text(format!(
                 "Path does not exist: {}",
@@ -62,17 +85,22 @@ impl TreeTool {
         }
 
         let max_depth = if depth == 0 {
-            None
+            usize::MAX
         } else {
-            Some(depth as usize)
+            (depth as usize).saturating_add(1)
         };
-
-        let mut tree = collect_tree(&root, max_depth);
+        let (mut tree, truncated) =
+            collect_tree(&root, max_depth, cancel, MAX_ENTRIES, MAX_TOTAL_BYTES);
+        if cancel.is_cancelled() {
+            return cancelled();
+        }
         tree.compute_total_lines();
 
         let mut output = String::new();
         tree.render_into(0, &mut output);
-        if output.is_empty() {
+        if truncated {
+            output.push_str("Partial tree: entry, depth or byte limit reached. Counts exclude skipped files. Try a narrower path.");
+        } else if output.is_empty() {
             output.push_str("(empty directory)");
         }
 
@@ -150,7 +178,13 @@ impl DirectoryNode {
     }
 }
 
-fn collect_tree(root: &Path, max_depth: Option<usize>) -> DirectoryNode {
+fn collect_tree(
+    root: &Path,
+    max_depth: usize,
+    cancel: &CancellationToken,
+    max_entries: usize,
+    mut remaining_bytes: u64,
+) -> (DirectoryNode, bool) {
     let mut builder = WalkBuilder::new(root);
     builder.git_ignore(true);
     builder.git_exclude(true);
@@ -159,12 +193,15 @@ fn collect_tree(root: &Path, max_depth: Option<usize>) -> DirectoryNode {
     builder.ignore(true);
     builder.hidden(true);
 
-    if let Some(depth) = max_depth {
-        builder.max_depth(Some(depth + 1));
-    }
-
+    builder.max_depth(Some(max_depth.min(MAX_DEPTH)));
     let mut tree = DirectoryNode::default();
-    for entry in builder.build().flatten() {
+    let mut truncated = false;
+    for (index, entry) in builder.build().enumerate() {
+        if cancel.is_cancelled() || index > max_entries {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
         let path = entry.path();
         if path == root {
             continue;
@@ -181,13 +218,17 @@ fn collect_tree(root: &Path, max_depth: Option<usize>) -> DirectoryNode {
         };
 
         if entry.file_type().is_some_and(|t| t.is_dir()) {
+            truncated |= entry.depth() == MAX_DEPTH && max_depth > MAX_DEPTH;
             tree.insert_dir(&components);
         } else if entry.file_type().is_some_and(|t| t.is_file()) {
-            tree.insert_file(&components, count_file_lines(path));
+            match count_file_lines(path, &mut remaining_bytes) {
+                Some(lines) => tree.insert_file(&components, lines),
+                None => truncated = true,
+            }
         }
     }
 
-    tree
+    (tree, truncated)
 }
 
 fn relative_components(path: &Path) -> Option<Vec<String>> {
@@ -206,11 +247,21 @@ fn relative_components(path: &Path) -> Option<Vec<String>> {
     }
 }
 
-fn count_file_lines(path: &Path) -> usize {
-    match fs::read_to_string(path) {
-        Ok(content) => content.lines().count(),
-        Err(_) => 0,
+fn count_file_lines(path: &Path, remaining: &mut u64) -> Option<usize> {
+    let limit = (*remaining).min(MAX_FILE_BYTES);
+    let file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > limit {
+        return None;
     }
+    let mut content = Vec::new();
+    let read = file.take(limit).read_to_end(&mut content);
+    *remaining -= content.len() as u64;
+    read.ok()?;
+    if content.len() as u64 != len {
+        return None;
+    }
+    Some(std::str::from_utf8(&content).map_or(0, |text| text.lines().count()))
 }
 
 fn format_lines(lines: usize) -> String {
@@ -242,6 +293,28 @@ mod tests {
         fs::write(dir.path().join("src/lib.rs"), "pub fn lib() {}\n").unwrap();
         fs::write(dir.path().join("tests/test.rs"), "#[test]\nfn t() {}\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn tree_reports_partial_results_for_large_or_excess_files() {
+        let dir = setup_tree();
+        let cancel = CancellationToken::new();
+        let (_, truncated) = collect_tree(dir.path(), 2, &cancel, 1, MAX_TOTAL_BYTES);
+        assert!(truncated);
+        let (mut tree, truncated) = collect_tree(dir.path(), 2, &cancel, MAX_ENTRIES, 1);
+        assert!(truncated);
+        assert_eq!(tree.compute_total_lines(), 0);
+        fs::File::create(dir.path().join("large.txt"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        let result = TreeTool::new().tree_at(dir.path().to_path_buf(), 0, &cancel);
+        assert!(extract_text(&result).contains("Partial tree"));
+        assert!(extract_text(&result).contains("src/  [2]"));
+        cancel.cancel();
+        let result = TreeTool::new().tree_at(dir.path().to_path_buf(), 0, &cancel);
+        assert_eq!(result.is_error, Some(true));
+        assert!(extract_text(&result).contains("cancelled"));
     }
 
     #[test]

@@ -435,7 +435,7 @@ pub struct MapMarker {
     /// Description text
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Custom popup HTML
+    /// Custom popup text with basic HTML formatting. Attributes are stripped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub popup: Option<String>,
     /// Custom marker color
@@ -1205,7 +1205,7 @@ Marker properties:
 - name: Location name
 - value: Numeric value for sizing/coloring
 - description: Description text
-- popup: Custom popup HTML
+- popup: Custom popup text with basic HTML formatting. Attributes are stripped.
 - color: Custom marker color
 - label: Custom marker label
 - useDefaultIcon: Use default Leaflet icon

@@ -55,7 +55,7 @@ impl Agent {
     /// that have no matcher (e.g. `SessionStart`, `SessionEnd`).
     #[cfg(test)]
     pub(crate) fn set_hook_manager_for_test(&mut self, hook_manager: crate::hooks::HookManager) {
-        self.hook_manager = hook_manager;
+        self.hook_manager = Arc::new(hook_manager);
     }
 
     #[cfg(test)]
@@ -281,7 +281,9 @@ impl Agent {
         }
         Ok(messages)
     }
+}
 
+impl ToolDispatcher {
     pub(super) async fn emit_pre_tool_extended_hooks(
         &self,
         tool_name: &str,
@@ -334,7 +336,7 @@ impl Agent {
         if !self.hook_manager.has_hooks(event) {
             return;
         }
-        if !hooks_allowed(&self.config.session_manager, session_id, event).await {
+        if !hooks_allowed(&self.session_manager, session_id, event).await {
             return;
         }
         let mut ctx = crate::hooks::HookContext::new(event, session_id)
@@ -351,7 +353,7 @@ impl Agent {
         session: &Session,
     ) -> ToolCallResult {
         let hook_manager = self.hook_manager.clone();
-        let session_manager = self.config.session_manager.clone();
+        let session_manager = self.session_manager.clone();
         let session_id = session.id.clone();
         let working_dir = session.working_dir.to_string_lossy().to_string();
         let tool_name = tool_call.name.to_string();

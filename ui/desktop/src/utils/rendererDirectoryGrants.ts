@@ -136,7 +136,13 @@ export class RendererDirectoryGrantRegistry {
   grantLaunchDirectory(webContentsId: number, directory: string): void {
     const root = canonicalDirectory(directory);
     // Startup's fallback working directory is not a native-picker approval of the whole home.
-    if (!isOverlyBroadRoot(root)) this.grantSelectedPath(webContentsId, root, false);
+    if (
+      !isOverlyBroadRoot(root) &&
+      !isSensitiveDirectory(root) &&
+      fs.lstatSync(directory).isDirectory()
+    ) {
+      this.grantSelectedPath(webContentsId, root, false);
+    }
   }
 
   /// Folders the user approved stay approved across restarts and windows.
@@ -155,6 +161,18 @@ export class RendererDirectoryGrantRegistry {
       return false;
     }
     return this.rootsFor(webContentsId).some((root) => containsOrEquals(root, candidate));
+  }
+
+  approvedDirectory(webContentsId: number, directory: string): string | undefined {
+    try {
+      if (!path.isAbsolute(directory) || !fs.lstatSync(directory).isDirectory()) return;
+      const root = canonicalDirectory(directory);
+      if (isOverlyBroadRoot(root) || isSensitiveDirectory(root)) return;
+      if (this.rootsFor(webContentsId).some((grant) => containsOrEquals(grant, root))) return root;
+    } catch {
+      // Missing and symlinked directories cannot confer authority on a later window.
+    }
+    return undefined;
   }
 
   clearTransient(webContentsId: number): void {

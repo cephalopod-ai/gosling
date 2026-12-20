@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { IntlTestWrapper } from '../../i18n/test-utils';
 import { SearchView } from './SearchView';
 
@@ -46,6 +46,26 @@ describe('SearchView menu listeners', () => {
   afterEach(() => {
     window.electron = originalElectron;
     ipc.removeAllListeners();
+  });
+
+  it('routes global search to the active chat when both chats stay mounted', () => {
+    const chats = (firstActive: boolean) => (
+      <>
+        <SearchView active={firstActive} placeholder="First chat" />
+        <SearchView active={!firstActive} placeholder="Second chat" />
+      </>
+    );
+    const { rerender } = render(chats(true), { wrapper: IntlTestWrapper });
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true, metaKey: true });
+    expect(screen.getByPlaceholderText('First chat')).toBeVisible();
+    expect(screen.queryByPlaceholderText('Second chat')).toBeNull();
+    rerender(chats(false));
+    for (const channel of FIND_CHANNELS) expect(ipc.listenerCount(channel)).toBe(1);
+    act(() => {
+      ipc.emit('find-command');
+    });
+    expect(screen.queryByPlaceholderText('First chat')).toBeNull();
+    expect(screen.getByPlaceholderText('Second chat')).toBeVisible();
   });
 
   it('does not grow the IPC listener count as chats mount and unmount it', () => {

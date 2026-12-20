@@ -256,9 +256,16 @@ impl ExtensionManager {
             "planning authorization cannot succeed without a fixed live host capability identity",
         );
 
-        // Nested calls have no approval route of their own, and approving the
-        // outer code run is not approval of each call it makes. Under an
-        // admitted skill's ceiling only verified read-only host tools may run.
+        if ctx.dispatch_origin == crate::agents::interaction_policy::DispatchOrigin::CodeModeNested
+        {
+            return Err(ErrorData::invalid_request(
+                "Nested tools require host inspection and a durable tool operation",
+                None,
+            )
+            .into());
+        }
+
+        // Direct calls have no approval route under an admitted skill's ceiling.
         if !crate::agents::interaction_policy::is_verified_non_mutating(&resolved.host_identity) {
             let active = self
                 .context
@@ -330,18 +337,7 @@ impl ExtensionManager {
         let resolved_tool = resolved;
         let should_hydrate_mcp_app = self.host_supports_mcp_apps();
         let read_cancellation_token = cancellation_token.clone();
-        let mut owned_ctx = ToolCallContext::new(
-            ctx.session_id.clone(),
-            ctx.working_dir.clone(),
-            ctx.tool_call_request_id.clone(),
-        );
-        if let Some(operation_id) = &ctx.tool_operation_id {
-            owned_ctx = owned_ctx.with_tool_operation_id(operation_id.clone());
-        }
-        if let Some(interaction_policy) = &ctx.interaction_policy {
-            owned_ctx = owned_ctx.with_interaction_policy(interaction_policy.clone());
-        }
-        owned_ctx = owned_ctx.with_dispatch_origin(ctx.dispatch_origin);
+        let owned_ctx = ctx.clone();
 
         let fut = async move {
             tracing::debug!(
@@ -407,27 +403,31 @@ impl ExtensionManager {
 /// poll so a tool still starts only once the batch's approval prompts are
 /// answered, and the task is aborted when the caller drops the future so
 /// cancellation behaves as before.
-async fn run_on_own_task<F>(fut: F) -> Result<CallToolResult, ErrorData>
+fn run_on_own_task<F>(fut: F) -> impl Future<Output = Result<CallToolResult, ErrorData>>
 where
     F: Future<Output = Result<CallToolResult, ErrorData>> + Send + 'static,
 {
     let session_id = crate::session_context::current_session_id();
-    let task = AbortOnDrop(tokio::spawn(
+    let fenced = crate::session::session_manager::SessionTurnLease::bind_current_future(
         crate::session_context::with_session_id(session_id, fut)
             .instrument(tracing::Span::current()),
-    ));
-    match task.await {
-        Ok(result) => result,
-        Err(join_error) if join_error.is_panic() => Err(ErrorData::new(
-            ErrorCode::INTERNAL_ERROR,
-            format!("tool task panicked: {join_error}"),
-            None,
-        )),
-        Err(_) => Err(ErrorData::new(
-            ErrorCode::INTERNAL_ERROR,
-            "tool task was cancelled before it produced a result".to_string(),
-            None,
-        )),
+    );
+    let scoped = crate::config::paths::Paths::bind_current_future(fenced);
+    async move {
+        let task = AbortOnDrop(tokio::spawn(scoped));
+        match task.await {
+            Ok(result) => result,
+            Err(join_error) if join_error.is_panic() => Err(ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!("tool task panicked: {join_error}"),
+                None,
+            )),
+            Err(_) => Err(ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                "tool task was cancelled before it produced a result".to_string(),
+                None,
+            )),
+        }
     }
 }
 
@@ -444,5 +444,26 @@ impl<T> Future for AbortOnDrop<T> {
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::paths::{Paths, RuntimePaths};
+
+    #[tokio::test]
+    async fn deferred_tool_task_keeps_the_dispatching_sessions_paths() {
+        let original = Paths::data_dir();
+        let scoped = RuntimePaths::new("config".into(), "scoped-data".into(), "state".into());
+        let pending = Paths::scope(scoped.clone(), async move {
+            run_on_own_task(async move {
+                assert_eq!(Paths::data_dir(), scoped.data_dir);
+                Ok(CallToolResult::success(vec![]))
+            })
+        })
+        .await;
+        pending.await.unwrap();
+        assert_eq!(Paths::data_dir(), original);
     }
 }

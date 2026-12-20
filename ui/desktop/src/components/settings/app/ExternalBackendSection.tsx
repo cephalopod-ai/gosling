@@ -61,9 +61,9 @@ const i18n = defineMessages({
     defaultMessage: 'AA:BB:CC:... or sha256/base64',
   },
   certFingerprintHelp: {
-    id: 'externalBackendSection.certFingerprintHelp',
+    id: 'externalBackendSection.tlsPinHelp',
     defaultMessage:
-      'Pin a specific TLS certificate fingerprint. If omitted, the certificate is trusted on first use (TOFU).',
+      'Enter the SHA-256 fingerprint for a self-signed TLS certificate. Leave blank to use the system trust store.',
   },
   restartNote: {
     id: 'externalBackendSection.restartNote',

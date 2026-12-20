@@ -602,34 +602,7 @@ pub struct McpClientTimeouts {
     pub request: std::time::Duration,
 }
 
-/// Owns the group created for a stdio extension, including descendants that
-/// rmcp's direct-child cleanup cannot reach.
-pub(crate) struct ExtensionProcessGroup(std::sync::atomic::AtomicU32);
-
-impl ExtensionProcessGroup {
-    pub(crate) fn new(pid: Option<u32>) -> Self {
-        Self(std::sync::atomic::AtomicU32::new(pid.unwrap_or(0)))
-    }
-
-    fn terminate(&self) {
-        let pgid = self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
-        #[cfg(unix)]
-        if pgid != 0 {
-            // SAFETY: this group was created for the owned stdio child.
-            unsafe {
-                libc::killpg(pgid as libc::pid_t, libc::SIGKILL);
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = pgid;
-    }
-}
-
-impl Drop for ExtensionProcessGroup {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
+pub(crate) use crate::subprocess::ProcessGroup as ExtensionProcessGroup;
 
 /// The MCP client is the interface for MCP operations.
 pub struct McpClient {

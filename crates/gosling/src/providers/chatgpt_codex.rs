@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use tokio::pin;
 use tokio::sync::{oneshot, Mutex as TokioMutex, OnceCell as TokioOnceCell};
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::codec::FramedRead;
 use tokio_util::io::StreamReader;
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -1266,7 +1266,7 @@ impl Provider for ChatGptCodexProvider {
 
             let message_stream: MessageStream = Box::pin(try_stream! {
                 let stream_reader = StreamReader::new(stream);
-                let framed = FramedRead::new(stream_reader, LinesCodec::new()).map_err(anyhow::Error::from);
+                let framed = FramedRead::new(stream_reader, gosling_providers::http_status::provider_line_codec()).map_err(anyhow::Error::from);
 
                 let message_stream = responses_api_to_streaming_message(framed);
                 pin!(message_stream);

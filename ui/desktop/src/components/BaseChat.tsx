@@ -652,6 +652,7 @@ export default function BaseChat({
 
   // Listen for global scroll-to-bottom requests (e.g., from MCP App message actions)
   useEffect(() => {
+    if (!isActiveSession) return;
     const handleGlobalScrollRequest = () => {
       requestScrollToBottom(200);
     };
@@ -659,7 +660,7 @@ export default function BaseChat({
     window.addEventListener(AppEvents.SCROLL_CHAT_TO_BOTTOM, handleGlobalScrollRequest);
     return () =>
       window.removeEventListener(AppEvents.SCROLL_CHAT_TO_BOTTOM, handleGlobalScrollRequest);
-  }, [requestScrollToBottom]);
+  }, [isActiveSession, requestScrollToBottom]);
 
   useEffect(() => {
     if (
@@ -677,6 +678,7 @@ export default function BaseChat({
   }, [isActiveSession, sessionId, chatState]);
 
   useEffect(() => {
+    if (!isActiveSession) return;
     const handleSessionForked = (event: Event) => {
       const customEvent = event as CustomEvent<{
         newSessionId: string;
@@ -705,9 +707,10 @@ export default function BaseChat({
     return () => {
       window.removeEventListener(AppEvents.SESSION_FORKED, handleSessionForked);
     };
-  }, [location.pathname, navigate]);
+  }, [isActiveSession, navigate]);
 
   useEffect(() => {
+    if (!isActiveSession) return;
     const handleSessionHandedOff = (event: Event) => {
       const customEvent = event as CustomEvent<{
         newSessionId: string;
@@ -736,11 +739,15 @@ export default function BaseChat({
     return () => {
       window.removeEventListener(AppEvents.SESSION_HANDED_OFF, handleSessionHandedOff);
     };
-  }, [location.pathname, navigate]);
+  }, [isActiveSession, navigate]);
 
   const lastSetNameRef = useRef<string>('');
 
   useEffect(() => {
+    if (!isActiveSession) {
+      lastSetNameRef.current = '';
+      return;
+    }
     const currentSessionName = session?.name;
     if (currentSessionName && currentSessionName !== lastSetNameRef.current) {
       lastSetNameRef.current = currentSessionName;
@@ -750,8 +757,7 @@ export default function BaseChat({
         name: currentSessionName,
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.name, setChat]);
+  }, [isActiveSession, messages, session?.name, sessionId, setChat]);
 
   const initialPrompt =
     noAutoSubmit && messages.length === 0 && initialMessage?.msg ? initialMessage.msg : '';
@@ -930,7 +936,7 @@ export default function BaseChat({
           >
             {messages.length > 0 ? (
               <>
-                <SearchView className="pr-9">
+                <SearchView active={isActiveSession} className="pr-9">
                   {historyHasMore ? (
                     <div className="flex justify-center py-3">
                       <button

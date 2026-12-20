@@ -173,7 +173,7 @@ impl GoslingAcpAgent {
                 })
                 .unwrap_or_default();
 
-            tokio::spawn(async move {
+            let summarize = async move {
                 let (title, from_llm) = match agent.provider().await {
                     Ok(provider) => {
                         if provider.capabilities().context_ownership
@@ -309,7 +309,8 @@ impl GoslingAcpAgent {
                         );
                     }
                 }
-            });
+            };
+            tokio::spawn(Paths::scope(self.runtime_paths.clone(), summarize));
         }
 
         Ok(())

@@ -1,6 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { permissionPromptLayout, textModePermission } from "./PermissionPrompt.js";
+import {
+  type PendingPermission,
+  permissionPromptLayout,
+  PermissionQueue,
+  textModePermission,
+} from "./PermissionPrompt.js";
+
+test("permissions advance in order, ignore stale keypresses and drain on cancel", async () => {
+  const shown: (PendingPermission | null)[] = [];
+  const queue = new PermissionQueue((item) => shown.push(item));
+  const request = {
+    sessionId: "session",
+    options: [{ optionId: "once", kind: "allow_once" as const, name: "Once" }],
+    toolCall: { toolCallId: "tool" },
+  };
+  const first = queue.request(request);
+  const second = queue.request(request);
+  const third = queue.request(request);
+  assert.equal(shown.length, 1);
+  const allow = { outcome: { outcome: "selected", optionId: "once" } } as const;
+  queue.respond(shown[0]!, allow);
+  queue.respond(shown[0]!, allow);
+  assert.deepEqual(await first, allow);
+  assert.equal(shown.length, 2);
+  assert.notEqual(shown[0]!.id, shown[1]!.id);
+  queue.cancelAll();
+  assert.equal(shown.at(-1), null);
+  const cancelled = { outcome: { outcome: "cancelled" } };
+  assert.deepEqual(await Promise.all([second, third]), [cancelled, cancelled]);
+  assert.deepEqual(await queue.request({ ...request, options: [] }), cancelled);
+  const next = queue.request(request);
+  queue.respond(shown.at(-1)!, allow);
+  assert.deepEqual(await next, allow);
+  assert.equal(shown.at(-1), null);
+});
 
 test("permission options and input fit short terminals and retain the selected choice", () => {
   for (const height of [4, 5, 7, 10, 12, 24, 40]) {

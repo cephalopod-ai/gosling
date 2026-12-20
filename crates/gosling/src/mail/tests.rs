@@ -244,6 +244,50 @@ fn inbound_headers_cannot_override_the_configured_recipient() {
 }
 
 #[tokio::test]
+async fn interactive_send_requires_the_reviewed_draft_and_discard_advances_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::config::paths::RuntimePaths::new(
+        root.path().join("config"),
+        root.path().join("data"),
+        root.path().join("state"),
+    );
+    Paths::scope(paths, async {
+        let (store, mut ledger) = MailStore::open(Paths::in_data_dir("email")).unwrap();
+        let item = draft_item("owner@example.com");
+        let id = item.id.clone();
+        ledger.add(item);
+        let review = ledger.snapshot().unwrap();
+        let draft = &review["activity"][0]["draft"];
+        assert_eq!(draft["subject"], "Re: test subject");
+        let mut request = serde_json::json!({"op":"send", "id": id, "revision": ledger.revision});
+        assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+        request["draft_digest"] = draft["digest"].clone();
+        let item = ledger.activity_mut(&id).unwrap();
+        item.subject.push('!');
+        assert_ne!(item.draft_digest().unwrap(), draft["digest"]);
+        item.subject.pop();
+        item.draft.as_mut().unwrap().text.push('!');
+        store.write(&ledger).unwrap();
+        drop(store);
+        let error = dispatch(serde_json::from_value(request).unwrap())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("reply changed"));
+        let discarded = dispatch(Request::Discard {
+            id,
+            revision: ledger.revision,
+        })
+        .await
+        .unwrap();
+        assert!(discarded["activity"][0]["draft"].is_null());
+        assert_eq!(discarded["revision"], ledger.revision + 1);
+        let (_, saved) = MailStore::open(Paths::in_data_dir("email")).unwrap();
+        assert!(saved.check_revision(ledger.revision).is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn revocation_and_uncertain_delivery_survive_restart() {
     let root = tempfile::tempdir().unwrap();
     let (store, mut ledger) = MailStore::open(root.path().to_path_buf()).unwrap();
@@ -253,6 +297,7 @@ async fn revocation_and_uncertain_delivery_survive_restart() {
     store.write(&ledger).unwrap();
     assert!(MailStore::open(root.path().to_path_buf()).is_err());
 
+    let revision = ledger.revision;
     let mut policy = settings();
     policy.recipients.clear();
     assert!(submit_reply(&store, &mut ledger, &policy, &id, |_| async {
@@ -261,9 +306,11 @@ async fn revocation_and_uncertain_delivery_survive_restart() {
     .await
     .is_err());
     assert!(ledger.activity[0].draft.is_some());
+    assert_eq!(ledger.revision, revision);
 
     submit_reply(&store, &mut ledger, &settings(), &id, |_| async {
         let durable = store.read().unwrap();
+        assert_eq!(durable.revision, revision + 1);
         assert!(durable.activity[0].draft.is_none());
         assert!(durable.activity[0].status.contains("uncertain"));
         bail!("connection dropped after DATA")
@@ -274,6 +321,7 @@ async fn revocation_and_uncertain_delivery_survive_restart() {
 
     let (store, mut ledger) = MailStore::open(root.path().to_path_buf()).unwrap();
     assert!(ledger.activity[0].status.contains("uncertain"));
+    assert_eq!(ledger.revision, revision + 1);
     assert!(
         submit_reply(&store, &mut ledger, &settings(), &id, |_| async {
             panic!("uncertain SMTP delivery was retried")
@@ -395,7 +443,9 @@ async fn pop_local_trash_can_be_restored_without_a_server_operation() {
     let item = &ledger.activity[0];
     let id = item.id.clone();
     assert_eq!(item.local_folder.as_deref(), Some("Trash"));
+    let revision = ledger.revision;
     restore(&store, &mut ledger, &id).await.unwrap();
+    assert_eq!(store.read().unwrap().revision, revision + 1);
     assert_eq!(
         store.read().unwrap().activity[0].local_folder.as_deref(),
         Some("Inbox")

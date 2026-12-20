@@ -1,10 +1,8 @@
 import React, { useMemo } from "react";
 import { Box, Text, useInput } from "ink";
 import type { ToolCallContent } from "@agentclientprotocol/sdk";
-import {
-  formatJson,
-  type ToolCallInfo,
-} from "../toolcall.js";
+import { formatJson, type ToolCallInfo } from "../toolcall.js";
+import { truncateTerminalText, wrapTerminalText } from "../utils.js";
 import {
   CRANBERRY,
   TEAL,
@@ -30,24 +28,6 @@ const STATUS_COLORS: Record<string, string> = {
   completed: TEAL,
   failed: CRANBERRY,
 };
-
-function wrapOrTruncate(text: string, width: number): string[] {
-  const safeWidth = Math.max(width, 10);
-  const out: string[] = [];
-  for (const rawLine of text.split("\n")) {
-    if (rawLine.length <= safeWidth) {
-      out.push(rawLine);
-      continue;
-    }
-    let remaining = rawLine;
-    while (remaining.length > safeWidth) {
-      out.push(remaining.slice(0, safeWidth));
-      remaining = remaining.slice(safeWidth);
-    }
-    if (remaining.length > 0) out.push(remaining);
-  }
-  return out;
-}
 
 function extractContentText(content: ToolCallContent[] | undefined): string {
   if (!content || content.length === 0) return "";
@@ -104,33 +84,31 @@ function buildBody(
     }
     body.push(
       <Box key={`${keyPrefix}-hdr`} height={1}>
-        <Text color={TEXT_SECONDARY} bold>
-          {label}
+        <Text color={TEXT_SECONDARY} bold wrap="truncate">
+          {truncateTerminalText(label, contentWidth)}
         </Text>
       </Box>,
     );
   };
 
-  const pushText = (
-    text: string,
-    keyPrefix: string,
-    emptyHint: string,
-  ) => {
+  const pushText = (text: string, keyPrefix: string, emptyHint: string) => {
     if (!text) {
       body.push(
         <Box key={`${keyPrefix}-empty`} height={1}>
-          <Text color={TEXT_DIM} italic>
-            {emptyHint}
+          <Text color={TEXT_DIM} italic wrap="truncate">
+            {truncateTerminalText(emptyHint, contentWidth)}
           </Text>
         </Box>,
       );
       return;
     }
-    const lines = wrapOrTruncate(text, contentWidth);
+    const lines = wrapTerminalText(text, contentWidth);
     lines.forEach((l, i) => {
       body.push(
         <Box key={`${keyPrefix}-${i}`} height={1}>
-          <Text color={TEXT_PRIMARY}>{l || " "}</Text>
+          <Text color={TEXT_PRIMARY} wrap="truncate">
+            {l || " "}
+          </Text>
         </Box>,
       );
     });
@@ -168,14 +146,21 @@ export function ToolCallExpanded({
   onScroll,
   onClose,
 }: Props) {
-  const safeWidth = Math.max(width, 20);
-  const safeHeight = Math.max(height, 5);
-  const contentWidth = Math.max(safeWidth - 4, 10);
+  const showFooter = height >= 5;
+  const showHeader = height >= 4;
+  const contentWidth = width - 4;
+  const bodyHeight = height - 2 - Number(showHeader) - Number(showFooter);
 
   const allLines = useMemo(
     () => buildBody(info, contentWidth),
     [info, contentWidth],
   );
+
+  const total = allLines.length;
+  const indicators = total > bodyHeight && bodyHeight >= 3;
+  const contentHeight = bodyHeight - (indicators ? 2 : 0);
+  const maxOffset = Math.max(0, total - contentHeight);
+  const clamp = (offset: number) => Math.min(maxOffset, Math.max(0, offset));
 
   useInput((ch, key) => {
     if (key.escape || ch === " ") {
@@ -185,37 +170,25 @@ export function ToolCallExpanded({
     if (key.upArrow || key.downArrow) {
       const step = key.meta
         ? SCROLL_STEP * SCROLL_FAST_MULTIPLIER
-        : SCROLL_STEP;
-      if (key.upArrow) {
-        onScroll((prev) => prev + step);
-      } else {
-        onScroll((prev) => Math.max(prev - step, 0));
-      }
+        : Math.min(SCROLL_STEP, contentHeight);
+      onScroll((prev) => clamp(clamp(prev) + (key.upArrow ? step : -step)));
     }
   });
 
-  const headerH = 2;
-  const footerH = 2;
-  const bodyHeight = Math.max(safeHeight - headerH - footerH, 1);
-
-  const total = allLines.length;
-  const overflows = total > bodyHeight;
-  const contentHeight = overflows ? Math.max(bodyHeight - 2, 1) : bodyHeight;
-
-  const maxEnd = total;
-  const minEnd = Math.min(contentHeight, total);
-  const endIdx = Math.max(minEnd, Math.min(maxEnd - scrollOffset, maxEnd));
+  const endIdx = total - clamp(scrollOffset);
   const startIdx = Math.max(0, endIdx - contentHeight);
   const visible = allLines.slice(startIdx, endIdx);
   const padCount = contentHeight - visible.length;
 
   const elements: React.ReactElement[] = [];
-  if (overflows) {
+  if (indicators) {
     const above = startIdx;
     elements.push(
-      <Box key="exp-up" width={safeWidth} height={1} justifyContent="center">
+      <Box key="exp-up" width={contentWidth} height={1} justifyContent="center">
         {above > 0 ? (
-          <Text color={TEXT_DIM}>▲ {above} more (↑)</Text>
+          <Text color={TEXT_DIM} wrap="truncate">
+            {truncateTerminalText(`▲ ${above} more (↑)`, contentWidth)}
+          </Text>
         ) : (
           <Text> </Text>
         )}
@@ -224,18 +197,20 @@ export function ToolCallExpanded({
   }
   for (let i = 0; i < padCount; i++) {
     elements.push(
-      <Box key={`exp-pad-${i}`} width={safeWidth} height={1}>
+      <Box key={`exp-pad-${i}`} width={contentWidth} height={1}>
         <Text> </Text>
       </Box>,
     );
   }
   elements.push(...visible);
-  if (overflows) {
+  if (indicators) {
     const below = total - endIdx;
     elements.push(
-      <Box key="exp-dn" width={safeWidth} height={1} justifyContent="center">
+      <Box key="exp-dn" width={contentWidth} height={1} justifyContent="center">
         {below > 0 ? (
-          <Text color={TEXT_DIM}>▼ {below} more (↓)</Text>
+          <Text color={TEXT_DIM} wrap="truncate">
+            {truncateTerminalText(`▼ ${below} more (↓)`, contentWidth)}
+          </Text>
         ) : (
           <Text> </Text>
         )}
@@ -248,26 +223,32 @@ export function ToolCallExpanded({
   return (
     <Box
       flexDirection="column"
-      width={safeWidth}
-      height={safeHeight}
+      width={width}
+      height={height}
       borderStyle="round"
       borderColor={GOLD}
       paddingX={1}
     >
-      <Box width={contentWidth} height={1}>
-        <Text color={statusColor}>●</Text>
-        <Text color={TEXT_DIM}> {info.status}</Text>
-        <Box flexGrow={1} />
-        <Text color={TEXT_DIM} italic>
-          space/esc to close
-        </Text>
-      </Box>
+      {showHeader && (
+        <Box width={contentWidth} height={1} justifyContent="space-between">
+          <Text color={statusColor} wrap="truncate">
+            ● {info.status}
+          </Text>
+          <Text color={TEXT_DIM} italic wrap="truncate">
+            {contentWidth >= 32 ? "space/esc to close" : "esc"}
+          </Text>
+        </Box>
+      )}
       <Box flexDirection="column" width={contentWidth} height={bodyHeight}>
         {elements}
       </Box>
-      <Box width={contentWidth} height={1}>
-        <Text color={TEXT_DIM}>↑↓ scroll · ⌥↑↓ fast</Text>
-      </Box>
+      {showFooter && (
+        <Box width={contentWidth} height={1}>
+          <Text color={TEXT_DIM} wrap="truncate">
+            {truncateTerminalText("↑↓ scroll · ⌥↑↓ fast", contentWidth)}
+          </Text>
+        </Box>
+      )}
     </Box>
   );
 }

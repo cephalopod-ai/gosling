@@ -2,7 +2,13 @@
 // Extracted from ui/desktop/src/main.ts in a behavior-preserving modularization.
 // The compatibility facade imports createWindowChrome; it re-exports none.
 
-import type { App, BrowserWindow as BrowserWindowType, OpenDialogReturnValue } from 'electron';
+import type {
+  App,
+  BrowserWindow as BrowserWindowType,
+  OpenDialogReturnValue,
+  Session,
+  WebContents,
+} from 'electron';
 import { BrowserWindow, dialog, screen, Tray } from 'electron';
 import fsSync from 'node:fs';
 import os from 'node:os';
@@ -11,6 +17,7 @@ import { format as formatUrl } from 'node:url';
 import type logger from '../utils/logger';
 import { addRecentDir, loadRecentDirs } from '../utils/recentDirs';
 import type { RendererDirectoryGrantRegistry } from '../utils/rendererDirectoryGrants';
+import { blockTopLevelNavigation } from '../utils/urlSecurity';
 import type { Settings } from '../utils/settings';
 import { getUpdateAvailable, setTrayRef, updateTrayMenu } from '../utils/autoUpdater';
 
@@ -29,6 +36,7 @@ export interface WindowChromeDependencies {
   appConfig: LauncherConfig;
   getConfiguredGoslingLocale: () => string | undefined;
   getAppUrl: () => URL;
+  workingDirsByWindow: ReadonlyMap<number, string>;
   reactReadyWindows: Set<number>;
   updateSettings: (modifier: (settings: Settings) => void) => void;
   createChat: (app: App, options: CreateChatOptions) => Promise<BrowserWindowType | undefined>;
@@ -46,12 +54,50 @@ export interface WindowChrome {
   hasTray: () => boolean;
 }
 
+export function installMicrophonePermissions(
+  target: Pick<Session, 'setPermissionCheckHandler' | 'setPermissionRequestHandler'>,
+  appUrl: URL,
+  isMainWindow: (contents: WebContents) => boolean
+): void {
+  const expectedOrigin = appUrl.protocol === 'file:' ? 'file://' : appUrl.origin;
+  const matchesOrigin = (origin: string) =>
+    origin === expectedOrigin || origin === expectedOrigin + '/';
+  const matchesApp = (contents: WebContents | null, requestingUrl?: string) =>
+    !!contents &&
+    isMainWindow(contents) &&
+    requestingUrl?.split('#')[0] === appUrl.href &&
+    contents.getURL().split('#')[0] === appUrl.href;
+
+  target.setPermissionCheckHandler(
+    (contents, permission, origin, details) =>
+      permission === 'media' &&
+      details.isMainFrame &&
+      details.mediaType === 'audio' &&
+      matchesOrigin(origin) &&
+      (!details.securityOrigin || matchesOrigin(details.securityOrigin)) &&
+      matchesApp(contents, details.requestingUrl)
+  );
+
+  target.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(
+      permission === 'media' &&
+        details.isMainFrame &&
+        'mediaTypes' in details &&
+        details.mediaTypes?.length === 1 &&
+        details.mediaTypes[0] === 'audio' &&
+        (!details.securityOrigin || matchesOrigin(details.securityOrigin)) &&
+        matchesApp(contents, details.requestingUrl)
+    );
+  });
+}
+
 export function createWindowChrome(dependencies: WindowChromeDependencies): WindowChrome {
   const {
     app,
     appConfig,
     getConfiguredGoslingLocale,
     getAppUrl,
+    workingDirsByWindow,
     reactReadyWindows,
     updateSettings,
     createChat,
@@ -79,6 +125,7 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
         preload: path.join(__dirname, 'preload.js'),
         nodeIntegration: false,
         contextIsolation: true,
+        webSecurity: true,
         // See the main window above. (SECN-GSL-003)
         sandbox: true,
         additionalArguments: [
@@ -114,6 +161,8 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
     const url = getAppUrl();
 
     url.hash = '/launcher';
+    launcherWindow.webContents.on('will-navigate', blockTopLevelNavigation);
+    launcherWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     launcherWindow.loadURL(formatUrl(url));
     activeLauncherWindow = launcherWindow;
 
@@ -231,55 +280,13 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
   }
 
   async function openDirectoryDialog(): Promise<OpenDialogReturnValue> {
-    // Get the current working directory from the focused window
-    let defaultPath: string | undefined;
     const currentWindow = BrowserWindow.getFocusedWindow();
-
-    if (currentWindow) {
-      try {
-        const currentWorkingDir = await currentWindow.webContents.executeJavaScript(
-          `window.appConfig ? window.appConfig.get('GOSLING_WORKING_DIR') : null`
-        );
-
-        if (currentWorkingDir && typeof currentWorkingDir === 'string') {
-          // Verify the directory exists before using it as default
-          try {
-            const stats = fsSync.lstatSync(currentWorkingDir);
-            if (stats.isDirectory()) {
-              defaultPath = currentWorkingDir;
-            }
-          } catch (error) {
-            if (error && typeof error === 'object' && 'code' in error) {
-              const fsError = error as { code?: string; message?: string };
-              if (
-                fsError.code === 'ENOENT' ||
-                fsError.code === 'EACCES' ||
-                fsError.code === 'EPERM'
-              ) {
-                console.warn(
-                  `Current working directory not accessible (${fsError.code}): ${currentWorkingDir}, falling back to home directory`
-                );
-                defaultPath = os.homedir();
-              } else {
-                console.warn(
-                  `Unexpected filesystem error (${fsError.code}) for directory ${currentWorkingDir}:`,
-                  fsError.message
-                );
-                defaultPath = os.homedir();
-              }
-            } else {
-              console.warn(`Unexpected error checking directory ${currentWorkingDir}:`, error);
-              defaultPath = os.homedir();
-            }
-          }
-        }
-      } catch (error) {
-        console.warn('Failed to get current working directory from window:', error);
-      }
-    }
-
-    if (!defaultPath) {
-      defaultPath = os.homedir();
+    const directory = currentWindow && workingDirsByWindow.get(currentWindow.id);
+    let defaultPath = os.homedir();
+    try {
+      if (directory && fsSync.lstatSync(directory).isDirectory()) defaultPath = directory;
+    } catch {
+      // A working directory moved or deleted since launch is no longer a picker default.
     }
 
     const result = (await dialog.showOpenDialog({

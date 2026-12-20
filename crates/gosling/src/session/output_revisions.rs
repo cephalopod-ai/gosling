@@ -295,6 +295,10 @@ impl PreparedOutputReplacement {
     pub(crate) fn persist(self) -> Result<()> {
         check_replacement_target(&self.session, &self.path, &self.expected_hash)?;
         self.temporary.persist(&self.path)?;
+        #[cfg(unix)]
+        if let Some(parent) = self.path.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
         Ok(())
     }
 }

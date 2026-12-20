@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, type RenderOptions } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { screen, waitFor } from '@testing-library/dom';
 import MarkdownContent from './MarkdownContent';
 import { IntlTestWrapper } from '../i18n/test-utils';
@@ -14,6 +15,15 @@ vi.mock('./icons', () => ({
 }));
 
 describe('MarkdownContent', () => {
+  it('normalizes math delimiters on the first render before effects run', () => {
+    const markup = renderToStaticMarkup(
+      <IntlTestWrapper>
+        <MarkdownContent content={'Value \\(x\\)'} />
+      </IntlTestWrapper>
+    );
+    expect(markup).toContain('class="katex"');
+  });
+
   describe('HTML Security Integration', () => {
     it('does not fetch images embedded in untrusted markdown', async () => {
       const { container } = renderWithIntl(

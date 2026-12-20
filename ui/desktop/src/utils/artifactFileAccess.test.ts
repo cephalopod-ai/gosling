@@ -22,16 +22,14 @@ afterEach(async () => {
 });
 
 describe('assertArtifactFileAccess', () => {
-  it('creates an exact-file capability for a session deliverable outside launch roots', async () => {
+  it('refuses a renderer-supplied document outside launch roots', async () => {
     const artifactRoot = await temporaryDirectory();
     const filePath = path.join(artifactRoot, 'report.md');
     await fs.writeFile(filePath, '# report');
 
     const launchRoot = await temporaryDirectory();
 
-    await expect(resolveArtifactFileCapability(filePath, [launchRoot])).resolves.toBe(
-      await fs.realpath(filePath)
-    );
+    await expect(resolveArtifactFileCapability(filePath, [launchRoot])).resolves.toBeNull();
   });
 
   it('does not create artifact capabilities for source files or directories', async () => {
@@ -79,7 +77,7 @@ describe('assertArtifactFileAccess', () => {
     await fs.writeFile(filePath, '# report');
 
     await expect(
-      assertArtifactFileAccess(filePath, undefined, [approvedRoot], [outputRoot], new Set())
+      assertArtifactFileAccess(filePath, undefined, [approvedRoot, outputRoot], new Set())
     ).resolves.toBe(await fs.realpath(filePath));
   });
 
@@ -91,7 +89,7 @@ describe('assertArtifactFileAccess', () => {
     const canonicalPath = await fs.realpath(filePath);
 
     await expect(
-      assertArtifactFileAccess(filePath, undefined, [approvedRoot], [], new Set([canonicalPath]))
+      assertArtifactFileAccess(filePath, undefined, [approvedRoot], new Set([canonicalPath]))
     ).resolves.toBe(canonicalPath);
   });
 
@@ -103,7 +101,7 @@ describe('assertArtifactFileAccess', () => {
     await fs.writeFile(filePath, 'secret');
 
     await expect(
-      assertArtifactFileAccess(filePath, undefined, [approvedRoot], [outputRoot], new Set())
+      assertArtifactFileAccess(filePath, undefined, [approvedRoot, outputRoot], new Set())
     ).rejects.toThrow('outside approved roots');
   });
 });

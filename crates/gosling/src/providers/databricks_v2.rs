@@ -280,7 +280,7 @@ impl DatabricksV2Provider {
 
         Ok(Box::pin(try_stream! {
             let stream_reader = StreamReader::new(stream);
-            let framed = tokio_util::codec::FramedRead::new(stream_reader, tokio_util::codec::LinesCodec::new())
+            let framed = tokio_util::codec::FramedRead::new(stream_reader, gosling_providers::http_status::provider_line_codec())
                 .map_err(anyhow::Error::from);
 
             let message_stream = anthropic::response_to_streaming_message(framed);

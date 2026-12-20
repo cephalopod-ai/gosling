@@ -29,8 +29,35 @@ pub struct AgentManagerGetResult {
     pub extension_results: Vec<ExtensionLoadResult>,
 }
 
+struct CachedAgent {
+    agent: Arc<Agent>,
+    scope: Option<blake3::Hash>,
+}
+
+// Another window can replace credentials or authorized folders without
+// changing a session's provider name. Never reuse that stale agent for a send.
+fn managed_scope(session: &crate::session::Session) -> Result<blake3::Hash> {
+    let states = &session.extension_data.extension_states;
+    let scope = serde_json::to_vec(&(
+        session.session_type,
+        &session.working_dir,
+        &session.additional_working_dirs,
+        session.restrict_tools_to_working_dirs,
+        &session.workspace_context,
+        &session.credential_profile_id,
+        &session.credential_binding_id,
+        states.get(crate::authentication::SESSION_AUTHENTICATION_KEY),
+        states.get(crate::session::client_tool_policy::KEY),
+        session
+            .extension_data
+            .get_extension_state("enabled_extensions", "v0"),
+    ))?;
+    Ok(blake3::hash(&scope))
+}
+
 pub struct AgentManager {
-    sessions: Arc<RwLock<LruCache<String, Arc<Agent>>>>,
+    owner: Option<Weak<Self>>,
+    sessions: Arc<RwLock<LruCache<String, CachedAgent>>>,
     agent_config: AgentConfig,
     default_provider: Arc<RwLock<Option<Arc<dyn crate::providers::base::Provider>>>>,
     cancel_tokens: Arc<RwLock<HashMap<String, CancellationToken>>>,
@@ -67,6 +94,7 @@ impl AgentManager {
             .unwrap_or_else(|| NonZeroUsize::new(DEFAULT_MAX_SESSION).unwrap());
 
         let manager = Self {
+            owner: None,
             sessions: Arc::new(RwLock::new(LruCache::new(capacity))),
             agent_config,
             default_provider: Arc::new(RwLock::new(None)),
@@ -77,6 +105,17 @@ impl AgentManager {
         };
 
         Ok(manager)
+    }
+
+    pub(crate) async fn shared(
+        agent_config: AgentConfig,
+        max_sessions: Option<usize>,
+    ) -> Result<Arc<Self>> {
+        let mut manager = Self::new(agent_config, max_sessions).await?;
+        Ok(Arc::new_cyclic(move |owner| {
+            manager.owner = Some(owner.clone());
+            manager
+        }))
     }
 
     pub async fn instance() -> Result<Arc<Self>> {
@@ -112,8 +151,7 @@ impl AgentManager {
                 )
                 .with_code_execution_runtime(config.resolve_gosling_code_execution_runtime())
                 .with_workspace_service(workspace_service);
-                let manager = Self::new(agent_config, Some(max_sessions)).await?;
-                Ok(Arc::new(manager))
+                Self::shared(agent_config, Some(max_sessions)).await
             })
             .await
             .cloned()
@@ -136,6 +174,56 @@ impl AgentManager {
             .agent)
     }
 
+    /// An orchestrated turn has no operator present to approve a provider
+    /// transition. Neither the caller nor the app default may supply one.
+    pub(crate) async fn get_managed_agent(&self, session_id: &str) -> Result<Arc<Agent>> {
+        let session = self
+            .session_manager()
+            .get_session(session_id, false)
+            .await?;
+        let name = session
+            .provider_name
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Managed session has no saved provider"))?;
+        anyhow::ensure!(
+            session.model_config.is_some(),
+            "Managed session has no saved model"
+        );
+        anyhow::ensure!(
+            !crate::authentication::session_authentication(&session.extension_data)?
+                .provider_disconnected,
+            "Managed session provider authentication is disconnected"
+        );
+        let agent = self
+            .get_or_create_agent_inner(session_id.to_string(), RuntimeContext::default(), false)
+            .await?
+            .agent;
+        let current = self
+            .session_manager()
+            .get_session_without_message_stats(session_id)
+            .await?;
+        let scope = managed_scope(&current)?;
+        anyhow::ensure!(
+            scope == managed_scope(&session)?
+                && self
+                    .sessions
+                    .read()
+                    .await
+                    .peek(session_id)
+                    .is_some_and(|entry| {
+                        Arc::ptr_eq(&entry.agent, &agent) && entry.scope == Some(scope)
+                    }),
+            "Managed session permissions changed. Reload the session before sending work."
+        );
+        anyhow::ensure!(
+            current.provider_name.as_deref() == Some(name)
+                && agent.provider().await?.get_name() == name
+                && agent.gosling_mode().await == current.gosling_mode,
+            "Managed agent does not match its saved provider and permission mode"
+        );
+        Ok(agent)
+    }
+
     /// Finds an agent without waiting for its provider or MCP authentication.
     pub(crate) async fn get_agent_if_loaded_or_initializing(
         &self,
@@ -151,13 +239,27 @@ impl AgentManager {
             return initializing;
         }
         // Creation publishes to the cache before removing its initializing entry.
-        self.sessions.read().await.peek(session_id).cloned()
+        self.sessions
+            .read()
+            .await
+            .peek(session_id)
+            .map(|entry| entry.agent.clone())
     }
 
     pub async fn get_or_create_agent_with_runtime_context(
         &self,
         session_id: String,
         runtime_context: RuntimeContext,
+    ) -> Result<AgentManagerGetResult> {
+        self.get_or_create_agent_inner(session_id, runtime_context, true)
+            .await
+    }
+
+    async fn get_or_create_agent_inner(
+        &self,
+        session_id: String,
+        runtime_context: RuntimeContext,
+        allow_provider_fallback: bool,
     ) -> Result<AgentManagerGetResult> {
         // Keep the read guard for the whole creation path so shutdown's write
         // guard cannot drain the cache while a new agent is still being built.
@@ -171,7 +273,7 @@ impl AgentManager {
             let mut sessions = self.sessions.write().await;
             if let Some(existing) = sessions.get(&session_id) {
                 return Ok(AgentManagerGetResult {
-                    agent: Arc::clone(existing),
+                    agent: Arc::clone(&existing.agent),
                     agent_created: false,
                     extension_results: Vec::new(),
                 });
@@ -199,7 +301,9 @@ impl AgentManager {
         // bail out via `?`, leaving a permanent `creation_locks` entry
         // for a session that never made it into the LRU cache and that
         // no one will ever call `remove_session` on.
-        let result = self.create_agent_locked(&session_id, runtime_context).await;
+        let result = self
+            .create_agent_locked(&session_id, runtime_context, allow_provider_fallback)
+            .await;
 
         if result.is_err() {
             // Release BOTH the guard and our local Arc clone of the
@@ -224,6 +328,7 @@ impl AgentManager {
         &self,
         session_id: &str,
         runtime_context: RuntimeContext,
+        allow_provider_fallback: bool,
     ) -> Result<AgentManagerGetResult> {
         // Re-check under the creation lock: another caller may have
         // finished creating the agent while we were waiting.
@@ -231,7 +336,7 @@ impl AgentManager {
             let mut sessions = self.sessions.write().await;
             if let Some(existing) = sessions.get(session_id) {
                 return Ok(AgentManagerGetResult {
-                    agent: Arc::clone(existing),
+                    agent: Arc::clone(&existing.agent),
                     agent_created: false,
                     extension_results: Vec::new(),
                 });
@@ -254,7 +359,7 @@ impl AgentManager {
         config.mcp_host_info = runtime_context.mcp_host_info;
         config.use_login_shell_path = runtime_context.use_login_shell_path;
         config.session_name_update_tx = runtime_context.session_name_update_tx;
-        let agent = Arc::new(Agent::with_config(config));
+        let agent = Arc::new(Agent::with_manager(config, self.owner.clone()));
         self.initializing_agents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -264,6 +369,7 @@ impl AgentManager {
             session_id: session_id.to_string(),
         };
         let mut extension_results = Vec::new();
+        let mut scope = None;
 
         if let Ok(session) = self
             .agent_config
@@ -271,13 +377,19 @@ impl AgentManager {
             .get_session(session_id, false)
             .await
         {
+            scope = Some(managed_scope(&session)?);
             if session.provider_name.is_some() {
                 info!(
                     "Restoring evicted session {} (provider: {:?})",
                     session_id, session.provider_name
                 );
-                if let Err(e) = agent.restore_provider_from_session(&session).await {
-                    if session.credential_profile_id.is_some()
+                if let Err(e) = agent
+                    .restore_provider_with_fallback(&session, allow_provider_fallback)
+                    .await
+                {
+                    if !allow_provider_fallback
+                        || crate::session::client_tool_policy::is_bounded(&session)
+                        || session.credential_profile_id.is_some()
                         || !crate::authentication::session_authentication(&session.extension_data)?
                             .extensions
                             .is_empty()
@@ -301,7 +413,10 @@ impl AgentManager {
             .await?;
         let authentication =
             crate::authentication::session_authentication(&session.extension_data)?;
-        if agent.provider().await.is_err() && !authentication.provider_disconnected {
+        if allow_provider_fallback
+            && agent.provider().await.is_err()
+            && !authentication.provider_disconnected
+        {
             if let Some(provider) = &*self.default_provider.read().await {
                 let config = crate::config::Config::global();
                 let model_config = config
@@ -325,7 +440,7 @@ impl AgentManager {
         let mut sessions = self.sessions.write().await;
         if let Some(existing) = sessions.get(session_id) {
             return Ok(AgentManagerGetResult {
-                agent: Arc::clone(existing),
+                agent: Arc::clone(&existing.agent),
                 agent_created: false,
                 extension_results: Vec::new(),
             });
@@ -356,13 +471,19 @@ impl AgentManager {
         // capacity, which `put` does not surface. We need the evicted entry
         // both to prune its creation lock and to await extension cleanup when
         // the cache owns the agent's final reference.
-        let evicted = sessions.push(session_id.to_string(), agent.clone());
+        let evicted = sessions.push(
+            session_id.to_string(),
+            CachedAgent {
+                agent: agent.clone(),
+                scope,
+            },
+        );
         drop(sessions);
 
-        if let Some((evicted_id, evicted_agent)) = evicted {
+        if let Some((evicted_id, evicted)) = evicted {
             self.prune_creation_lock(&evicted_id).await;
-            if Arc::strong_count(&evicted_agent) == 1 {
-                evicted_agent.shutdown().await;
+            if Arc::strong_count(&evicted.agent) == 1 {
+                evicted.agent.shutdown().await;
             }
         }
 
@@ -398,11 +519,11 @@ impl AgentManager {
             token.cancel();
         }
         let mut sessions = self.sessions.write().await;
-        let agent = sessions
+        let removed = sessions
             .pop(session_id)
             .ok_or_else(|| anyhow::anyhow!("Session {} not found", session_id))?;
         drop(sessions);
-        agent.shutdown().await;
+        removed.agent.shutdown().await;
         // Best-effort prune of the per-session creation lock so the
         // HashMap doesn't grow unbounded.  Any caller still holding a
         // clone of the Arc keeps the underlying Mutex alive until it
@@ -417,11 +538,11 @@ impl AgentManager {
             token.cancel();
         }
         let mut sessions = self.sessions.write().await;
-        let Some(agent) = sessions.pop(session_id) else {
+        let Some(removed) = sessions.pop(session_id) else {
             return Ok(());
         };
         drop(sessions);
-        agent.shutdown().await;
+        removed.agent.shutdown().await;
         self.prune_creation_lock(session_id).await;
         info!("Removed session {}", session_id);
         Ok(())
@@ -442,8 +563,8 @@ impl AgentManager {
         let agents = {
             let mut sessions = self.sessions.write().await;
             let mut agents = Vec::with_capacity(sessions.len());
-            while let Some((_, agent)) = sessions.pop_lru() {
-                agents.push(agent);
+            while let Some((_, entry)) = sessions.pop_lru() {
+                agents.push(entry.agent);
             }
             agents
         };
@@ -552,6 +673,98 @@ mod tests {
                 parent_session: parent
             }
         );
+    }
+
+    #[tokio::test]
+    async fn managed_restore_does_not_adopt_defaults_or_change_an_unavailable_provider() {
+        let temp_dir = TempDir::new().unwrap();
+        let manager = create_test_manager(&temp_dir).await;
+        let sessions = manager.session_manager();
+        let target = sessions
+            .create_session(
+                temp_dir.path().to_path_buf(),
+                "Managed target".into(),
+                crate::session::SessionType::User,
+                GoslingMode::Auto,
+            )
+            .await
+            .unwrap();
+        assert!(manager.get_managed_agent(&target.id).await.is_err());
+        sessions
+            .update(&target.id)
+            .provider_name("missing-managed-provider")
+            .model_config(gosling_providers::model::ModelConfig::new("original"))
+            .apply()
+            .await
+            .unwrap();
+        assert!(manager.get_managed_agent(&target.id).await.is_err());
+        let saved = sessions.get_session(&target.id, false).await.unwrap();
+        assert_eq!(
+            saved.provider_name.as_deref(),
+            Some("missing-managed-provider")
+        );
+        assert_eq!(saved.model_config.unwrap().model_name, "original");
+        assert!(manager
+            .get_agent_if_loaded_or_initializing(&target.id)
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn managed_restore_reuses_only_the_loaded_credential_and_folder_scope() {
+        use crate::session::extension_data::{
+            EnabledExtensionsState, ExtensionData, ExtensionState,
+        };
+        let _env = env_lock::lock_env([
+            ("OPENAI_API_KEY", Some("test-key")),
+            ("OPENAI_HOST", Some("http://127.0.0.1:1")),
+        ]);
+        let temp_dir = TempDir::new().unwrap();
+        let manager = create_test_manager(&temp_dir).await;
+        let sessions = manager.session_manager();
+        let target = sessions
+            .create_session(
+                temp_dir.path().to_path_buf(),
+                "Managed target".into(),
+                crate::session::SessionType::User,
+                GoslingMode::Auto,
+            )
+            .await
+            .unwrap();
+        let mut data = ExtensionData::new();
+        EnabledExtensionsState::new(vec![])
+            .to_extension_data(&mut data)
+            .unwrap();
+        sessions
+            .update(&target.id)
+            .provider_name("openai")
+            .model_config(gosling_providers::model::ModelConfig::new("gpt-4o"))
+            .extension_data(data)
+            .apply()
+            .await
+            .unwrap();
+        let live = manager.get_managed_agent(&target.id).await.unwrap();
+        assert!(Arc::ptr_eq(
+            &live,
+            &manager.get_managed_agent(&target.id).await.unwrap()
+        ));
+        sessions
+            .update(&target.id)
+            .restrict_tools_to_working_dirs(true)
+            .apply()
+            .await
+            .unwrap();
+        assert!(manager.get_managed_agent(&target.id).await.is_err());
+        sessions
+            .update(&target.id)
+            .restrict_tools_to_working_dirs(false)
+            .credential_profile_snapshot("new-profile".into(), "Changed".into())
+            .apply()
+            .await
+            .unwrap();
+        assert!(manager.get_managed_agent(&target.id).await.is_err());
+        manager.shutdown().await;
     }
 
     #[tokio::test]

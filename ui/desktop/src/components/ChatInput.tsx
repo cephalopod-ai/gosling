@@ -526,6 +526,7 @@ export default function ChatInput({
   const {
     isEnabled,
     dictationProvider,
+    isStarting,
     isRecording,
     isTranscribing,
     startRecording,
@@ -554,11 +555,15 @@ export default function ChatInput({
       setDisplayValue(newValue);
       setValue(newValue);
 
+      if (inactiveRef.current) return;
       if (shouldAutoSubmit && newValue.trim()) {
-        trackVoiceDictation('auto_submit');
-        setTimeout(() => {
+        const timeoutId = setTimeout(() => {
+          timeoutRefsRef.current.delete(timeoutId);
+          if (inactiveRef.current) return;
+          trackVoiceDictation('auto_submit');
           performSubmitRef.current(newValue);
         }, 100);
+        timeoutRefsRef.current.add(timeoutId);
       } else {
         textAreaRef.current?.focus();
       }
@@ -575,6 +580,11 @@ export default function ChatInput({
   const internalTextAreaRef = useRef<HTMLTextAreaElement>(null);
   const textAreaRef = inputRef || internalTextAreaRef;
   const timeoutRefsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const micActive = isStarting || isRecording;
+
+  useEffect(() => {
+    if (micActive && (inactive || !isEnabled)) stopRecording();
+  }, [inactive, isEnabled, micActive, stopRecording]);
 
   useEffect(() => {
     setValue(initialValue);
@@ -1858,23 +1868,23 @@ export default function ChatInput({
                 size="sm"
                 shape="round"
                 onClick={() => {
-                  if (!isEnabled) return;
-                  if (isRecording) {
+                  if (micActive) {
                     trackVoiceDictation('stop');
                     stopRecording();
-                  } else {
+                  } else if (isEnabled && !inactive) {
                     trackVoiceDictation('start');
                     startRecording();
                   }
                 }}
                 // Keep the button hoverable when only !isEnabled so the
                 // "Dictation not configured" tooltip stays reachable.
-                // We still natively disable while transcribing.
-                disabled={isTranscribing}
+                disabled={isTranscribing && !micActive}
+                aria-label="Voice dictation"
+                aria-pressed={micActive}
                 aria-disabled={!isEnabled}
                 className={cn(
                   'transition-colors',
-                  isRecording
+                  micActive
                     ? 'text-red-500 hover:text-red-600'
                     : 'text-text-primary/70 hover:text-text-primary',
                   isTranscribing && 'animate-pulse',
@@ -1888,7 +1898,7 @@ export default function ChatInput({
               {!isEnabled ? (
                 <p>Dictation not configured (Settings)</p>
               ) : (
-                <p>Voice dictation{isRecording ? '' : ' • Say "submit" to send'}</p>
+                <p>Voice dictation{micActive ? '' : ' • Say "submit" to send'}</p>
               )}
             </TooltipContent>
           </Tooltip>

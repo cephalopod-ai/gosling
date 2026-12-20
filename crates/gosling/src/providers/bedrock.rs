@@ -645,7 +645,7 @@ fn process_stream_event(
                 } else {
                     match serde_json::from_str::<Value>(&input_json) {
                         Ok(parsed) => {
-                            Ok(CallToolRequestParams::new(name).with_arguments(object(parsed)))
+                            gosling_providers::json::tool_call_with_arguments(name, parsed)
                         }
                         Err(_) => Err(ErrorData::new(
                             ErrorCode::INVALID_PARAMS,
@@ -1069,6 +1069,7 @@ mod tests {
         let sse_body = [
             r#"data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Hello"}"#,
             r#"data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" world"}"#,
+            r#"data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","object":"response","created_at":1737368310,"status":"completed","model":"openai.gpt-5.5","output":[]}}"#,
             "data: [DONE]",
         ]
         .join("\n");
@@ -1239,6 +1240,24 @@ mod tests {
             }
             other => panic!("expected ToolRequest, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn streamed_non_object_tool_arguments_are_rejected() {
+        let mut state = StreamBlockState::default();
+        process_stream_event(
+            tool_start_event(0, "bad-input", "read"),
+            &mut state,
+            TEST_MESSAGE_ID,
+        );
+        process_stream_event(tool_delta_event(0, "[]"), &mut state, TEST_MESSAGE_ID);
+        let (messages, _) = process_stream_event(stop_event(0), &mut state, TEST_MESSAGE_ID);
+        let request = messages[0].content[0].as_tool_request().unwrap();
+        assert_eq!(request.id, "bad-input");
+        assert_eq!(
+            request.tool_call.as_ref().unwrap_err().code,
+            ErrorCode::INVALID_PARAMS
+        );
     }
 
     #[test]

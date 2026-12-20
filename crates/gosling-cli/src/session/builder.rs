@@ -154,7 +154,7 @@ async fn load_extensions(
     agent: Agent,
     extensions_to_load: Vec<(String, ExtensionConfig)>,
     session_id: &str,
-    startup: &StartupGuard<'_>,
+    startup: &mut StartupGuard<'_>,
 ) -> Arc<Agent> {
     let mut set = JoinSet::new();
     let agent_ptr = Arc::new(agent);
@@ -330,10 +330,9 @@ fn resolve_provider_and_model(
     {
         // The saved limit may itself have come from an earlier run's
         // GOSLING_CONTEXT_LIMIT, so a limit configured for this run replaces it.
-        let context_limit = config.get_gosling_context_limit().unwrap_or_else(|e| {
-            output::render_error(&format!("Failed to create model configuration: {}", e));
-            process::exit(1);
-        });
+        let context_limit = config
+            .get_gosling_context_limit()
+            .map_err(|e| format!("Failed to create model configuration: {e}"))?;
         let mut saved = saved_model_config
             .unwrap()
             .with_context_limit(context_limit);
@@ -364,16 +363,29 @@ fn session_created_for_this_start(session_config: &SessionBuilderConfig) -> Opti
 struct StartupGuard<'a> {
     session_manager: &'a gosling::session::SessionManager,
     created_session_id: Option<String>,
+    ephemeral_state: Option<(
+        tempfile::TempDir,
+        gosling::providers::utils::LocalTranscriptSuppressionGuard,
+    )>,
 }
 
 impl StartupGuard<'_> {
-    async fn discard_created_session(&self) {
-        if let Some(session_id) = &self.created_session_id {
+    async fn discard_created_session(&mut self) {
+        // Explicit startup exits skip TempDir's destructor. Release SQLite's
+        // file handles before removing a throwaway store, including on Windows.
+        if let Some((dir, _suppression)) = self.ephemeral_state.take() {
+            self.session_manager.shutdown().await;
+            if let Err(error) = dir.close() {
+                output::render_error(&format!(
+                    "Could not remove temporary session storage: {error}"
+                ));
+            }
+        } else if let Some(session_id) = &self.created_session_id {
             let _ = self.session_manager.delete_session(session_id).await;
         }
     }
 
-    async fn fail<T>(&self, message: &str) -> T {
+    async fn fail<T>(&mut self, message: &str) -> T {
         self.discard_created_session().await;
         output::render_error(message);
         process::exit(1)
@@ -382,15 +394,20 @@ impl StartupGuard<'_> {
 
 async fn resolve_session_id(
     session_config: &SessionBuilderConfig,
-    session_manager: &gosling::session::session_manager::SessionManager,
+    startup: &mut StartupGuard<'_>,
     gosling_mode: GoslingMode,
 ) -> String {
+    let session_manager = startup.session_manager;
     if session_config.no_session {
-        let working_dir = std::env::current_dir().unwrap_or_else(|e| {
-            output::render_error(&format!("Could not get working directory: {}", e));
-            process::exit(1);
-        });
-        let session = session_manager
+        let working_dir = match std::env::current_dir() {
+            Ok(path) => path,
+            Err(e) => {
+                return startup
+                    .fail(&format!("Could not get working directory: {e}"))
+                    .await
+            }
+        };
+        match session_manager
             .create_session(
                 working_dir,
                 "CLI Session".to_string(),
@@ -398,11 +415,14 @@ async fn resolve_session_id(
                 gosling_mode,
             )
             .await
-            .unwrap_or_else(|e| {
-                output::render_error(&format!("Could not create session: {}", e));
-                process::exit(1);
-            });
-        session.id
+        {
+            Ok(session) => session.id,
+            Err(e) => {
+                startup
+                    .fail(&format!("Could not create session: {e}"))
+                    .await
+            }
+        }
     } else if session_config.resume {
         if let Some(ref session_id) = session_config.session_id {
             match session_manager.get_session(session_id, false).await {
@@ -488,7 +508,7 @@ async fn handle_resumed_session_workdir(
     agent: &Agent,
     session_id: &str,
     interactive: bool,
-    startup: &StartupGuard<'_>,
+    startup: &mut StartupGuard<'_>,
 ) {
     let session = match agent
         .config
@@ -714,7 +734,7 @@ async fn resolve_and_load_extensions(
     agent: Agent,
     extensions: Vec<ExtensionConfig>,
     session_id: &str,
-    startup: &StartupGuard<'_>,
+    startup: &mut StartupGuard<'_>,
 ) -> Arc<Agent> {
     for warning in gosling::config::get_warnings() {
         eprintln!("{}", style(format!("Warning: {}", warning)).yellow());
@@ -733,7 +753,7 @@ async fn configure_session_prompts(
     config: &Config,
     session_config: &SessionBuilderConfig,
     session_id: &str,
-    startup: &StartupGuard<'_>,
+    startup: &mut StartupGuard<'_>,
 ) {
     if let Err(e) = session.agent.persist_extension_state(session_id).await {
         tracing::warn!("Failed to save extension state: {}", e);
@@ -809,9 +829,10 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     }
 
     let session_manager = agent.config.session_manager.clone();
-    let startup = StartupGuard {
+    let mut startup = StartupGuard {
         session_manager: &session_manager,
         created_session_id: session_created_for_this_start(&session_config),
+        ephemeral_state,
     };
 
     let (saved_provider, saved_model_config) = if session_config.resume {
@@ -843,12 +864,17 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     };
 
     let session_id =
-        resolve_session_id(&session_config, &session_manager, agent.config.gosling_mode).await;
+        resolve_session_id(&session_config, &mut startup, agent.config.gosling_mode).await;
 
     if session_config.resume {
         close_interrupted_turn(&session_manager, &session_id).await;
-        handle_resumed_session_workdir(&agent, &session_id, session_config.interactive, &startup)
-            .await;
+        handle_resumed_session_workdir(
+            &agent,
+            &session_id,
+            session_config.interactive,
+            &mut startup,
+        )
+        .await;
     }
 
     let extensions_for_provider =
@@ -949,7 +975,8 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
 
     // Extensions are loaded after session creation because we may change directory when resuming
     let agent_ptr =
-        resolve_and_load_extensions(agent, extensions_for_provider, &session_id, &startup).await;
+        resolve_and_load_extensions(agent, extensions_for_provider, &session_id, &mut startup)
+            .await;
 
     let edit_mode = config
         .get_param::<String>("EDIT_MODE")
@@ -977,11 +1004,10 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     .await;
     session.quiet = session_config.quiet;
 
-    if let Some((session_dir, transcript_suppression)) = ephemeral_state {
+    configure_session_prompts(&session, config, &session_config, &session_id, &mut startup).await;
+    if let Some((session_dir, transcript_suppression)) = startup.ephemeral_state.take() {
         session.use_ephemeral_state(session_dir, transcript_suppression);
     }
-
-    configure_session_prompts(&session, config, &session_config, &session_id, &startup).await;
 
     if !session_config.quiet && session_config.output_format == "text" {
         // A --no-session run lives in a throwaway store; its id can never be resumed.
@@ -1257,6 +1283,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_start_removes_an_open_ephemeral_store_before_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let manager = gosling::session::SessionManager::new(path.clone());
+        manager.healthy().await.unwrap();
+        let mut startup = StartupGuard {
+            session_manager: &manager,
+            created_session_id: None,
+            ephemeral_state: Some((
+                dir,
+                gosling::providers::utils::suppress_local_transcript_persistence(),
+            )),
+        };
+
+        startup.discard_created_session().await;
+
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
     async fn a_failed_start_discards_only_the_session_it_created() {
         let temp = tempfile::tempdir().unwrap();
         let manager = gosling::session::SessionManager::new(temp.path().to_path_buf());
@@ -1278,12 +1324,14 @@ mod tests {
 
         StartupGuard {
             session_manager: &manager,
+            ephemeral_state: None,
             created_session_id: None,
         }
         .discard_created_session()
         .await;
         StartupGuard {
             session_manager: &manager,
+            ephemeral_state: None,
             created_session_id: Some(ids[0].clone()),
         }
         .discard_created_session()

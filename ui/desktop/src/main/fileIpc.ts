@@ -12,6 +12,8 @@ import path from 'node:path';
 import { spawn } from 'child_process';
 import { desktopCommandChannels } from '../ipc/channels';
 import type { ArtifactRoutingConfig, ArtifactSaveRequest } from '../types/artifactRouter';
+import { canOpenArtifact } from '../utils/artifactFileAccess';
+import { writeFileAtomic } from '../utils/atomicFile';
 import { saveArtifactWithDialog } from '../utils/artifactSave';
 import { canonicalizePotentialPath } from '../utils/rendererFileAccess';
 import { errorMessage } from '../utils/conversionUtils';
@@ -55,6 +57,22 @@ const CHECK_OLLAMA_TIMEOUT_MS = 5000;
 /// preview limit used by `read-artifact-file`. (MEM-GSL-008)
 const READ_FILE_MAX_BYTES = 2 * 1024 * 1024;
 const COPY_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024;
+
+async function readFilePrefix(filePath: string, limit: number) {
+  const handle = await fs.open(
+    filePath,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) throw new Error('The selected output is not a file');
+    const buffer = Buffer.alloc(Math.min(stats.size, limit));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return { stats, buffer: buffer.subarray(0, bytesRead) };
+  } finally {
+    await handle.close();
+  }
+}
 
 export const FILE_IPC_CHANNELS = [
   desktopCommandChannels.selectFileOrDirectory,
@@ -258,20 +276,7 @@ export function registerFileIpcHandlers(
   targetIpcMain.handle(desktopCommandChannels.readFile, async (event, filePath) => {
     try {
       const expandedPath = await assertRendererFileAccess(event.sender.id, filePath);
-      // Read a bounded prefix rather than the whole file. The renderer chooses
-      // the path, so an accidental multi-GB target used to be pulled entirely
-      // into the main process (MEM-GSL-008). `read-artifact-file` beside this
-      // handler already caps its read the same way.
-      const stats = await fs.stat(expandedPath);
-      const bytesToRead = Math.min(stats.size, READ_FILE_MAX_BYTES);
-      const handle = await fs.open(expandedPath, 'r');
-      let buffer: Buffer;
-      try {
-        buffer = Buffer.alloc(bytesToRead);
-        await handle.read(buffer, 0, bytesToRead, 0);
-      } finally {
-        await handle.close();
-      }
+      const { buffer } = await readFilePrefix(expandedPath, READ_FILE_MAX_BYTES);
       return { file: buffer.toString('utf8'), filePath: expandedPath, error: null, found: true };
     } catch (error) {
       console.error('Error reading file:', error);
@@ -304,21 +309,7 @@ export function registerFileIpcHandlers(
           '.webp',
         ]);
         const previewLimit = binaryExtensions.has(extension) ? 20 * 1024 * 1024 : 2 * 1024 * 1024;
-        const handle = await fs.open(
-          resolvedPath,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-        );
-        let stats;
-        let buffer;
-        try {
-          stats = await handle.stat();
-          if (!stats.isFile()) throw new Error('The selected output is not a file');
-          const bytesToRead = Math.min(stats.size, previewLimit);
-          buffer = Buffer.alloc(bytesToRead);
-          await handle.read(buffer, 0, bytesToRead, 0);
-        } finally {
-          await handle.close();
-        }
+        const { stats, buffer } = await readFilePrefix(resolvedPath, previewLimit);
         const encoding = binaryExtensions.has(extension) ? 'base64' : 'utf8';
         return {
           content: buffer.toString(encoding),
@@ -426,17 +417,7 @@ export function registerFileIpcHandlers(
             request.filePath,
             request.baseDirectory
           );
-          const stats = await fs.stat(resolvedPath);
-          if (!stats.isFile()) continue;
-          const bytesToRead = Math.min(stats.size, TITLE_PREFIX_BYTES);
-          if (bytesToRead === 0) continue;
-          const handle = await fs.open(resolvedPath, 'r');
-          const buffer = Buffer.alloc(bytesToRead);
-          try {
-            await handle.read(buffer, 0, bytesToRead, 0);
-          } finally {
-            await handle.close();
-          }
+          const { buffer } = await readFilePrefix(resolvedPath, TITLE_PREFIX_BYTES);
           const title = documentTitleFromContent(buffer.toString('utf8'));
           if (title) titles[request.filePath] = title;
         } catch {
@@ -520,6 +501,10 @@ export function registerFileIpcHandlers(
         filePath,
         baseDirectory
       );
+      if (!(await canOpenArtifact(resolvedPath))) {
+        shell.showItemInFolder(resolvedPath);
+        return false;
+      }
       return (await shell.openPath(resolvedPath)) === '';
     }
   );
@@ -536,9 +521,8 @@ export function registerFileIpcHandlers(
   );
   targetIpcMain.handle(desktopCommandChannels.writeFile, async (event, filePath, content) => {
     try {
-      await fs.writeFile(await assertRendererFileAccess(event.sender.id, filePath), content, {
-        encoding: 'utf8',
-      });
+      const targetPath = await assertRendererFileAccess(event.sender.id, filePath);
+      await writeFileAtomic(targetPath, (file) => file.writeFile(content, 'utf8'));
       return true;
     } catch (error) {
       console.error('Error writing to file:', error);
@@ -575,7 +559,7 @@ export function registerFileIpcHandlers(
       const results: ArtifactTrashResult[] = [];
       for (const filePath of new Set<string>(requestedPaths)) {
         try {
-          const authorizedPath = await assertRendererArtifactFileAccess(event.sender.id, filePath);
+          const authorizedPath = await assertRendererFileAccess(event.sender.id, filePath);
           const requestedFile = await fs.lstat(filePath).catch((error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT') return null;
             throw error;

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
+import { dialog, type IpcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmailRequest, EmailSnapshot } from '../types/email';
 import { DesktopEmailWorker } from './emailIpc';
@@ -27,6 +27,57 @@ describe('Desktop email IPC', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
+
+  it.each([0, 1])(
+    'reviews the complete worker draft and binds approval to its digest (%i)',
+    async (response) => {
+      const commands: EmailRequest[] = [];
+      const draft = {
+        recipient: 'owner@example.com',
+        subject: 'Re: Meeting',
+        text: 'a'.repeat(7990) + 'final line',
+        digest: 'reviewed-digest',
+      };
+      spawn.mockImplementation(() => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          kill: vi.fn(),
+        });
+        child.stdin.on('data', (line: Buffer) => {
+          commands.push(JSON.parse(line.toString()));
+          child.stdout.write(
+            JSON.stringify({ data: { ...unconfigured, activity: [{ id: 'reply', draft }] } })
+          );
+          child.emit('close', 0);
+        });
+        return child;
+      });
+      vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+      type Handle = (event: IpcMainInvokeEvent, request: EmailRequest) => Promise<EmailSnapshot>;
+      const register = vi.fn<(_channel: string, handler: Handle) => void>();
+      const worker = new DesktopEmailWorker({ isPackaged: false, resourcesPath: '' });
+      worker.register({ handle: register } as unknown as IpcMain);
+      const sender = { mainFrame: {} } as WebContents;
+      worker.trustRenderer(sender);
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const request = { op: 'send', id: 'reply', revision: 0, draft_digest: 'untrusted' } as const;
+      await register.mock.calls[0][1](event, request);
+      await worker.stop();
+      expect(dialog.showMessageBox).toHaveBeenLastCalledWith(
+        {},
+        expect.objectContaining({
+          message: expect.stringContaining(draft.recipient),
+          detail: `Subject: ${draft.subject}\n\n${draft.text}`,
+        })
+      );
+      expect(commands).toEqual(
+        response === 1
+          ? [{ op: 'status' }, { ...request, draft_digest: draft.digest }]
+          : [{ op: 'status' }]
+      );
+    }
+  );
 
   it('cancels queued polling ahead of a settings change and rejects child frames', async () => {
     vi.stubEnv('HOME', '/test/home');

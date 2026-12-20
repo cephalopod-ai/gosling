@@ -1,10 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {
-  assertPathWithinRoots,
-  canonicalizePotentialPath,
-  isPathWithinRoot,
-} from './rendererFileAccess';
+import { assertPathWithinRoots, canonicalizePotentialPath } from './rendererFileAccess';
 
 const ARTIFACT_CAPABILITY_EXTENSIONS = new Set([
   '.csv',
@@ -27,28 +23,25 @@ const ARTIFACT_CAPABILITY_EXTENSIONS = new Set([
   '.xlsx',
 ]);
 
-async function canonicalRoots(roots: string[]): Promise<string[]> {
-  const results = await Promise.allSettled(roots.map(canonicalizePotentialPath));
-  return results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
-}
+const OPENABLE_ARTIFACT_EXTENSIONS = new Set([
+  ...ARTIFACT_CAPABILITY_EXTENSIONS,
+  '.gif',
+  '.jpeg',
+  '.jpg',
+  '.png',
+  '.webp',
+  '.mp3',
+  '.wav',
+  '.m4a',
+  '.mp4',
+  '.mov',
+  '.webm',
+]);
 
-// A deliverable outside every approved root may still become an exact-file capability, but a
-// reference that enters an approved root and leaves it through a symlink must not: the renderer
-// would otherwise gain the link target, which nobody approved.
-async function leavesApprovedRootThroughSymlink(
-  filePath: string,
-  resolvedPath: string,
-  roots: string[]
-): Promise<boolean> {
-  if (roots.some((root) => isPathWithinRoot(resolvedPath, root))) return false;
-  let ancestor = path.dirname(path.resolve(filePath));
-  while (true) {
-    const canonicalAncestor = await canonicalizePotentialPath(ancestor);
-    if (roots.some((root) => isPathWithinRoot(canonicalAncestor, root))) return true;
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) return false;
-    ancestor = parent;
-  }
+export async function canOpenArtifact(filePath: string): Promise<boolean> {
+  if (!OPENABLE_ARTIFACT_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return false;
+  const stats = await fs.lstat(filePath);
+  return stats.isFile() && (process.platform === 'win32' || (stats.mode & 0o111) === 0);
 }
 
 export async function resolveArtifactFileCapability(
@@ -56,24 +49,23 @@ export async function resolveArtifactFileCapability(
   approvedRoots: string[]
 ): Promise<string | null> {
   if (!ARTIFACT_CAPABILITY_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return null;
-  const resolvedPath = await canonicalizePotentialPath(filePath);
-  if (!(await fs.stat(resolvedPath)).isFile()) return null;
-  const roots = await canonicalRoots(approvedRoots);
-  return (await leavesApprovedRootThroughSymlink(filePath, resolvedPath, roots))
-    ? null
-    : resolvedPath;
+  try {
+    const resolvedPath = await assertPathWithinRoots(filePath, approvedRoots);
+    return (await fs.lstat(resolvedPath)).isFile() ? resolvedPath : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function assertArtifactFileAccess(
   filePath: string,
   baseDirectory: string | undefined,
   approvedRoots: string[],
-  routedOutputRoots: string[],
   grantedFiles: Set<string>
 ): Promise<string> {
   const candidate =
     baseDirectory && !path.isAbsolute(filePath) ? path.join(baseDirectory, filePath) : filePath;
   const resolvedPath = await canonicalizePotentialPath(candidate);
   if (grantedFiles.has(resolvedPath)) return resolvedPath;
-  return assertPathWithinRoots(resolvedPath, [...approvedRoots, ...routedOutputRoots]);
+  return assertPathWithinRoots(resolvedPath, approvedRoots);
 }

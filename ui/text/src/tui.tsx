@@ -39,7 +39,12 @@ import {
   renderQueuedMessages,
 } from "./components/ContentRenderers.js";
 import { Header } from "./components/Header.js";
-import { PermissionPrompt, textModePermission } from "./components/PermissionPrompt.js";
+import {
+  type PendingPermission,
+  PermissionPrompt,
+  PermissionQueue,
+  textModePermission,
+} from "./components/PermissionPrompt.js";
 import { Rule } from "./components/Rule.js";
 import { ToolCallExpanded } from "./components/ToolCallExpanded.js";
 import type { ToolCallInfo } from "./toolcall.js";
@@ -77,6 +82,7 @@ const InputBar = React.memo(function InputBar({
   scrollHint,
   placeholder,
   focused,
+  spaceOpensTool,
   pastedFull,
   onPastedFullChange,
 }: {
@@ -88,6 +94,7 @@ const InputBar = React.memo(function InputBar({
   scrollHint: boolean;
   placeholder?: string;
   focused: boolean;
+  spaceOpensTool: boolean;
   pastedFull: string | null;
   onPastedFullChange: (v: string | null) => void;
 }) {
@@ -98,6 +105,12 @@ const InputBar = React.memo(function InputBar({
   // updated synchronously on every event, rather than from props.
   const liveInputRef = useRef(input);
   const pasteModeRef = useRef(pastedFull !== null);
+  const routing = useRef({ focused, spaceOpensTool });
+  routing.current = { focused, spaceOpensTool };
+  const ownsInput = useCallback((ch: string) => {
+    const current = routing.current;
+    return current.focused && !(ch === " " && current.spaceOpensTool);
+  }, []);
 
   const appendText = useCallback(
     (text: string) => {
@@ -145,6 +158,7 @@ const InputBar = React.memo(function InputBar({
 
   const handlePasteModeInput = useCallback(
     (ch: string, key: Key) => {
+      if (!ownsInput(ch)) return;
       if (key.return) {
         handleSubmit();
         return;
@@ -157,7 +171,7 @@ const InputBar = React.memo(function InputBar({
         appendText(ch);
       }
     },
-    [handleSubmit, clearInput, appendText],
+    [handleSubmit, clearInput, appendText, ownsInput],
   );
 
   useInput(handlePasteModeInput, {
@@ -228,6 +242,7 @@ const InputBar = React.memo(function InputBar({
                 handlerRef.current = handler;
                 useInput(
                   (ch, key) => {
+                    if (!ownsInput(ch)) return;
                     if (key.shift && (key.upArrow || key.downArrow)) return;
                     // Ink reports Ctrl+P as ch="p", which the input would insert
                     // as text while the app-level handler opens its overlay.
@@ -572,14 +587,11 @@ function App({
     | { screen: "extensions" }
     | { screen: "diff"; content: string; truncated: boolean };
   const [overlay, setOverlay] = useState<Overlay | null>(null);
-  // ARC-GOS-001: a pending `session/request_permission` call the human has
-  // not yet answered. Resolved only from PermissionPrompt's onRespond, so
-  // no tool call the permission pipeline flagged for confirmation can
-  // proceed without a real keypress.
-  const [pendingPermission, setPendingPermission] = useState<{
-    request: RequestPermissionRequest;
-    resolve: (response: RequestPermissionResponse) => void;
-  } | null>(null);
+  const [pendingPermission, setPendingPermission] =
+    useState<PendingPermission | null>(null);
+  const [permissions] = useState(
+    () => new PermissionQueue(setPendingPermission),
+  );
 
   const clientRef = useRef<GoslingClient | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -749,12 +761,13 @@ function App({
         setStatus(`error`);
         appendError(errorMsg);
       } finally {
+        permissions.cancelAll();
         promptActiveRef.current = false;
         cancelRequestedRef.current = false;
         setLoading(false);
       }
     },
-    [appendAgent, appendError, addUserTurn],
+    [appendAgent, appendError, addUserTurn, permissions],
   );
 
   const processQueue = useCallback(async () => {
@@ -821,16 +834,13 @@ function App({
 
         const client = new GoslingClient(
           () => ({
-            // ARC-GOS-001: relay the request to the human instead of
-            // deciding on their behalf. The promise only resolves once
-            // PermissionPrompt calls the stored `resolve` from a real
-            // keypress (see the pendingPermission render branch below).
             requestPermission: async (
               params: RequestPermissionRequest,
             ): Promise<RequestPermissionResponse> => {
-              return new Promise<RequestPermissionResponse>((resolve) => {
-                setPendingPermission({ request: params, resolve });
-              });
+              if (cancelled || cancelRequestedRef.current) {
+                return { outcome: { outcome: "cancelled" } };
+              }
+              return permissions.request(params);
             },
             sessionUpdate: async (params: SessionNotification) => {
               const update = params.update;
@@ -891,9 +901,11 @@ function App({
 
     return () => {
       cancelled = true;
+      permissions.cancelAll();
     };
   }, [
     serverConnection,
+    permissions,
     createSession,
     appendAgent,
     handleToolCall,
@@ -980,14 +992,12 @@ function App({
     [loading, sendPrompt, runSlashCommand],
   );
 
-  const pendingPermissionRef = useRef(pendingPermission);
-  pendingPermissionRef.current = pendingPermission;
-
   // The first esc/ctrl+c during a turn sends `session/cancel` so the server
   // can close the turn cleanly; quitting mid-turn instead killed the ACP
   // child and left the session's lease and tool request dangling. A second
   // press while the cancel is pending quits.
   const interrupt = useCallback(() => {
+    permissions.cancelAll();
     const client = clientRef.current;
     const sid = sessionIdRef.current;
     if (
@@ -1003,18 +1013,21 @@ function App({
     queueRef.current = [];
     setQueuedMessages([]);
     setStatus("cancelling…");
-    const pending = pendingPermissionRef.current;
-    if (pending) {
-      setPendingPermission(null);
-      pending.resolve({ outcome: { outcome: "cancelled" } });
-    }
     client
       .cancel({ sessionId: sid })
       .catch((e: unknown) => appendError(formatError(e)));
-  }, [exit, appendError]);
+  }, [exit, appendError, permissions]);
 
   useInput((ch, key) => {
-    if (ch === "c" && key.ctrl) interrupt();
+    if (ch !== "c" || !key.ctrl) return;
+    if (!pendingPermission && overlay) {
+      setOverlay(null);
+    } else if (!pendingPermission && toolCallExpanded) {
+      setToolCallExpanded(false);
+      setToolCallExpandedScroll(0);
+    } else {
+      interrupt();
+    }
   });
 
   const PAD_X = 2;
@@ -1268,13 +1281,11 @@ function App({
         alignItems="center"
       >
         <PermissionPrompt
+          key={pending.id}
           request={pending.request}
           width={Math.min(safeTermWidth - 4, 72)}
           height={safeTermHeight}
-          onRespond={(response) => {
-            setPendingPermission(null);
-            pending.resolve(response);
-          }}
+          onRespond={(response) => permissions.respond(pending, response)}
         />
       </Box>
     );
@@ -1411,7 +1422,8 @@ function App({
           queued={queuedMessages.length > 0}
           scrollHint={!bannerVisible && turns.length > 1}
           placeholder={bannerVisible ? INITIAL_GREETING : undefined}
-          focused={showInputBar}
+          focused={!toolCallExpanded}
+          spaceOpensTool={selectedToolCallIdx !== null}
           pastedFull={pastedFull}
           onPastedFullChange={setPastedFull}
         />

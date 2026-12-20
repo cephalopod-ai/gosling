@@ -16,7 +16,12 @@ import {
 } from "./colors.js";
 import { Spinner, SPINNER_FRAMES } from "./components/Spinner.js";
 import { ErrorScreen } from "./components/ErrorScreen.js";
-import { truncateTerminalText } from "./utils.js";
+import {
+  centeredListStart,
+  selectorLayout,
+  truncateTerminalText,
+  wrapTerminalText,
+} from "./utils.js";
 
 type Phase =
   | "loading"
@@ -65,53 +70,30 @@ export const ProviderSelector = React.memo(function ProviderSelector({
     );
   })();
 
-  // Calculate grid dimensions based on terminal size
-  const cardWidth = 36; // Width of each provider card
-  const cardHeight = 8; // Height of each provider card
-  const minSpacing = 2; // Minimum spacing between cards
-
-  const availableWidth = columns - 4; // Leave margins
-  // Header: marginTop(1) + title+mb(2) + subtitle+mb(3) + searchbar+mb(5) = 11
-  // Footer: mt(2) + text(1) = 3, plus potential scroll indicators(2)
-  const availableHeight = height - 16;
-
+  const { gap, contentRows } = selectorLayout(height);
+  const availableWidth = columns - 4;
+  const searchWidth = Math.min(60, availableWidth);
+  const compact = contentRows < 8;
+  const cardWidth = compact ? availableWidth : Math.min(36, availableWidth);
+  const cardHeight = compact ? 1 : 8;
+  const columnSpacing = 2;
+  const rowSpacing = compact ? 0 : 1;
   const cardsPerRow = Math.max(
     1,
-    Math.floor(availableWidth / (cardWidth + minSpacing)),
+    Math.floor((availableWidth + columnSpacing) / (cardWidth + columnSpacing)),
   );
-  // Cap horizontal gap so it doesn't grow unbounded on wide terminals
-  const columnSpacing = Math.min(
-    minSpacing,
-    Math.floor(
-      (availableWidth - cardsPerRow * cardWidth) / Math.max(1, cardsPerRow - 1),
-    ),
+  const rowsVisible = Math.floor(
+    (contentRows + rowSpacing) / (cardHeight + rowSpacing),
   );
-  // Terminal chars are ~2× taller than wide, so 1 row ≈ 2 columns visually
-  const rowSpacing = 1;
-  const rowsVisible = Math.max(
-    1,
-    Math.floor((availableHeight + rowSpacing) / (cardHeight + rowSpacing)),
-  );
-
   const totalRows = Math.ceil(filtered.length / cardsPerRow);
   const selectedRow = Math.floor(selectedIdx / cardsPerRow);
-  // Calculate scroll offset for rows
-  const [scrollRow, setScrollRow] = useState(0);
-
-  useEffect(() => {
-    if (selectedRow < scrollRow) {
-      setScrollRow(selectedRow);
-    } else if (selectedRow >= scrollRow + rowsVisible) {
-      setScrollRow(selectedRow - rowsVisible + 1);
-    }
-  }, [selectedRow, rowsVisible, scrollRow]);
+  const scrollRow = centeredListStart(selectedRow, totalRows, rowsVisible);
 
   useInput((ch, key) => {
     if (key.escape) {
       if (searchQuery) {
         setSearchQuery("");
         setSelectedIdx(0);
-        setScrollRow(0);
         return;
       }
       if (onBack) {
@@ -124,13 +106,11 @@ export const ProviderSelector = React.memo(function ProviderSelector({
       if (key.backspace || key.delete) {
         setSearchQuery((q) => q.slice(0, -1));
         setSelectedIdx(0);
-        setScrollRow(0);
         return;
       }
       if (ch && ch.length === 1 && !key.ctrl && !key.meta) {
         setSearchQuery((q) => q + ch);
         setSelectedIdx(0);
-        setScrollRow(0);
       }
       return;
     }
@@ -162,13 +142,11 @@ export const ProviderSelector = React.memo(function ProviderSelector({
     if (key.backspace || key.delete) {
       setSearchQuery((q) => q.slice(0, -1));
       setSelectedIdx(0);
-      setScrollRow(0);
       return;
     }
     if (ch && ch.length === 1 && !key.ctrl && !key.meta) {
       setSearchQuery((q) => q + ch);
       setSelectedIdx(0);
-      setScrollRow(0);
     }
   });
 
@@ -182,13 +160,29 @@ export const ProviderSelector = React.memo(function ProviderSelector({
     const cardBorderColor = isSelected ? GOLD : RULE_COLOR;
     const textColor = isSelected ? TEXT_PRIMARY : TEXT_SECONDARY;
 
-    // Calculate actual content width: cardWidth - borders (2) - paddingX (2)
+    if (compact) {
+      return (
+        <Box key={provider.providerId} width={cardWidth} height={1}>
+          <Text color={isSelected ? GOLD : textColor} wrap="truncate">
+            {isSelected ? "▸ " : "  "}
+            {truncateTerminalText(provider.providerName, cardWidth - 4)}
+            {provider.configured ? " ✓" : ""}
+          </Text>
+        </Box>
+      );
+    }
+
     const contentWidth = cardWidth - 4;
-    // Width for title (leave space for icons: 2-3 chars)
     const titleWidth = contentWidth - 3;
-    // Available lines for description: cardHeight - borders (2) - title (1) - margin (1) - name (1) - margin (1)
-    const descriptionMaxLines = Math.max(1, cardHeight - 6);
-    const descriptionMaxChars = descriptionMaxLines * contentWidth;
+    // Two borders, title, identifier and two vertical gaps leave two lines.
+    const descriptionRows = cardHeight - 6;
+    const description = wrapTerminalText(
+      truncateTerminalText(
+        provider.description,
+        contentWidth * descriptionRows,
+      ),
+      contentWidth,
+    ).slice(0, descriptionRows);
 
     return (
       <Box
@@ -204,7 +198,7 @@ export const ProviderSelector = React.memo(function ProviderSelector({
         <Box justifyContent="space-between" alignItems="center">
           <Box width={titleWidth} flexShrink={1}>
             <Text color={textColor} bold={isSelected} wrap="truncate">
-              {provider.providerName}
+              {truncateTerminalText(provider.providerName, titleWidth)}
             </Text>
           </Box>
           <Box flexShrink={0}>
@@ -215,19 +209,19 @@ export const ProviderSelector = React.memo(function ProviderSelector({
           </Box>
         </Box>
 
-        <Box marginTop={1} flexDirection="column" flexGrow={1}>
+        <Box marginTop={1} flexDirection="column">
           <Box width={contentWidth}>
             <Text color={TEXT_DIM} wrap="truncate">
-              {provider.providerId}
+              {truncateTerminalText(provider.providerId, contentWidth)}
             </Text>
           </Box>
           {provider.description && (
-            <Box marginTop={1} width={contentWidth}>
-              <Text color={TEXT_DIM} wrap="truncate" dimColor>
-                {provider.description.length > descriptionMaxChars
-                  ? provider.description.slice(0, descriptionMaxChars - 1) + "…"
-                  : provider.description}
-              </Text>
+            <Box marginTop={1} width={contentWidth} flexDirection="column">
+              {description.map((line, i) => (
+                <Text key={i} color={TEXT_DIM} wrap="truncate" dimColor>
+                  {line}
+                </Text>
+              ))}
             </Box>
           )}
         </Box>
@@ -270,31 +264,40 @@ export const ProviderSelector = React.memo(function ProviderSelector({
   return (
     <Box flexDirection="column" height={height} width={columns} paddingX={2}>
       {/* Header */}
-      <Box marginTop={1} />
-      <Box justifyContent="center" marginBottom={1}>
-        <Text color={TEXT_PRIMARY} bold>
-          {title ?? "◆ Welcome to gosling ◆"}
+      <Box marginTop={gap} />
+      <Box justifyContent="center" marginBottom={gap}>
+        <Text color={TEXT_PRIMARY} bold wrap="truncate">
+          {truncateTerminalText(
+            title ?? "◆ Welcome to gosling ◆",
+            availableWidth,
+          )}
         </Text>
       </Box>
-      <Box justifyContent="center" marginBottom={2}>
-        <Text color={TEXT_DIM}>
-          {subtitle ?? "Connect an AI model provider to get started"}
+      <Box justifyContent="center" marginBottom={2 * gap}>
+        <Text color={TEXT_DIM} wrap="truncate">
+          {truncateTerminalText(
+            subtitle ?? "Connect an AI model provider to get started",
+            availableWidth,
+          )}
         </Text>
       </Box>
 
       {/* Search Bar */}
-      <Box justifyContent="center" marginBottom={2}>
+      <Box justifyContent="center" marginBottom={2 * gap}>
         <Box
           borderStyle="round"
           borderColor={RULE_COLOR}
           paddingX={2}
-          width={Math.min(60, availableWidth)}
+          width={searchWidth}
         >
           <Text color={CRANBERRY} bold>
             {"❯ "}
           </Text>
           <Text color={searchQuery ? TEXT_PRIMARY : TEXT_DIM} wrap="truncate">
-            {searchQuery || "search providers…"}
+            {truncateTerminalText(
+              searchQuery || "search providers…",
+              searchWidth - 8,
+            )}
           </Text>
         </Box>
       </Box>
@@ -302,13 +305,13 @@ export const ProviderSelector = React.memo(function ProviderSelector({
       {/* Provider Grid */}
       <Box flexDirection="column" flexGrow={1} justifyContent="flex-start">
         {filtered.length === 0 ? (
-          <Box justifyContent="center" alignItems="center" height={10}>
+          <Box justifyContent="center" alignItems="center" height={contentRows}>
             <Text color={TEXT_DIM}>No matching providers found</Text>
           </Box>
         ) : (
           <>
             {scrollRow > 0 && (
-              <Box justifyContent="center" marginBottom={1}>
+              <Box justifyContent="center">
                 <Text color={TEXT_DIM}>
                   ▲ {scrollRow * cardsPerRow} more above
                 </Text>
@@ -320,7 +323,7 @@ export const ProviderSelector = React.memo(function ProviderSelector({
             </Box>
 
             {scrollRow + rowsVisible < totalRows && (
-              <Box justifyContent="center" marginTop={1}>
+              <Box justifyContent="center">
                 <Text color={TEXT_DIM}>
                   ▼ {filtered.length - (scrollRow + rowsVisible) * cardsPerRow}{" "}
                   more below
@@ -332,9 +335,11 @@ export const ProviderSelector = React.memo(function ProviderSelector({
       </Box>
 
       {/* Footer */}
-      <Box justifyContent="center" marginTop={2}>
-        <Text color={TEXT_DIM}>
-          ↑↓←→ navigate · enter select · type to search
+      <Box justifyContent="center" marginTop={2 * gap}>
+        <Text color={TEXT_DIM} wrap="truncate">
+          {columns < 64
+            ? "↑↓ · enter select"
+            : "↑↓←→ navigate · enter select · type to search"}
           {onBack ? " · esc back" : " · esc clear"}
         </Text>
       </Box>
@@ -571,7 +576,7 @@ const SuccessScreen = React.memo(function SuccessScreen({
   const columns = stdout?.columns ?? 80;
 
   // Calculate content height for proper centering
-  const contentHeight = 1 + (provider ? 1 : 0); // success message + provider text
+  const contentHeight = 1 + (provider ? 2 : 0);
   const topPad = Math.max(0, Math.floor((height - contentHeight) / 2));
 
   return (
@@ -589,8 +594,11 @@ const SuccessScreen = React.memo(function SuccessScreen({
         </Text>
         {provider && (
           <Box marginTop={1}>
-            <Text color={TEXT_SECONDARY}>
-              Connected to {provider.providerName}
+            <Text color={TEXT_SECONDARY} wrap="truncate">
+              {truncateTerminalText(
+                `Connected to ${provider.providerName}`,
+                columns,
+              )}
             </Text>
           </Box>
         )}

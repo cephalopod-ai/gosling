@@ -85,6 +85,15 @@ export function isAcpPermissionRequestPending(
   );
 }
 
+export function isAcpPermissionOptionAvailable(
+  sessionId: string,
+  toolCallId: string,
+  action: ScopedPermission
+): boolean {
+  const pending = pendingRequests.get(permissionRequestKey(sessionId, toolCallId));
+  return !!pending && !!permissionOptionIdForAction(pending.request, action);
+}
+
 /**
  * Returns false for stale requests or unavailable choices, leaving any pending request intact.
  * Success acknowledges the choice's delivery, not the backend's persistent permission save.

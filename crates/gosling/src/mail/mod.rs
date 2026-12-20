@@ -197,6 +197,7 @@ enum Request {
     Send {
         id: String,
         revision: u64,
+        draft_digest: String,
     },
     Restore {
         id: String,
@@ -562,8 +563,16 @@ async fn dispatch(request: Request) -> Result<serde_json::Value> {
             state.note("The next inbox check will start from new mail");
             state.changed(&store)?;
         }
-        Request::Send { id, revision } => {
+        Request::Send {
+            id,
+            revision,
+            draft_digest,
+        } => {
             state.check_revision(revision)?;
+            ensure!(
+                state.activity_mut(&id)?.draft_digest()? == draft_digest,
+                "This reply changed. Review it again before sending"
+            );
             send_reply(&store, &mut state, &id).await?;
         }
         Request::Restore { id, revision } => {
@@ -611,7 +620,7 @@ async fn dispatch(request: Request) -> Result<serde_json::Value> {
                 "Discarded local content"
             }
             .into();
-            store.write(&state)?;
+            state.changed(&store)?;
         }
     }
     state.snapshot()
@@ -1292,7 +1301,7 @@ where
     let message = submission::authorized_message(settings, draft, &item.subject, id)?;
     item.status = "SMTP delivery outcome uncertain".into();
     item.draft = None;
-    store.write(state)?;
+    state.changed(store)?;
     let result = timed(
         submit(message),
         "SMTP delivery outcome uncertain. Check Sent before following up",
@@ -1312,7 +1321,7 @@ async fn restore(store: &MailStore, state: &mut Ledger, id: &str) -> Result<()> 
     if item.local_folder.as_deref() == Some("Trash") && item.local_body.is_some() {
         item.local_folder = Some("Inbox".into());
         item.status = "Restored to local Inbox".into();
-        return store.write(state);
+        return state.changed(store);
     }
     ensure!(
         account.tested,
@@ -1353,7 +1362,7 @@ async fn restore(store: &MailStore, state: &mut Ledger, id: &str) -> Result<()> 
     );
     item.trashed = None;
     item.status = "Restore outcome uncertain".into();
-    store.write(state)?;
+    state.changed(store)?;
     let result = timed(
         incoming::move_uid(&mut session, location.uid, incoming::INBOX),
         "Restore was refused or its outcome is uncertain",
@@ -1368,7 +1377,6 @@ async fn restore(store: &MailStore, state: &mut Ledger, id: &str) -> Result<()> 
             state.activity_mut(id)?.status =
                 "Restored to INBOX. Reset the paused inbox checkpoint before resuming".into();
             state.account_mut()?.enabled = false;
-            return state.changed(store);
         }
         Err(error) => state.activity_mut(id)?.status = error.to_string(),
     }

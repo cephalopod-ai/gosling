@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   RendererDirectoryGrantRegistry,
   isOverlyBroadRoot,
@@ -102,6 +102,31 @@ describe('RendererDirectoryGrantRegistry', () => {
     expect(registry.isGrantedDirectory(99, path.resolve(os.homedir()))).toBe(false);
     const stored = JSON.parse(fs.readFileSync(storePath, 'utf8')) as { roots: string[] };
     expect(stored.roots).toEqual([fs.realpathSync.native(approved)]);
+  });
+
+  it('refuses sensitive and non-directory launch and recovery roots while preserving native picks', () => {
+    const { approved, denied, storePath } = fixture();
+    const registry = new RendererDirectoryGrantRegistry(storePath);
+    const home = vi.spyOn(os, 'homedir').mockReturnValue(denied);
+    try {
+      const credentials = path.join(denied, '.ssh');
+      fs.mkdirSync(credentials);
+      registry.grantLaunchDirectory(10, credentials);
+      expect(registry.rootsFor(10)).toEqual([]);
+      registry.grantSelectedPath(10, credentials, false);
+      expect(registry.isGrantedDirectory(10, credentials)).toBe(true);
+      expect(registry.approvedDirectory(10, credentials)).toBeUndefined();
+      const file = path.join(approved, 'report.txt');
+      fs.writeFileSync(file, 'text');
+      registry.grantLaunchDirectory(10, file);
+      expect(registry.isGrantedDirectory(10, approved)).toBe(false);
+      registry.grantLaunchDirectory(10, approved);
+      expect(registry.approvedDirectory(10, approved)).toBe(fs.realpathSync.native(approved));
+      expect(registry.approvedDirectory(10, file)).toBeUndefined();
+      expect(registry.approvedDirectory(11, approved)).toBeUndefined();
+    } finally {
+      home.mockRestore();
+    }
   });
 
   it('keeps trusted launch roots transient and scoped to one renderer', () => {

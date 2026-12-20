@@ -23,6 +23,14 @@ impl WorkspaceService {
         Ok(effective_profiles(&document))
     }
 
+    pub(crate) async fn refreshed_credential_profiles(&self) -> Result<Vec<CredentialProfile>> {
+        // An alias refresh failure must not hide other stored profiles.
+        if let Err(error) = self.sync_global_alias_profiles().await {
+            tracing::warn!(%error, "Failed to refresh provider credential profiles");
+        }
+        self.listed_credential_profiles().await
+    }
+
     /// Profiles as a credential picker presents them: an alias whose provider is
     /// no longer set up (see `set_up_alias_profile`) is listed as `Missing`.
     /// Stored profiles and credential resolution are unchanged, so an existing

@@ -383,6 +383,7 @@ pub struct SessionUpdateBuilder<'a> {
     credential_binding_id: Option<Option<String>>,
     workspace_context: Option<Option<WorkspaceSessionContext>>,
     gosling_mode: Option<GoslingMode>,
+    expected_gosling_mode: Option<String>,
     archived_at: Option<Option<DateTime<Utc>>>,
 
     project_id: Option<Option<String>>,
@@ -422,6 +423,7 @@ impl<'a> SessionUpdateBuilder<'a> {
             credential_binding_id: None,
             workspace_context: None,
             gosling_mode: None,
+            expected_gosling_mode: None,
             archived_at: None,
             project_id: None,
         }
@@ -1079,6 +1081,7 @@ impl SessionManager {
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn inherit_skill_admissions(
         &self,
         parent_session_id: &str,
@@ -1157,6 +1160,9 @@ impl SessionManager {
     /// before finishing and records a stale in-progress ACP run as interrupted.
     /// Returns whether a closure notice was written.
     pub async fn close_interrupted_turn(&self, session_id: &str) -> Result<bool> {
+        if let Err(error) = self.storage.recover_session_handoffs(session_id).await {
+            tracing::warn!(%error, "Could not reconcile interrupted handoffs during load");
+        }
         self.storage
             .close_unfinished_turn(session_id, turn_closure::TurnClosureTrigger::Reopen)
             .await
@@ -5873,6 +5879,14 @@ mod tests {
 
         let first_usage = Usage::new(Some(10), Some(5), None).with_cache_tokens(Some(2), None);
         let second_usage = Usage::new(Some(20), Some(10), None).with_cache_tokens(None, Some(3));
+        let gate = manager.storage().acquire_write_guard().await;
+        let waiting = manager.record_usage(&session.id, first_usage, first_usage, None);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), waiting)
+                .await
+                .is_err()
+        );
+        drop(gate);
         let first = manager.record_usage(&session.id, first_usage, first_usage, Some(0.25));
         let second = manager.record_usage(&session.id, second_usage, second_usage, Some(0.75));
 

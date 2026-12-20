@@ -6,6 +6,7 @@ import type { App, IpcMain } from 'electron';
 import { BrowserWindow } from 'electron';
 import { execFileSync, spawn } from 'child_process';
 import { desktopCommandChannels } from '../ipc/channels';
+import type { RendererDirectoryGrantRegistry } from '../utils/rendererDirectoryGrants';
 import type { Settings } from '../utils/settings';
 
 export interface SystemIpcDependencies {
@@ -17,6 +18,8 @@ export interface SystemIpcDependencies {
   focusWindow: () => void;
   activeWakelockSessionsByWindow: Map<number, Set<string>>;
   syncWindowPowerSaveBlocker: (windowId: number) => void;
+  workingDirsByWindow: ReadonlyMap<number, string>;
+  rendererDirectoryGrants: Pick<RendererDirectoryGrantRegistry, 'approvedDirectory'>;
   setSessionRecoveryActive: (
     windowId: number,
     sessionId: string,
@@ -54,6 +57,8 @@ export function registerSystemIpcHandlers(
     focusWindow,
     activeWakelockSessionsByWindow,
     syncWindowPowerSaveBlocker,
+    workingDirsByWindow,
+    rendererDirectoryGrants,
     setSessionRecoveryActive,
   } = dependencies;
 
@@ -193,11 +198,17 @@ export function registerSystemIpcHandlers(
         !windowId ||
         typeof sessionId !== 'string' ||
         typeof workingDir !== 'string' ||
+        workingDir.length > 4096 ||
         typeof active !== 'boolean'
       ) {
         return false;
       }
-      return setSessionRecoveryActive(windowId, sessionId, workingDir, active);
+      const directory =
+        active && workingDirsByWindow.get(windowId) !== workingDir
+          ? rendererDirectoryGrants.approvedDirectory(event.sender.id, workingDir)
+          : workingDir;
+      if (directory === undefined) return false;
+      return setSessionRecoveryActive(windowId, sessionId, directory, active);
     }
   );
   targetIpcMain.handle(desktopCommandChannels.setSpellcheck, async (_event, enable: boolean) => {

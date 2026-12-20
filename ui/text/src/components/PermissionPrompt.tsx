@@ -56,6 +56,52 @@ export function textModePermission(
     : { outcome: { outcome: "cancelled" } };
 }
 
+export interface PendingPermission {
+  id: number;
+  request: RequestPermissionRequest;
+}
+
+export class PermissionQueue {
+  private nextId = 0;
+  private readonly pending: Array<
+    PendingPermission & {
+      resolve: (response: RequestPermissionResponse) => void;
+    }
+  > = [];
+
+  constructor(
+    private readonly show: (item: PendingPermission | null) => void,
+  ) {}
+
+  request(
+    request: RequestPermissionRequest,
+  ): Promise<RequestPermissionResponse> {
+    if (request.options.length === 0) {
+      return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    }
+    return new Promise((resolve) => {
+      const item = { id: this.nextId++, request, resolve };
+      this.pending.push(item);
+      if (this.pending.length === 1) this.show(item);
+    });
+  }
+
+  respond(item: PendingPermission, answer: RequestPermissionResponse) {
+    // A repeated keypress can reach the previous prompt before Ink remounts.
+    if (this.pending[0] !== item) return;
+    this.pending.shift()!.resolve(answer);
+    this.show(this.pending[0] ?? null);
+  }
+
+  cancelAll() {
+    if (!this.pending.length) return;
+    for (const item of this.pending.splice(0)) {
+      item.resolve({ outcome: { outcome: "cancelled" } });
+    }
+    this.show(null);
+  }
+}
+
 export function permissionPromptLayout(
   height: number,
   optionCount: number,

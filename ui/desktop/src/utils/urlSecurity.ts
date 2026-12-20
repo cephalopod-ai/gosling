@@ -13,6 +13,7 @@ export const BLOCKED_PROTOCOLS = [
   'about:',
   'chrome:',
   'chrome-extension:',
+  'gosling:',
 ];
 
 // Protocols that are safe to open without confirmation
@@ -61,7 +62,6 @@ export const SAFE_PROTOCOLS = [
   'googlechrome:',
   'firefox:',
   'safari:',
-  'gosling:',
 ];
 
 /**

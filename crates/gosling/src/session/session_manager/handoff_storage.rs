@@ -29,7 +29,65 @@ fn status_name(status: SessionHandoffStatusDto) -> &'static str {
     }
 }
 
+// This field is private to the in-flight row. It is never sent to a
+// provider or client and disappears with the next status transition.
+fn stored_snapshot_json(snapshot: &SessionHandoffSnapshotV1Dto) -> Result<String> {
+    if snapshot.status == SessionHandoffStatusDto::Activating {
+        let mut json = serde_json::to_value(snapshot)?;
+        json["_activationOwnerPid"] = serde_json::json!(std::process::id());
+        return Ok(serde_json::to_string(&json)?);
+    }
+    Ok(serde_json::to_string(snapshot)?)
+}
+
 impl SessionStorage {
+    pub(super) async fn recover_interrupted_handoffs(
+        pool: &sqlx::SqlitePool,
+        session_id: Option<&str>,
+    ) -> Result<()> {
+        // Age and the absence of a prompt lease cannot establish that
+        // another window stopped switching providers. Leave legacy rows
+        // without an owner untouched.
+        let rows = sqlx::query_as::<_, (String, Option<i64>)>(
+            "SELECT snapshot_id, json_extract(snapshot_json, '$._activationOwnerPid')
+             FROM session_handoff_snapshots
+             WHERE status = 'activating' AND (? IS NULL OR session_id = ?)",
+        )
+        .bind(session_id)
+        .bind(session_id)
+        .fetch_all(pool)
+        .await?;
+        for (snapshot_id, pid) in rows {
+            let Some(pid) = pid.and_then(|pid| u32::try_from(pid).ok()) else {
+                continue;
+            };
+            if crate::subprocess::process_is_alive(pid).await {
+                continue;
+            }
+            let message =
+                "Provider activation was interrupted. Review the checkpoint before retrying.";
+            sqlx::query(
+                "UPDATE session_handoff_snapshots SET status = 'failed', failure = ?,
+                     snapshot_json = json_remove(json_set(snapshot_json, '$.status', 'failed', '$.failure', ?), '$._activationOwnerPid')
+                 WHERE snapshot_id = ? AND status = 'activating'
+                       AND json_extract(snapshot_json, '$._activationOwnerPid') = ?",
+            )
+            .bind(message)
+            .bind(message)
+            .bind(snapshot_id)
+            .bind(i64::from(pid))
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn recover_session_handoffs(&self, session_id: &str) -> Result<()> {
+        let pool = self.pool().await?;
+        let _guard = self.acquire_write_guard().await;
+        Self::recover_interrupted_handoffs(pool, Some(session_id)).await
+    }
+
     pub(super) async fn insert_handoff_snapshot_in_tx(
         tx: &mut Transaction<'_, Sqlite>,
         snapshot: &SessionHandoffSnapshotV1Dto,
@@ -154,7 +212,7 @@ impl SessionStorage {
         if status == SessionHandoffStatusDto::Active {
             snapshot.activated_at = Some(Utc::now().to_rfc3339());
         }
-        let snapshot_json = serde_json::to_string(&snapshot)?;
+        let snapshot_json = stored_snapshot_json(&snapshot)?;
         let updated = sqlx::query(
             "UPDATE session_handoff_snapshots SET status = ?, failure = ?, activated_at = ?, snapshot_json = ? WHERE snapshot_id = ? AND status = ?",
         )
@@ -183,7 +241,7 @@ impl SessionStorage {
         let updated = sqlx::query(
             "UPDATE session_handoff_snapshots SET snapshot_json = ?, acknowledged_at = ? WHERE snapshot_id = ? AND status = 'activating'",
         )
-        .bind(serde_json::to_string(snapshot)?)
+        .bind(stored_snapshot_json(snapshot)?)
         .bind(&snapshot.acknowledged_at)
         .bind(&snapshot.snapshot_id)
         .execute(pool)
@@ -192,6 +250,36 @@ impl SessionStorage {
             updated.rows_affected() == 1,
             "handoff snapshot is no longer activating"
         );
+        Ok(())
+    }
+
+    pub(super) async fn ensure_handoff_source_in_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        snapshot: &SessionHandoffSnapshotV1Dto,
+    ) -> Result<()> {
+        let latest_message_row = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(id) FROM messages WHERE session_id = ?",
+        )
+        .bind(&snapshot.session_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        anyhow::ensure!(
+            latest_message_row == snapshot.coverage.covered_through_row_id,
+            "session changed after the handoff checkpoint was prepared"
+        );
+
+        // MAX(id) alone misses edits in place. Existing unversioned
+        // snapshots retain their original high-water check.
+        let hash = &snapshot.coverage.source_hash;
+        if hash.starts_with("v2:") {
+            let source = super::SummarySource::read(tx, &snapshot.session_id).await?;
+            let content = hash.rsplit(':').next().unwrap_or_default();
+            anyhow::ensure!(
+                source.handoff_hash(content)? == *hash,
+                "session changed after the handoff checkpoint was prepared"
+            );
+        }
+
         Ok(())
     }
 
@@ -225,28 +313,7 @@ impl SessionStorage {
             latest_generation == snapshot.generation as i64,
             "handoff snapshot was superseded before activation"
         );
-        let latest_message_row = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT MAX(id) FROM messages WHERE session_id = ?",
-        )
-        .bind(&snapshot.session_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        anyhow::ensure!(
-            latest_message_row == snapshot.coverage.covered_through_row_id,
-            "session changed after the handoff checkpoint was prepared"
-        );
-
-        // MAX(id) alone misses edits in place. Existing unversioned
-        // snapshots retain their original high-water check.
-        let hash = &snapshot.coverage.source_hash;
-        if hash.starts_with("v2:") {
-            let source = super::SummarySource::read(&mut tx, &snapshot.session_id).await?;
-            let content = hash.rsplit(':').next().unwrap_or_default();
-            anyhow::ensure!(
-                source.handoff_hash(content)? == *hash,
-                "session changed after the handoff checkpoint was prepared"
-            );
-        }
+        Self::ensure_handoff_source_in_tx(&mut tx, &snapshot).await?;
 
         let current_context_tokens =
             if snapshot.delivery_strategy == HandoffDeliveryStrategyDto::NewContext {
@@ -408,7 +475,7 @@ impl SessionStorage {
             "UPDATE session_handoff_snapshots SET acknowledged_at = ?, snapshot_json = ? WHERE snapshot_id = ?",
         )
         .bind(&snapshot.acknowledged_at)
-        .bind(serde_json::to_string(&snapshot)?)
+        .bind(stored_snapshot_json(&snapshot)?)
         .bind(snapshot_id)
         .execute(&mut *tx)
         .await?;

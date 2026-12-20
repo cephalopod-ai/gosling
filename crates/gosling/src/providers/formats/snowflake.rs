@@ -3,8 +3,9 @@ use crate::mcp_utils::extract_text_from_resource;
 use anyhow::{anyhow, Result};
 use gosling_providers::conversation::token_usage::Usage;
 use gosling_providers::errors::ProviderError;
+use gosling_providers::json::tool_call_with_arguments;
 use gosling_providers::model::ModelConfig;
-use rmcp::model::{object, CallToolRequestParams, Role, Tool};
+use rmcp::model::{CallToolRequestParams, Role, Tool};
 use rmcp::object;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -195,10 +196,8 @@ pub fn parse_streaming_response(sse_data: &str) -> Result<Message> {
     // Add tool use if complete
     if let Some((id, name)) = tool_use_id.zip(tool_name) {
         if !tool_input.is_empty() {
-            let input_value = serde_json::from_str::<Value>(&tool_input)
-                .unwrap_or_else(|_| Value::String(tool_input.clone()));
-            let tool_call = CallToolRequestParams::new(name).with_arguments(object(input_value));
-            message = message.with_tool_request(&id, Ok(tool_call));
+            let input = serde_json::from_str(&tool_input).unwrap_or(Value::Null);
+            message = message.with_tool_request(&id, tool_call_with_arguments(name, input));
         } else {
             // Tool with no input - use empty object
             let tool_call = CallToolRequestParams::new(name).with_arguments(object!({}));
@@ -258,8 +257,7 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
                     .ok_or_else(|| anyhow!("Missing tool input"))?
                     .clone();
 
-                let tool_call = CallToolRequestParams::new(name).with_arguments(object(input));
-                message = message.with_tool_request(id, Ok(tool_call));
+                message = message.with_tool_request(id, tool_call_with_arguments(name, input));
             }
             Some("thinking") => {
                 let thinking = content
@@ -407,6 +405,26 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(15));
         assert_eq!(usage.total_tokens, Some(27)); // 12 + 15
 
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_tool_inputs_keep_the_request_id() -> Result<()> {
+        let response = json!({"content_list":[{"type":"tool_use","tool_use_id":"call1","name":"read","input":[]}]});
+        let sse = r#"data: {"choices":[{"delta":{"type":"tool_use","tool_use_id":"call1","name":"read","input":"{"}}]}"#;
+        for message in [
+            response_to_message(&response)?,
+            parse_streaming_response(sse)?,
+        ] {
+            let MessageContent::ToolRequest(request) = &message.content[0] else {
+                panic!("missing tool request")
+            };
+            assert_eq!(request.id, "call1");
+            assert_eq!(
+                request.tool_call.as_ref().unwrap_err().code,
+                rmcp::model::ErrorCode::INVALID_PARAMS
+            );
+        }
         Ok(())
     }
 

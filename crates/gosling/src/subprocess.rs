@@ -1,3 +1,4 @@
+use process_wrap::tokio::ChildWrapper;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -90,6 +91,47 @@ pub(crate) fn spawn_job_owned_subprocess(
     command.wrap(KillOnDrop);
     command.wrap(JobObject);
     command.spawn()
+}
+
+/// Owns the child process group so dropping the guard also terminates its descendants.
+pub struct ProcessGroup(std::sync::atomic::AtomicU32);
+
+impl ProcessGroup {
+    pub(crate) fn new(pid: Option<u32>) -> Self {
+        Self(std::sync::atomic::AtomicU32::new(pid.unwrap_or(0)))
+    }
+
+    pub(crate) fn terminate(&self) {
+        let pgid = self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(unix)]
+        if pgid != 0 {
+            // SAFETY: this group was created for the owned stdio child.
+            unsafe {
+                libc::killpg(pgid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = pgid;
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+/// Keep the returned guard alive until the subprocess and its pipes are finished.
+pub fn spawn_supervised(
+    mut command: Command,
+) -> std::io::Result<(Box<dyn ChildWrapper>, ProcessGroup)> {
+    configure_subprocess(&mut command);
+    #[cfg(windows)]
+    let child = spawn_job_owned_subprocess(command)?;
+    #[cfg(not(windows))]
+    let child: Box<dyn ChildWrapper> = Box::new(command.spawn()?);
+    let group = ProcessGroup::new(child.id());
+    Ok((child, group))
 }
 
 #[cfg(unix)]

@@ -1,10 +1,10 @@
 use super::SystemAutomation;
 use std::io::Result;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Once;
+use tokio::process::Command;
 
 static INIT: Once = Once::new();
 
@@ -97,61 +97,35 @@ impl LinuxAutomation {
         check_dependencies_with(deps, |dep| which::which(dep).is_ok())
     }
 
-    /// Writes to the child's stdin, making sure the child is reaped even when
-    /// the write fails — an early return would leave a zombie behind.
-    fn write_stdin_and_reap(child: &mut std::process::Child, text: &str) -> Result<()> {
-        let write_result = match child.stdin.take() {
-            Some(mut stdin) => {
-                use std::io::Write;
-                stdin.write_all(text.as_bytes())
-            }
-            None => Ok(()),
-        };
-        if write_result.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait()?;
-        write_result?;
-        if !status.success() {
-            return Err(std::io::Error::other(format!(
-                "Clipboard process exited with {status}"
-            )));
-        }
-        Ok(())
-    }
-
-    fn execute_input_command(&self, cmd: &str) -> Result<String> {
+    async fn execute_input_command(&self, cmd: &str) -> Result<String> {
         match self.display_server {
-            DisplayServer::X11 => self.execute_x11_command(cmd),
-            DisplayServer::Wayland => self.execute_wayland_command(cmd),
+            DisplayServer::X11 => self.execute_x11_command(cmd).await,
+            DisplayServer::Wayland => self.execute_wayland_command(cmd).await,
             DisplayServer::Unknown => Err(std::io::Error::other("Unknown display server")),
         }
     }
 
-    fn execute_x11_command(&self, cmd: &str) -> Result<String> {
+    async fn execute_x11_command(&self, cmd: &str) -> Result<String> {
         if cmd.starts_with("click") {
-            super::checked_output(Command::new("xdotool").arg("click").arg("1").output()?)
+            super::checked_output(Command::new("xdotool").args(["click", "1"]), None).await
         } else if let Some(text) = cmd.strip_prefix("type ") {
-            super::checked_output(Command::new("xdotool").arg("type").arg(text).output()?)
+            super::checked_output(Command::new("xdotool").args(["type", text]), None).await
         } else if let Some(key) = cmd.strip_prefix("key ") {
-            super::checked_output(Command::new("xdotool").arg("key").arg(key).output()?)
+            super::checked_output(Command::new("xdotool").args(["key", key]), None).await
         } else if let Some(window) = cmd.strip_prefix("activate ") {
-            super::checked_output(Command::new("wmctrl").arg("-a").arg(window).output()?)
+            super::checked_output(Command::new("wmctrl").args(["-a", window]), None).await
         } else if cmd == "get clipboard" {
-            let output = Command::new("xclip")
-                .arg("-o")
-                .arg("-selection")
-                .arg("clipboard")
-                .output()?;
-            super::checked_output(output)
+            super::checked_output(
+                Command::new("xclip").args(["-o", "-selection", "clipboard"]),
+                None,
+            )
+            .await
         } else if let Some(text) = cmd.strip_prefix("set clipboard ") {
-            let mut child = Command::new("xclip")
-                .arg("-selection")
-                .arg("clipboard")
-                .stdin(std::process::Stdio::piped())
-                .spawn()?;
-            Self::write_stdin_and_reap(&mut child, text)?;
-            Ok(String::new())
+            Self::set_clipboard(
+                Command::new("xclip").args(["-selection", "clipboard"]),
+                text,
+            )
+            .await
         } else {
             Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -160,20 +134,16 @@ impl LinuxAutomation {
         }
     }
 
-    fn execute_wayland_command(&self, cmd: &str) -> Result<String> {
-        if let Some(text) = cmd.strip_prefix("type ") {
-            super::checked_output(Command::new("wtype").arg(text).output()?)
-        } else if let Some(key) = cmd.strip_prefix("key ") {
-            super::checked_output(Command::new("wtype").arg(key).output()?)
+    async fn execute_wayland_command(&self, cmd: &str) -> Result<String> {
+        if let Some(text) = cmd
+            .strip_prefix("type ")
+            .or_else(|| cmd.strip_prefix("key "))
+        {
+            super::checked_output(Command::new("wtype").arg(text), None).await
         } else if cmd == "get clipboard" {
-            let output = Command::new("wl-paste").output()?;
-            super::checked_output(output)
+            super::checked_output(&mut Command::new("wl-paste"), None).await
         } else if let Some(text) = cmd.strip_prefix("set clipboard ") {
-            let mut child = Command::new("wl-copy")
-                .stdin(std::process::Stdio::piped())
-                .spawn()?;
-            Self::write_stdin_and_reap(&mut child, text)?;
-            Ok(String::new())
+            Self::set_clipboard(&mut Command::new("wl-copy"), text).await
         } else {
             Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -182,18 +152,45 @@ impl LinuxAutomation {
         }
     }
 
+    // Clipboard owners can fork into the background and keep pipes open.
+    async fn set_clipboard(cmd: &mut Command, text: &str) -> Result<String> {
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt;
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn()?;
+        tokio::time::timeout(
+            super::super::DEFAULT_AUTOMATION_SCRIPT_TIMEOUT,
+            async move {
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(text.as_bytes()).await?;
+                }
+                let status = child.wait().await?;
+                if !status.success() {
+                    return Err(std::io::Error::other(format!(
+                        "Clipboard process exited with {status}"
+                    )));
+                }
+                Ok(String::new())
+            },
+        )
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "Clipboard process timed out")
+        })?
+    }
+
     fn create_python_script(&self, commands: &[&str]) -> String {
         let mut script = String::from(
             r#"#!/usr/bin/env python3
 import subprocess
-import os
 import sys
-import time
 
 def run_command(cmd):
     try:
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
-        return result.stdout
+        subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, check=True)
     except Exception as e:
         print(f"Error executing {cmd}: {e}", file=sys.stderr)
         sys.exit(1)
@@ -231,7 +228,7 @@ fn check_dependencies_with(deps: &[&str], mut available: impl FnMut(&str) -> boo
 }
 
 impl SystemAutomation for LinuxAutomation {
-    fn execute_system_script(&self, script: &str) -> Result<String> {
+    async fn execute_system_script(&self, script: &str) -> Result<String> {
         // Parse the script into individual commands
         let commands: Vec<_> = script
             .lines()
@@ -242,41 +239,12 @@ impl SystemAutomation for LinuxAutomation {
         // For complex automation sequences, use Python as an intermediary
         if commands.len() > 1 {
             let python_script = self.create_python_script(&commands);
-            let mut temp_path = self.get_temp_path();
-            temp_path.push("automation_script.py");
-
-            std::fs::write(&temp_path, python_script)?;
-
-            #[cfg(unix)]
-            std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o755))?;
-
-            #[cfg(not(unix))]
-            {
-                // On non-Unix systems, we don't set execute permissions
-                // The script will be executed by the Python interpreter directly
-            }
-
-            let output = Command::new("python3").arg(&temp_path).output()?;
-
-            std::fs::remove_file(temp_path)?;
-
-            if output.status.success() {
-                super::checked_output(output)
-            } else {
-                Err(std::io::Error::other(
-                    String::from_utf8_lossy(&output.stderr).into_owned(),
-                ))
-            }
+            super::checked_output(Command::new("python3").arg("-"), Some(&python_script)).await
         } else if let Some(cmd) = commands.first() {
-            // For single commands, execute directly
-            self.execute_input_command(cmd)
+            self.execute_input_command(cmd).await
         } else {
             Ok(String::new())
         }
-    }
-
-    fn get_shell_command(&self) -> (&'static str, &'static str) {
-        ("bash", "-c")
     }
 
     fn get_temp_path(&self) -> PathBuf {
@@ -331,32 +299,52 @@ mod tests {
         assert_eq!(error.to_string(), "Required dependency 'xdotool' not found");
     }
 
-    #[test]
-    fn unsupported_commands_fail_without_accessing_the_desktop() {
+    #[tokio::test]
+    async fn unsupported_commands_fail_without_accessing_the_desktop() {
         for display_server in [DisplayServer::X11, DisplayServer::Wayland] {
             let automation = LinuxAutomation { display_server };
             assert!(automation
                 .execute_input_command("unsupported-command")
+                .await
                 .is_err());
         }
     }
 
     #[cfg(unix)]
-    #[test]
-    fn nonzero_exit_is_an_error_and_success_keeps_stdout() {
-        let failed = Command::new("sh")
-            .args(["-c", "printf failed >&2; exit 7"])
-            .output()
+    #[tokio::test]
+    async fn nonzero_exit_is_an_error_and_success_keeps_stdout() {
+        let failed = super::super::checked_output(
+            Command::new("sh").args(["-c", "printf failed >&2; exit 7"]),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(failed.to_string().contains("failed"));
+        let success =
+            super::super::checked_output(Command::new("sh").args(["-c", "printf success"]), None)
+                .await
+                .unwrap();
+        assert_eq!(success, "success");
+    }
+
+    #[tokio::test]
+    async fn multiline_automation_reads_python_source_from_stdin() {
+        let automation = LinuxAutomation {
+            display_server: DisplayServer::Unknown,
+        };
+        let script = automation.create_python_script(&["true", "true"]);
+        let source = format!("assert __file__ == '<stdin>'\n{script}");
+        super::super::checked_output(Command::new("python3").arg("-"), Some(&source))
+            .await
             .unwrap();
-        assert!(super::super::checked_output(failed)
-            .unwrap_err()
-            .to_string()
-            .contains("failed"));
-        let success = Command::new("sh")
-            .args(["-c", "printf success"])
-            .output()
+        automation
+            .execute_system_script("true\ntrue")
+            .await
             .unwrap();
-        assert_eq!(super::super::checked_output(success).unwrap(), "success");
+        assert!(automation
+            .execute_system_script("true\nfalse")
+            .await
+            .is_err());
     }
 
     #[test]

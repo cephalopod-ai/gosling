@@ -362,7 +362,7 @@ impl Provider for AnthropicProvider {
             let stream = response.bytes_stream().map_err(io::Error::other);
             let messages: MessageStream = Box::pin(try_stream! {
                 let stream_reader = StreamReader::new(stream);
-                let framed = tokio_util::codec::FramedRead::new(stream_reader, tokio_util::codec::LinesCodec::new()).map_err(anyhow::Error::from);
+                let framed = tokio_util::codec::FramedRead::new(stream_reader, crate::http_status::provider_line_codec()).map_err(anyhow::Error::from);
                 let message_stream = response_to_streaming_message(framed);
                 pin!(message_stream);
                 while let Some(message) = futures::StreamExt::next(&mut message_stream).await {

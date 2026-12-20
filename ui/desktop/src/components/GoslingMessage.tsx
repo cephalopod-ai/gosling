@@ -235,6 +235,7 @@ function areGoslingMessagePropsEqual(
     prev.append !== next.append ||
     prev.isStreaming !== next.isStreaming ||
     prev.workingDirectory !== next.workingDirectory ||
+    prev.workspaceId !== next.workspaceId ||
     prev.submitElicitationResponse !== next.submitElicitationResponse
   ) {
     return false;

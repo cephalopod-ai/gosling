@@ -370,8 +370,8 @@ export default function AppSettingsSection({ scrollToSection }: AppSettingsSecti
       }
 
       const nextFolder = result.filePaths[0];
-      setArchiveFolder(nextFolder);
       await window.electron.setSetting('archiveFolder', nextFolder);
+      setArchiveFolder(nextFolder);
     } catch (error) {
       console.error('Failed to update archive folder setting:', error);
     }

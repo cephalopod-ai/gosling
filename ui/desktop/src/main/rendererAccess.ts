@@ -99,17 +99,13 @@ export class RendererAccessController {
     filePath: string,
     baseDirectory?: string
   ): Promise<string> {
-    const routingConfig = this.artifactRouting.get(webContentsId);
-    const routedOutputRoots = routingConfig?.outputs.map((output) => output.path) ?? [];
-    const routedArtifactFiles = routingConfig?.artifactFiles ?? [];
     const expandedPath = expandTilde(filePath);
     const candidatePath = path.isAbsolute(expandedPath) ? resolveRendererPath(filePath) : filePath;
     return assertArtifactFileAccess(
       candidatePath,
       baseDirectory ? resolveRendererPath(baseDirectory) : undefined,
       this.directoryGrants.rootsFor(webContentsId),
-      routedOutputRoots,
-      new Set([...(this.artifactFileGrants.get(webContentsId) ?? []), ...routedArtifactFiles])
+      this.artifactFileGrants.get(webContentsId) ?? new Set()
     );
   }
 
@@ -159,10 +155,7 @@ export class RendererAccessController {
     }
 
     const artifactFiles = [];
-    const approvedRoots = [
-      ...this.directoryGrants.rootsFor(webContentsId),
-      ...outputs.map((output) => output.path),
-    ];
+    const approvedRoots = this.directoryGrants.rootsFor(webContentsId);
     for (const artifactFile of config.artifactFiles ?? []) {
       if (
         typeof artifactFile !== 'string' ||

@@ -12,6 +12,7 @@ import {
   SETTINGS_IPC_CHANNELS,
 } from './settingsIpc';
 import { desktopCommandChannels } from '../ipc/channels';
+import { RendererDirectoryGrantRegistry } from '../utils/rendererDirectoryGrants';
 import { defaultSettings } from '../utils/settings';
 
 vi.mock('electron', () => ({
@@ -36,6 +37,46 @@ describe('settings IPC registration', () => {
       }
     );
     expect(handle.mock.calls.map(([channel]) => channel)).toEqual(SETTINGS_IPC_CHANNELS);
+  });
+
+  it('only accepts approved archive directories from the sending window', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-archive-'));
+    try {
+      const grants = new RendererDirectoryGrantRegistry(path.join(root, 'stored.json'));
+      const handle = vi.fn();
+      const settings = { ...defaultSettings };
+      registerSettingsIpcHandlers(
+        { handle },
+        {
+          app: {} as never,
+          getSettings: () => settings,
+          updateSettings: (modifier) => modifier(settings),
+          getExternalBackendSecret: vi.fn(),
+          setExternalBackendSecret: vi.fn(),
+          updateConfiguredLocale: vi.fn(),
+          registerGlobalShortcuts: vi.fn(),
+          setAutoDownloadDisabled: vi.fn(),
+          rendererDirectoryGrants: grants,
+        }
+      );
+      const set = handle.mock.calls.find(
+        ([name]) => name === desktopCommandChannels.setSetting
+      )![1];
+      const event = { sender: { id: 7 } };
+      grants.grantSelectedPath(8, root, false);
+      expect(() => set(event, 'archiveFolder', root)).toThrow('native folder chooser');
+      expect(() => set(event, 'archiveFolder', path.parse(root).root)).toThrow(
+        'native folder chooser'
+      );
+      expect(settings.archiveFolder).toBeNull();
+      grants.grantSelectedPath(7, root);
+      set(event, 'archiveFolder', root);
+      expect(settings.archiveFolder).toBe(await fs.realpath(root));
+      set(event, 'archiveFolder', null);
+      expect(settings.archiveFolder).toBeNull();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps the default research library inside an isolated Gosling path root', async () => {

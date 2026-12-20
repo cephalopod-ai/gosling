@@ -141,41 +141,18 @@ export function createHttpStream(serverUrl: string): Stream {
   const endpoint = `${base}/acp`;
 
   let connectionId: string | null = null;
-  let connectionStreamAbort: AbortController | null = null;
-  const sessionStreamAborts = new Map<string, AbortController>();
-  const openSessionStreams = new Set<string>();
-  let closed = false;
+  const lifetime = new AbortController();
+  const sessionStreams = new Map<string, Promise<void>>();
+  let inbound: ReadableStreamDefaultController<AnyMessage> | null = null;
 
-  const inbox: AnyMessage[] = [];
-  let pullResolve: (() => void) | null = null;
-
-  function deliver(msg: AnyMessage) {
-    inbox.push(msg);
-    if (pullResolve) {
-      const r = pullResolve;
-      pullResolve = null;
-      r();
-    }
-  }
-
-  function waitForInbox(): Promise<void> {
-    if (inbox.length > 0) return Promise.resolve();
-    return new Promise<void>((r) => {
-      pullResolve = r;
-    });
-  }
-
-  async function openConnectionGetStream() {
-    if (!connectionId) return;
-    connectionStreamAbort = new AbortController();
-
+  async function openConnectionGetStream(id: string) {
     const response = await fetch(endpoint, {
       method: "GET",
       headers: {
         Accept: "text/event-stream",
-        [ACP_CONNECTION_HEADER]: connectionId,
+        [ACP_CONNECTION_HEADER]: id,
       },
-      signal: connectionStreamAbort.signal,
+      signal: lifetime.signal,
     });
 
     if (!response.ok || !response.body) {
@@ -183,64 +160,52 @@ export function createHttpStream(serverUrl: string): Stream {
         `Failed to open ACP connection-scoped GET stream: ${response.status} ${response.statusText}`,
       );
     }
-
-    void consumeSSE(response.body, "connection").catch((err) => {
-      if (closed) return;
-      // eslint-disable-next-line no-console
-      console.error("ACP connection-scoped GET stream error:", err);
-    });
+    return response.body;
   }
 
-  async function ensureSessionGetStream(sessionId: string): Promise<void> {
-    if (!connectionId) return;
-    if (openSessionStreams.has(sessionId)) return;
-    openSessionStreams.add(sessionId);
+  function ensureSessionGetStream(sessionId: string): Promise<void> {
+    const existing = sessionStreams.get(sessionId);
+    if (existing) return existing;
 
-    const abort = new AbortController();
-    sessionStreamAborts.set(sessionId, abort);
+    // A session/new response can start the handshake before the first prompt.
+    // Keep sharing the same promise until the stream itself terminates.
+    const opening = openSessionGetStream(sessionId).catch((error) => {
+      sessionStreams.delete(sessionId);
+      throw error;
+    });
+    sessionStreams.set(sessionId, opening);
+    return opening;
+  }
 
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        method: "GET",
-        headers: {
-          Accept: "text/event-stream",
-          [ACP_CONNECTION_HEADER]: connectionId,
-          [ACP_SESSION_HEADER]: sessionId,
-        },
-        signal: abort.signal,
-      });
-    } catch (e) {
-      openSessionStreams.delete(sessionId);
-      sessionStreamAborts.delete(sessionId);
-      throw e;
-    }
+  async function openSessionGetStream(sessionId: string) {
+    if (!connectionId) throw new Error("ACP transport is closed");
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: {
+        Accept: "text/event-stream",
+        [ACP_CONNECTION_HEADER]: connectionId,
+        [ACP_SESSION_HEADER]: sessionId,
+      },
+      signal: lifetime.signal,
+    });
 
     if (!response.ok || !response.body) {
-      openSessionStreams.delete(sessionId);
-      sessionStreamAborts.delete(sessionId);
       throw new Error(
         `Failed to open ACP session-scoped GET stream for ${sessionId}: ${response.status} ${response.statusText}`,
       );
     }
 
     acpDebug("session GET stream open", { sessionId });
-    void consumeSSE(response.body, `session:${sessionId}`)
-      .catch((err) => {
-        if (closed) return;
-        // eslint-disable-next-line no-console
-        console.error(
-          `ACP session-scoped GET stream error (${sessionId}):`,
-          err,
-        );
-      })
-      .finally(() => {
-        if (sessionStreamAborts.get(sessionId) === abort) {
-          sessionStreamAborts.delete(sessionId);
-          openSessionStreams.delete(sessionId);
-          acpDebug("session GET stream closed", { sessionId });
-        }
-      });
+    listen(response.body, `session:${sessionId}`);
+  }
+
+  function listen(body: ReadableStream<Uint8Array>, label: string) {
+    // A response is routed to exactly one SSE stream. Losing any stream
+    // can strand pending RPCs that only the ACP connection can reject.
+    void consumeSSE(body, label).then(
+      () => shutdown(),
+      (error) => shutdown(error),
+    );
   }
 
   async function consumeSSE(body: ReadableStream<Uint8Array>, label: string) {
@@ -291,16 +256,16 @@ export function createHttpStream(serverUrl: string): Stream {
   function handleInbound(msg: AnyMessage) {
     if (isResponse(msg)) {
       const sid = extractSessionId(messageResult(msg));
-      if (sid && !openSessionStreams.has(sid)) {
+      if (sid && !sessionStreams.has(sid)) {
         ensureSessionGetStream(sid).catch((err) => {
-          if (closed) return;
+          if (lifetime.signal.aborted) return;
           // eslint-disable-next-line no-console
           console.error("Failed to open session GET stream:", err);
         });
       }
     }
 
-    deliver(msg);
+    inbound?.enqueue(msg);
   }
 
   async function sendInitialize(msg: AnyMessage) {
@@ -311,6 +276,7 @@ export function createHttpStream(serverUrl: string): Stream {
         "Content-Type": "application/json",
         Accept: "application/json",
       },
+      signal: lifetime.signal,
       body: JSON.stringify(msg),
     });
 
@@ -326,14 +292,18 @@ export function createHttpStream(serverUrl: string): Stream {
         `ACP initialize response missing ${ACP_CONNECTION_HEADER} header`,
       );
     }
-    connectionId = connId;
-
-    const body = (await response.json()) as AnyMessage;
-    acpDebug("initialize response", body);
-    // Open the connection-scoped GET stream before delivering the initialize
-    // response so we don't miss any immediate server-initiated messages.
-    await openConnectionGetStream();
-    deliver(body);
+    try {
+      const body = (await response.json()) as AnyMessage;
+      acpDebug("initialize response", body);
+      const events = await openConnectionGetStream(connId);
+      lifetime.signal.throwIfAborted();
+      connectionId = connId;
+      inbound?.enqueue(body);
+      listen(events, "connection");
+    } catch (error) {
+      void sendDelete(connId);
+      throw error;
+    }
   }
 
   async function sendPost(msg: AnyMessage) {
@@ -360,19 +330,16 @@ export function createHttpStream(serverUrl: string): Stream {
       }
     }
 
-    if (outboundSessionId && messageMethod(msg) !== "session/load") {
-      try {
-        await ensureSessionGetStream(outboundSessionId);
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.error("Failed to ensure session GET stream:", err);
-      }
+    if (outboundSessionId) {
+      await ensureSessionGetStream(outboundSessionId);
+      lifetime.signal.throwIfAborted();
     }
 
     acpDebug("POST → agent", msg);
     const response = await fetch(endpoint, {
       method: "POST",
       headers,
+      signal: lifetime.signal,
       body: JSON.stringify(msg),
     });
 
@@ -384,87 +351,60 @@ export function createHttpStream(serverUrl: string): Stream {
     await response.arrayBuffer().catch(() => undefined);
   }
 
-  async function sendDelete() {
-    if (!connectionId) return;
+  async function sendDelete(id: string) {
     try {
       await fetch(endpoint, {
         method: "DELETE",
-        headers: { [ACP_CONNECTION_HEADER]: connectionId },
+        headers: { [ACP_CONNECTION_HEADER]: id },
       });
     } catch {
       // best-effort
     }
   }
 
-  function abortAllStreams() {
-    connectionStreamAbort?.abort();
-    connectionStreamAbort = null;
-    for (const a of sessionStreamAborts.values()) {
-      a.abort();
-    }
-    sessionStreamAborts.clear();
-    openSessionStreams.clear();
+  function shutdown(error?: unknown) {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    sessionStreams.clear();
+    const id = connectionId;
+    connectionId = null;
+    if (error === undefined) inbound?.close();
+    else inbound?.error(error);
+    inbound = null;
+    if (id) return sendDelete(id);
   }
 
   const readable = new ReadableStream<AnyMessage>({
-    async pull(controller) {
-      await waitForInbox();
-      while (inbox.length > 0) {
-        controller.enqueue(inbox.shift()!);
-      }
-      if (closed && inbox.length === 0) {
-        controller.close();
-      }
+    start(controller) {
+      inbound = controller;
     },
-    async cancel() {
-      closed = true;
-      await sendDelete();
-      abortAllStreams();
-      if (pullResolve) {
-        const r = pullResolve;
-        pullResolve = null;
-        r();
-      }
+    cancel() {
+      inbound = null;
+      return shutdown();
     },
   });
 
   const writable = new WritableStream<AnyMessage>({
     async write(msg) {
-      if (
-        !connectionId &&
-        isRequest(msg) &&
-        messageMethod(msg) === "initialize"
-      ) {
-        await sendInitialize(msg);
-        return;
-      }
-      if (!connectionId) {
-        throw new Error(
-          "ACP transport: first outgoing message must be `initialize`",
-        );
-      }
-      await sendPost(msg);
-    },
-    async close() {
-      closed = true;
-      await sendDelete();
-      abortAllStreams();
-      if (pullResolve) {
-        const r = pullResolve;
-        pullResolve = null;
-        r();
+      lifetime.signal.throwIfAborted();
+      try {
+        if (!connectionId) {
+          if (!isRequest(msg) || messageMethod(msg) !== "initialize") {
+            throw new Error(
+              "ACP transport: first outgoing message must be `initialize`",
+            );
+          }
+          await sendInitialize(msg);
+        } else {
+          await sendPost(msg);
+        }
+      } catch (error) {
+        void shutdown(error);
+        throw error;
       }
     },
-    async abort() {
-      closed = true;
-      await sendDelete();
-      abortAllStreams();
-      if (pullResolve) {
-        const r = pullResolve;
-        pullResolve = null;
-        r();
-      }
-    },
+    close: () => shutdown(),
+    abort: () => shutdown(),
   });
 
   return { readable, writable };

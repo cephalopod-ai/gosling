@@ -4,23 +4,27 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock, RwLock};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::time::{timeout_at, Instant};
+use tokio_util::codec::FramedRead;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::base::{
     stream_from_single_message, MessageStream, Provider, ProviderCapabilities, ProviderDef,
     ProviderMetadata,
 };
-use super::cli_common::{error_from_event, extract_usage_tokens};
+use super::cli_common::{error_from_event, extract_usage_tokens, read_stderr_tail, spawn_cli};
 use super::utils::filter_extensions_from_system_prompt;
 use crate::config::search_path::SearchPaths;
 use crate::config::Config;
 use crate::config::GoslingMode;
 use crate::conversation::message::{Message, MessageContent};
 use crate::providers::base::ConfigKey;
-use crate::subprocess::configure_subprocess;
 use async_stream::try_stream;
 use futures::future::BoxFuture;
+use futures::StreamExt;
 use gosling_providers::conversation::token_usage::{ProviderUsage, Usage};
 use gosling_providers::errors::ProviderError;
 use gosling_providers::model::ModelConfig;
@@ -154,12 +158,10 @@ impl GeminiCliProvider {
 
     fn build_command(
         &self,
-        prompt: &str,
         model_name: &str,
         gosling_mode: GoslingMode,
     ) -> Result<Command, ProviderError> {
         let mut cmd = Command::new(&self.command);
-        configure_subprocess(&mut cmd);
         cmd.current_dir(&self.working_dir);
 
         if let Ok(path) = SearchPaths::builder().with_npm().path() {
@@ -184,56 +186,16 @@ impl GeminiCliProvider {
             }
         };
 
-        cmd.arg("-p")
-            .arg(prompt)
-            .arg("--output-format")
+        cmd.arg("--output-format")
             .arg("stream-json")
             .arg("--approval-mode")
             .arg(approval_mode);
 
-        cmd.stdin(Stdio::null())
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
         Ok(cmd)
-    }
-
-    fn spawn_command(
-        &self,
-        system: &str,
-        messages: &[Message],
-        model_name: &str,
-    ) -> Result<
-        (
-            tokio::process::Child,
-            BufReader<tokio::process::ChildStdout>,
-        ),
-        ProviderError,
-    > {
-        let prompt = self.build_prompt(system, messages);
-
-        tracing::debug!(command = ?self.command, "Executing Gemini CLI command");
-
-        let gosling_mode = *self
-            .gosling_mode
-            .read()
-            .map_err(|_| ProviderError::RequestFailed("Gemini mode lock poisoned".to_string()))?;
-        let mut cmd = self.build_command(&prompt, model_name, gosling_mode)?;
-
-        let mut child = cmd.kill_on_drop(true).spawn().map_err(|e| {
-            ProviderError::RequestFailed(format!(
-                "Failed to spawn Gemini CLI command '{}': {e}. \
-                Make sure the Gemini CLI is installed and available in the configured search paths.",
-                self.command.display()
-            ))
-        })?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdout".to_string()))?;
-
-        Ok((child, BufReader::new(stdout)))
     }
 }
 
@@ -330,108 +292,105 @@ impl Provider for GeminiCliProvider {
             return Ok(stream_from_single_message(message, provider_usage));
         }
 
-        let (mut child, mut reader) =
-            self.spawn_command(system, messages, &model_config.model_name)?;
-        let session_id_lock = Arc::clone(&self.cli_session_id);
+        let prompt = self.build_prompt(system, messages);
         let model_name = model_config.model_name.clone();
+        let mode = *self
+            .gosling_mode
+            .read()
+            .map_err(|_| ProviderError::RequestFailed("Gemini mode lock poisoned".to_string()))?;
+        let command = self.build_command(&model_name, mode)?;
+        let (mut child, process_group) = spawn_cli(command).map_err(|error| {
+            ProviderError::RequestFailed(format!(
+                "Failed to spawn Gemini CLI command '{}': {error}",
+                self.command.display()
+            ))
+        })?;
+        let mut stdin = child
+            .stdin()
+            .take()
+            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdin".into()))?;
+        let stdout = child
+            .stdout()
+            .take()
+            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdout".into()))?;
+        let stderr = child
+            .stderr()
+            .take()
+            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stderr".into()))?;
+        let session_id_lock = Arc::clone(&self.cli_session_id);
         let message_id = uuid::Uuid::new_v4().to_string();
 
-        let stderr = child.stderr.take();
-        let stderr_drain = tokio::spawn(async move {
-            // Bounded tail: drain the pipe fully but never retain more than
-            // this much, so a chatty child can't grow memory without limit.
-            const MAX_STDERR_CAPTURE: usize = 64 * 1024;
-            let mut captured: Vec<u8> = Vec::new();
-            if let Some(mut stderr) = stderr {
-                let mut chunk = [0u8; 8192];
-                loop {
-                    match AsyncReadExt::read(&mut stderr, &mut chunk).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            captured.extend_from_slice(&chunk[..n]);
-                            if captured.len() > MAX_STDERR_CAPTURE {
-                                let excess = captured.len() - MAX_STDERR_CAPTURE;
-                                captured.drain(..excess);
-                            }
-                        }
-                    }
-                }
-            }
-            String::from_utf8_lossy(&captured).into_owned()
-        });
-
         Ok(Box::pin(try_stream! {
-            let mut line = String::new();
+            let _group = process_group;
+            let deadline = Instant::now() + Duration::from_secs(super::base::DEFAULT_PROVIDER_TIMEOUT_SECS);
+            let timed_out = |_| ProviderError::RequestFailed("Gemini CLI command timed out".into());
+            let input = AbortOnDropHandle::new(tokio::spawn(async move {
+                stdin.write_all(prompt.as_bytes()).await
+            }));
+            let diagnostics = AbortOnDropHandle::new(tokio::spawn(read_stderr_tail(stderr)));
+            let mut reader = FramedRead::new(stdout, gosling_providers::http_status::provider_line_codec());
             let mut accumulated_usage = Usage::default();
             let stream_timestamp = chrono::Utc::now().timestamp();
 
-            loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
+            while let Some(line) = timeout_at(deadline, reader.next()).await.map_err(timed_out)? {
+                let line = line.map_err(|error| ProviderError::RequestFailed(format!("Failed to read streaming output: {error}")))?;
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
 
-                        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-                            match parsed.get("type").and_then(|t| t.as_str()) {
-                                Some("init") => {
-                                    if let Some(sid) =
-                                        parsed.get("session_id").and_then(|s| s.as_str())
-                                    {
-                                        let _ = session_id_lock.set(sid.to_string());
-                                    }
-                                }
-                                Some("message") => {
-                                    let is_assistant = parsed.get("role").and_then(|r| r.as_str())
-                                        == Some("assistant");
-                                    let content = parsed
-                                        .get("content")
-                                        .and_then(|c| c.as_str())
-                                        .unwrap_or("");
-                                    if is_assistant && !content.is_empty() {
-                                        let mut partial = Message::new(
-                                            Role::Assistant,
-                                            stream_timestamp,
-                                            vec![MessageContent::text(content)],
-                                        );
-                                        partial.id = Some(message_id.clone());
-                                        yield (Some(partial), None);
-                                    }
-                                }
-                                Some("result") => {
-                                    if let Some(stats) = parsed.get("stats") {
-                                        accumulated_usage = extract_usage_tokens(stats);
-                                    }
-                                    break;
-                                }
-                                Some("error") => {
-                                    let _ = child.wait().await;
-                                    Err(error_from_event("Gemini CLI", &parsed))?;
-                                }
-                                _ => {}
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    match parsed.get("type").and_then(|t| t.as_str()) {
+                        Some("init") => {
+                            if let Some(sid) =
+                                parsed.get("session_id").and_then(|s| s.as_str())
+                            {
+                                let _ = session_id_lock.set(sid.to_string());
                             }
-                        } else {
-                            tracing::warn!(line = trimmed, "Non-JSON line in stream-json output");
                         }
-                    }
-                    Err(e) => {
-                        let _ = child.wait().await;
-                        Err(ProviderError::RequestFailed(format!(
-                            "Failed to read streaming output: {e}"
-                        )))?;
+                        Some("message") => {
+                            let is_assistant = parsed.get("role").and_then(|r| r.as_str())
+                                == Some("assistant");
+                            let content = parsed
+                                .get("content")
+                                .and_then(|c| c.as_str())
+                                .unwrap_or("");
+                            if is_assistant && !content.is_empty() {
+                                let mut partial = Message::new(
+                                    Role::Assistant,
+                                    stream_timestamp,
+                                    vec![MessageContent::text(content)],
+                                );
+                                partial.id = Some(message_id.clone());
+                                yield (Some(partial), None);
+                            }
+                        }
+                        Some("result") => {
+                            if let Some(stats) = parsed.get("stats") {
+                                accumulated_usage = extract_usage_tokens(stats);
+                            }
+                            break;
+                        }
+                        Some("error") => {
+                            Err(error_from_event("Gemini CLI", &parsed))?;
+                        }
+                        _ => {}
                     }
                 }
             }
 
-            let stderr_text = stderr_drain.await.unwrap_or_default();
-            let exit_status = child.wait().await.map_err(|e| {
-                ProviderError::RequestFailed(format!("Failed to wait for command: {e}"))
-            })?;
+            let exit_deadline = deadline.min(Instant::now() + Duration::from_secs(10));
+            let (exit_status, stderr) = timeout_at(exit_deadline, async {
+                input.await??;
+                let mut stdout = reader.into_inner();
+                let mut sink = tokio::io::sink();
+                let (_, status) = tokio::try_join!(tokio::io::copy(&mut stdout, &mut sink), child.wait())?;
+                Ok::<_, std::io::Error>((status, diagnostics.await??))
+            }).await.map_err(timed_out)?
+                .map_err(|error| ProviderError::RequestFailed(format!("Gemini CLI I/O failed: {error}")))?;
 
             if !exit_status.success() {
+                let stderr_text = String::from_utf8_lossy(&stderr);
                 let stderr_snippet = stderr_text.trim();
                 let detail = if stderr_snippet.is_empty() {
                     format!("exit code {:?}", exit_status.code())
@@ -529,6 +488,48 @@ mod tests {
         assert_eq!(prompt, "You are helpful.\n\nHello");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gemini_receives_large_prompt_over_stdin_and_streams_the_response() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("gemini");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+case "$*" in *sensitive*) exit 1;; esac
+head -c 131072 /dev/zero >&2
+cat > prompt
+echo '{"type":"message","role":"assistant","content":"done"}'
+echo '{"type":"result"}'
+head -c 131072 /dev/zero
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut provider = make_provider();
+        provider.command = script;
+        provider.working_dir = dir.path().to_path_buf();
+        let messages = [Message::user().with_text("sensitive".repeat(32 * 1024))];
+        let expected = provider.build_prompt("system", &messages);
+        let mut stream = provider
+            .stream(&ModelConfig::new("model"), "system", &messages, &[])
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let message = stream.next().await.unwrap().unwrap().0.unwrap();
+            assert_eq!(message.as_concat_text(), "done");
+            assert!(stream.next().await.unwrap().unwrap().1.is_some());
+            assert!(stream.next().await.is_none());
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("prompt")).unwrap(),
+            expected
+        );
+    }
+
     #[test]
     fn command_maps_modes_and_working_directory() {
         let provider = make_provider();
@@ -537,7 +538,7 @@ mod tests {
             (GoslingMode::SmartApprove, "auto_edit"),
             (GoslingMode::Approve, "default"),
         ] {
-            let command = provider.build_command("prompt", "model", mode).unwrap();
+            let command = provider.build_command("model", mode).unwrap();
             let args = command
                 .as_std()
                 .get_args()
@@ -552,8 +553,6 @@ mod tests {
             );
         }
 
-        assert!(provider
-            .build_command("prompt", "model", GoslingMode::Chat)
-            .is_err());
+        assert!(provider.build_command("model", GoslingMode::Chat).is_err());
     }
 }

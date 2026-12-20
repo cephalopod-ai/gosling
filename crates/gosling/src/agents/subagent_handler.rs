@@ -163,10 +163,27 @@ fn extract_response_text(messages: &Conversation, return_last_only: bool) -> Str
 
 pub const SUBAGENT_TOOL_REQUEST_TYPE: &str = "subagent_tool_request";
 
+// Dropping the sender also releases shutdown if a timeout or task abort
+// drops the run future. Normal and error returns await teardown.
+async fn run_with_shutdown<T>(
+    agent: Arc<Agent>,
+    run: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let (finished, waiter) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = tokio::spawn(async move {
+        let _ = waiter.await;
+        agent.shutdown().await;
+    });
+    let result = run.await;
+    drop(finished);
+    shutdown.await?;
+    result
+}
+
 fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
-    Box::pin(async move {
+    let agent = Arc::new(Agent::with_config(params.config.clone()));
+    Box::pin(run_with_shutdown(agent.clone(), async move {
         let SubagentRunParams {
-            config,
             task,
             task_config,
             session_id,
@@ -180,8 +197,6 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
         let system_instructions = task.instructions.clone().unwrap_or_default();
         let user_task = task.prompt.clone().unwrap_or_else(|| "Begin.".to_string());
 
-        let agent = Arc::new(Agent::with_config(config));
-
         agent
             .update_provider(
                 task_config.provider.clone(),
@@ -193,7 +208,7 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
 
         let mut failed_extensions = Vec::new();
         for extension in &task_config.extensions {
-            if let Err(e) = agent.add_extension(extension.clone(), &session_id).await {
+            if let Err(e) = agent.start_extension(extension.clone(), &session_id).await {
                 debug!(
                     "Failed to add extension '{}' to subagent: {}",
                     extension.name(),
@@ -295,7 +310,7 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
         }
 
         Ok((conversation, None, failed_extensions))
-    })
+    }))
 }
 
 /// A provider failure that ended the reply is rendered as assistant text for interactive users;
@@ -414,6 +429,74 @@ mod tests {
     use rmcp::model::{CallToolRequestParams, ServerNotification};
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn delegate_shutdown_drains_live_extensions_on_error_and_abort() {
+        use crate::agents::{Agent, AgentConfig, ExtensionConfig, GoslingPlatform};
+        use crate::config::{permission::PermissionManager, GoslingMode};
+        use crate::session::{SessionManager, SessionType};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(SessionManager::new(root.path().join("data")));
+        let session = sessions
+            .create_session(
+                root.path().to_owned(),
+                "Test".into(),
+                SessionType::SubAgent,
+                GoslingMode::Auto,
+            )
+            .await
+            .unwrap();
+        let agent = Arc::new(Agent::with_config(AgentConfig::new(
+            sessions,
+            PermissionManager::instance(),
+            GoslingMode::Auto,
+            true,
+            GoslingPlatform::GoslingCli,
+        )));
+        for abort in [false, true] {
+            agent
+                .start_extension(
+                    ExtensionConfig::Platform {
+                        name: "developer".into(),
+                        description: "Developer".into(),
+                        display_name: None,
+                        bundled: Some(true),
+                        available_tools: vec![],
+                    },
+                    &session.id,
+                )
+                .await
+                .unwrap();
+            let extensions = &agent.extension_manager;
+            assert!(extensions.is_extension_enabled("developer").await);
+            if abort {
+                let (ready, started) = tokio::sync::oneshot::channel();
+                let run = tokio::spawn(super::run_with_shutdown(agent.clone(), async move {
+                    ready.send(()).unwrap();
+                    std::future::pending::<anyhow::Result<()>>().await
+                }));
+                started.await.unwrap();
+                run.abort();
+                assert!(run.await.unwrap_err().is_cancelled());
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while extensions.is_extension_enabled("developer").await {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            } else {
+                let result: anyhow::Result<()> = super::run_with_shutdown(agent.clone(), async {
+                    anyhow::bail!("delegate failed")
+                })
+                .await;
+                assert_eq!(result.unwrap_err().to_string(), "delegate failed");
+            }
+            assert!(!extensions.is_extension_enabled("developer").await);
+        }
+    }
 
     #[test]
     fn create_tool_notification_for_tool_request() {
