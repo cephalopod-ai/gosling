@@ -418,6 +418,14 @@ impl HookManager {
                         plugin: rule.plugin_name.clone(),
                     };
                 }
+                if !output.status.success() {
+                    warn!(
+                        plugin = %rule.plugin_name,
+                        event = %event,
+                        status = %output.status,
+                        "Blocking plugin hook failed without a denial",
+                    );
+                }
             }
         }
 
@@ -558,21 +566,18 @@ async fn run_command_hook_inner(
     process
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = process
-        .spawn()
+        .stderr(Stdio::piped());
+    let (mut child, _group) = crate::subprocess::spawn_supervised(process)
         .with_context(|| format!("spawning hook `{command}`"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(payload.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-
-    child
-        .wait_with_output()
-        .await
-        .with_context(|| format!("waiting on hook `{command}`"))
+    let stdin = child.stdin().take();
+    let write_payload = async move {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(payload.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    };
+    let (output, ()) = tokio::join!(Box::into_pin(child.wait_with_output()), write_payload);
+    output.with_context(|| format!("waiting on hook `{command}`"))
 }
 
 fn hook_command(command: &str, plugin_root: &Path, path: Option<&str>) -> Command {
@@ -807,6 +812,98 @@ mod tests {
 
         let written = std::fs::read_to_string(&marker).unwrap();
         assert_eq!(written.trim(), root.to_string_lossy());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unexpected_hook_exit_allows_but_does_not_skip_later_denials() {
+        let tmp = tempfile::tempdir().unwrap();
+        for deny in [false, true] {
+            let mut actions = vec![serde_json::json!({"type":"command", "command":"exit 17"})];
+            if deny {
+                actions.push(
+                    serde_json::json!({"type":"command", "command":"echo refused >&2; exit 2"}),
+                );
+            }
+            let root = write_plugin(
+                tmp.path(),
+                "p",
+                &serde_json::json!({"hooks":{"Stop":[{"hooks":actions}]}}).to_string(),
+            );
+            let manager = make_manager(vec![DiscoveredPlugin {
+                name: "p".into(),
+                root,
+                scope: PluginScope::User,
+            }]);
+            let decision = manager
+                .emit_blocking(HookEvent::Stop, HookContext::new(HookEvent::Stop, "s"))
+                .await;
+            assert_eq!(
+                decision,
+                if deny {
+                    HookDecision::Deny {
+                        plugin: "p".into(),
+                        reason: "refused".into(),
+                    }
+                } else {
+                    HookDecision::Allow
+                }
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test_case::test_case(false; "deadline")]
+    #[test_case::test_case(true; "cancellation")]
+    #[tokio::test]
+    async fn abandoned_hook_reaps_grandchildren(cancel: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_owned();
+        let task = tokio::spawn(async move {
+            run_command_hook(
+                r#"sleep 30 & echo $! > "$PLUGIN_ROOT/pid"; wait"#,
+                &dir,
+                "",
+                if cancel {
+                    Duration::from_secs(10)
+                } else {
+                    Duration::from_millis(500)
+                },
+                false,
+            )
+            .await
+        });
+        let pid = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(root.path().join("pid"))
+                    .ok()
+                    .and_then(|pid| pid.trim().parse::<u32>().ok())
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if cancel {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            assert!(task
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("timed out"));
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while crate::subprocess::process_is_alive(pid).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("abandoned hook left a live descendant");
     }
 
     #[tokio::test]

@@ -2,13 +2,11 @@ use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
 use crate::agents::{AgentEvent, SessionConfig};
-use crate::config::{Config, ExtensionConfig};
+use crate::config::{Config, GoslingMode};
 use crate::context_mgmt::format_message_for_compacting;
 use crate::conversation::message::{ActionRequiredData, Message};
 use crate::execution::manager::AgentManager;
-use crate::providers;
 use crate::providers::base::Provider;
-use crate::session::extension_data::{EnabledExtensionsState, ExtensionData, ExtensionState};
 use crate::session::session_manager::SessionType;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -21,6 +19,7 @@ use rmcp::model::{
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub static EXTENSION_NAME: &str = "orchestrator";
@@ -121,9 +120,26 @@ impl OrchestratorClient {
     }
 
     async fn get_agent_manager(&self) -> Result<Arc<AgentManager>, String> {
-        AgentManager::instance()
-            .await
-            .map_err(|e| format!("Failed to get agent manager: {}", e))
+        let host = self
+            .context
+            .extension_manager
+            .as_ref()
+            .map(|weak| weak.upgrade().ok_or("Extension manager not available"))
+            .transpose()?;
+        let manager = match host
+            .as_ref()
+            .and_then(|host| host.delegation_services.as_ref())
+            .and_then(|services| services.manager.as_ref())
+        {
+            Some(owner) => owner.upgrade().ok_or("Agent manager not available")?,
+            None => AgentManager::instance()
+                .await
+                .map_err(|e| format!("Failed to get agent manager: {}", e))?,
+        };
+        if manager.session_manager().data_dir() != self.context.session_manager.data_dir() {
+            return Err("Cannot manage sessions in a different session store".into());
+        }
+        Ok(manager)
     }
 
     async fn get_provider(&self) -> Result<Arc<dyn Provider>, String> {
@@ -141,24 +157,31 @@ impl OrchestratorClient {
             .ok_or_else(|| "Provider not available".to_string())
     }
 
-    async fn parent_model_config(
-        &self,
-        provider_name: &str,
-    ) -> Result<gosling_providers::model::ModelConfig, String> {
-        if let Some(session) = self.context.session.as_ref() {
-            return self.context.model_config_for_session(&session.id).await;
+    // Orchestrator is a single-operator, store-wide capability. Subagents
+    // cannot exercise it, even if an older snapshot still includes the tool.
+    async fn authorize_management(&self, ctx: &ToolCallContext, name: &str) -> Result<(), String> {
+        let parent = self
+            .context
+            .session_manager
+            .get_session(&ctx.session_id, false)
+            .await
+            .map_err(|e| e.to_string())?;
+        if parent.session_type == SessionType::SubAgent {
+            return Err("Subagents cannot manage other sessions".into());
         }
-
-        let model_name = Config::global()
-            .get_gosling_model()
-            .map_err(|_| "Could not resolve model config: missing model".to_string())?;
-        crate::model_config::model_config_from_user_config(provider_name, &model_name)
-            .map_err(|e| format!("Could not resolve model config: {e}"))
-    }
-
-    fn parent_extensions(&self) -> Vec<ExtensionConfig> {
-        let extension_data = self.context.session.as_ref().map(|s| &s.extension_data);
-        EnabledExtensionsState::extensions_or_default(extension_data, Config::global())
+        if parent.gosling_mode == GoslingMode::Chat {
+            return Err("Session management is unavailable in Chat mode".into());
+        }
+        if matches!(name, "send_message" | "interrupt_agent")
+            && parent.gosling_mode != GoslingMode::Auto
+            && !ctx.user_confirmed
+        {
+            return Err(
+                "Managing another agent requires Autonomous mode or explicit user confirmation"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     async fn handle_list_sessions(
@@ -249,6 +272,7 @@ impl OrchestratorClient {
     async fn handle_view_session(
         &self,
         session_id_for_llm: &str,
+        cancel: &CancellationToken,
         arguments: Option<JsonObject>,
     ) -> Result<CallToolResult, String> {
         let args = arguments.ok_or("Missing arguments")?;
@@ -307,7 +331,7 @@ impl OrchestratorClient {
                         output.push("No messages to summarize.".to_string());
                     } else {
                         let summary = self
-                            .summarize_conversation(session_id_for_llm, messages)
+                            .summarize_conversation(session_id_for_llm, messages, cancel)
                             .await?;
                         output.push(format!("## Summary\n\n{}", summary));
                     }
@@ -332,32 +356,29 @@ impl OrchestratorClient {
         &self,
         session_id: &str,
         messages: &[Message],
+        cancel: &CancellationToken,
     ) -> Result<String, String> {
         let provider = self.get_provider().await?;
-
-        let conversation_text = messages
-            .iter()
-            .filter(|m| m.is_agent_visible())
-            .map(format_message_for_compacting)
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let system =
-            "You are a helpful assistant. Summarize the following conversation concisely, \
-                       capturing the key topics, decisions, and current state. Be brief.";
-
-        let user_message = Message::user().with_text(format!(
-            "Summarize this conversation ({} messages):\n\n{}",
-            messages.len(),
-            conversation_text
-        ));
-
-        let model_config = self.parent_model_config(provider.get_name()).await?;
+        let model_config = self.context.model_config_for_session(session_id).await?;
+        let fast_config = crate::model_config::get_fast_model(provider.get_name(), &model_config)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut prompt = super::summarize::SummaryPrompt::new(
+            model_config.context_limit().min(fast_config.context_limit()),
+            "Summarize this conversation concisely, capturing key topics, decisions and current state.",
+        )?;
+        for message in messages.iter().filter(|m| m.is_agent_visible()) {
+            if cancel.is_cancelled() {
+                return Err("Summarization cancelled".into());
+            }
+            prompt.push("message", &format_message_for_compacting(message))?;
+        }
+        let user_message = Message::user().with_text(prompt.into_text());
         let (response, _usage) = crate::model_config::complete_fast(
             provider.as_ref(),
             &model_config,
             session_id,
-            system,
+            super::summarize::SUMMARY_SYSTEM,
             &[user_message],
             &[],
         )
@@ -403,98 +424,42 @@ impl OrchestratorClient {
         super::summon::ensure_parent_allows_delegation(parent.gosling_mode)?;
         let path = super::summon::resolve_working_dir(&parent.working_dir, &working_dir)
             .map_err(|e| e.to_string())?;
-        let authentication = crate::authentication::session_authentication(&parent.extension_data)
-            .map_err(|e| e.to_string())?;
-        if authentication.provider_disconnected {
-            return Err("Parent provider authentication is disconnected".to_string());
-        }
+        let extensions =
+            super::summon::delegatable_extensions(&parent).map_err(|e| e.to_string())?;
         let parent_provider = self.get_provider().await?;
-        let mode = super::summon::delegate_mode(parent_provider.executes_tools_outside_gosling());
-        let model_config = self
-            .context
-            .model_config_for_session(parent_session_id)
-            .await?;
-        let extensions = EnabledExtensionsState::extensions_or_default(
-            Some(&parent.extension_data),
-            Config::global(),
-        );
-        for extension in &extensions {
-            if let Some(binding) = authentication.extensions.get(&extension.key()) {
-                if binding.credential_namespace.is_some() && !binding.disconnected {
-                    let destination =
-                        crate::authentication::extension_destination(extension, &path)
-                            .map_err(|e| e.to_string())?;
-                    if binding.destination.as_deref() != Some(destination.as_str()) {
-                        return Err(format!("Scoped authentication for {} does not authorize the child directory; use the parent's directory or configure a separate agent explicitly", extension.key()));
-                    }
-                }
-            }
+        if parent.provider_name.as_deref() != Some(parent_provider.get_name()) {
+            return Err("Parent provider does not match the saved session".into());
         }
-        let mut extension_data = ExtensionData::new();
-        extension_data.extension_states.insert(
-            crate::authentication::SESSION_AUTHENTICATION_KEY.to_string(),
-            serde_json::to_value(authentication).map_err(|e| e.to_string())?,
-        );
-        EnabledExtensionsState::new(extensions)
-            .to_extension_data(&mut extension_data)
-            .map_err(|e| e.to_string())?;
-        extension_data.extension_states.insert(
-            "output_agent.v1".to_string(),
-            serde_json::json!({"parentSessionId": parent_session_id, "name": name}),
-        );
-
+        let external = parent_provider.executes_tools_outside_gosling();
+        let mode = super::summon::delegate_mode(external);
+        let model_config = parent
+            .model_config
+            .as_ref()
+            .ok_or("Parent has no saved model")?;
+        let extension_data = super::summon::delegate_extension_data(
+            &parent,
+            &path,
+            &extensions,
+            Some(&name),
+            external,
+        )
+        .map_err(|e| e.to_string())?;
+        let manager = self.get_agent_manager().await?;
         let session = self
             .context
             .session_manager
-            .create_session(path, name.clone(), SessionType::SubAgent, mode)
-            .await
-            .map_err(|e| format!("Failed to create session: {}", e))?;
-        let mut snapshot = self
-            .context
-            .session_manager
-            .update(&session.id)
-            .additional_working_dirs(parent.additional_working_dirs.clone())
-            .restrict_tools_to_working_dirs(parent.restrict_tools_to_working_dirs)
-            .workspace_context(parent.workspace_context.clone())
-            .extension_data(extension_data)
-            .provider_name(parent_provider.get_name())
-            .model_config(model_config.clone());
-        if let (Some(id), Some(name), Some(context)) = (
-            &parent.workspace_id,
-            &parent.workspace_name,
-            &parent.workspace_context,
-        ) {
-            snapshot = snapshot.workspace_snapshot(
-                id.clone(),
+            .create_subagent_session(
+                &parent,
+                path,
                 name.clone(),
-                parent.credential_profile_id.clone(),
-                parent.credential_profile_name.clone(),
-                parent.credential_binding_id.clone(),
-                context.clone(),
-            );
-        } else if let (Some(id), Some(name)) = (
-            &parent.credential_profile_id,
-            &parent.credential_profile_name,
-        ) {
-            snapshot = snapshot.credential_profile_snapshot(id.clone(), name.clone());
-        }
-        snapshot.apply().await.map_err(|e| e.to_string())?;
-        self.context
-            .session_manager
-            .inherit_skill_admissions(parent_session_id, &session.id)
+                mode,
+                extension_data,
+                (parent_provider.get_name(), model_config),
+            )
             .await
-            .map_err(|e| {
-                format!("Failed to carry admitted skill restrictions to the new agent: {e}")
-            })?;
-
-        let manager = self.get_agent_manager().await?;
-        let agent = manager
-            .get_or_create_agent(session.id.clone())
-            .await
-            .map_err(|e| format!("Failed to create agent: {}", e))?;
-
-        agent
-            .provider()
+            .map_err(|e| format!("Failed to create session: {e}"))?;
+        manager
+            .get_managed_agent(&session.id)
             .await
             .map_err(|e| format!("Failed to restore provider for new agent: {e}"))?;
 
@@ -519,28 +484,8 @@ impl OrchestratorClient {
         }
 
         let manager = self.get_agent_manager().await?;
-
-        let agent = manager
-            .get_or_create_agent(session_id.clone())
-            .await
-            .map_err(|e| format!("Failed to get agent for session '{}': {}", session_id, e))?;
-
-        if agent.provider().await.is_err() {
-            if let Ok(parent_provider) = self.get_provider().await {
-                let extensions = self.parent_extensions();
-                let model_config = self.parent_model_config(parent_provider.get_name()).await?;
-                if let Ok(provider) =
-                    providers::create(parent_provider.get_name(), extensions).await
-                {
-                    agent
-                        .update_provider(provider, model_config, &session_id)
-                        .await
-                        .map_err(|e| format!("Failed to set provider: {}", e))?;
-                }
-            }
-        }
-
-        let cancel_token = CancellationToken::new();
+        let cancel_token = parent_cancel.child_token();
+        let _cancel_on_drop = cancel_token.clone().drop_guard();
         manager
             .try_register_cancel_token(&session_id, cancel_token.clone())
             .await
@@ -553,25 +498,49 @@ impl OrchestratorClient {
 
         let mut guard = CancelTokenGuard::new(manager.clone(), session_id.clone());
 
-        let user_message = Message::user().with_text(&message_text);
-        let session_config = SessionConfig {
-            id: session_id.clone(),
-            max_turns: None,
-            compacted_context: false,
-            tail_limit: None,
-        };
-
-        let mut stream = agent
-            .reply(user_message, session_config, Some(cancel_token.clone()))
-            .await
-            .map_err(|e| format!("Failed to start reply: {}", e))?;
-
-        let result =
-            drain_managed_agent_reply(&session_id, &mut stream, &cancel_token, parent_cancel).await;
-
-        drop(stream);
-        guard.disarm();
+        let config = Config::global();
+        let max_turns = config
+            .get_param::<u32>("GOSLING_SUBAGENT_MAX_TURNS")
+            .ok()
+            .filter(|turns| *turns > 0)
+            .unwrap_or(crate::agents::subagent_task_config::DEFAULT_SUBAGENT_MAX_TURNS as u32);
+        let budget = config
+            .get_param::<u64>("GOSLING_SYNC_DELEGATE_TIMEOUT_SECS")
+            .ok()
+            .filter(|secs| *secs > 0)
+            .unwrap_or(1800);
+        let result = bounded_reply(&cancel_token, Duration::from_secs(budget), async {
+            let lease = Arc::new(
+                manager
+                    .session_manager()
+                    .acquire_session_turn_lease(&session_id, Some(&cancel_token))
+                    .await
+                    .map_err(|e| format!("Could not claim managed session: {e}"))?,
+            );
+            let agent = lease
+                .scope(manager.get_managed_agent(&session_id))
+                .await
+                .map_err(|e| format!("Failed to get agent for session '{session_id}': {e}"))?;
+            let session_config = SessionConfig {
+                id: session_id.clone(),
+                max_turns: Some(max_turns),
+                compacted_context: false,
+                tail_limit: None,
+            };
+            let mut stream = agent
+                .reply_with_turn_lease(
+                    Message::user().with_text(message_text),
+                    session_config,
+                    Some(cancel_token.clone()),
+                    Some(lease),
+                )
+                .await
+                .map_err(|e| format!("Failed to start reply: {e}"))?;
+            drain_managed_agent_reply(&session_id, &mut stream, &cancel_token, parent_cancel).await
+        })
+        .await;
         manager.unregister_cancel_token(&session_id).await;
+        guard.disarm();
 
         let response_parts = result?;
 
@@ -590,11 +559,15 @@ impl OrchestratorClient {
 
     async fn handle_interrupt_agent(
         &self,
+        parent_session_id: &str,
         arguments: Option<JsonObject>,
     ) -> Result<CallToolResult, String> {
         let args = arguments.ok_or("Missing arguments")?;
         let session_id = extract_string(&args, "session_id")?;
 
+        if session_id == parent_session_id {
+            return Err("Cannot interrupt the orchestrator's own session".into());
+        }
         let manager = self.get_agent_manager().await?;
 
         manager
@@ -664,15 +637,28 @@ impl McpClientTrait for OrchestratorClient {
         arguments: Option<JsonObject>,
         cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
+        if let Err(error) = self.authorize_management(ctx, name).await {
+            return Ok(CallToolResult::error(vec![Content::text(error)]));
+        }
         let result = match name {
             "list_sessions" => self.handle_list_sessions(arguments).await,
-            "view_session" => self.handle_view_session(&ctx.session_id, arguments).await,
+            "view_session" => {
+                super::summarize::bounded_summary(
+                    &cancel_token,
+                    super::summarize::SUMMARY_TIMEOUT,
+                    self.handle_view_session(&ctx.session_id, &cancel_token, arguments),
+                )
+                .await
+            }
             "start_agent" => self.handle_start_agent(&ctx.session_id, arguments).await,
             "send_message" => {
                 self.handle_send_message(&ctx.session_id, &cancel_token, arguments)
                     .await
             }
-            "interrupt_agent" => self.handle_interrupt_agent(arguments).await,
+            "interrupt_agent" => {
+                self.handle_interrupt_agent(&ctx.session_id, arguments)
+                    .await
+            }
             _ => Err(format!("Unknown tool: {}", name)),
         };
 
@@ -704,6 +690,22 @@ fn extract_string(args: &JsonObject, key: &str) -> Result<String, String> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| format!("Missing or invalid '{}'", key))
+}
+
+async fn bounded_reply<T>(
+    cancel: &CancellationToken,
+    budget: Duration,
+    run: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("Managed reply cancelled".into()),
+        _ = tokio::time::sleep(budget) => {
+            cancel.cancel();
+            Err(format!("Managed reply timed out after {} seconds", budget.as_secs()))
+        }
+        result = run => result,
+    }
 }
 
 fn approval_unavailable_error(session_id: &str, tool_name: &str) -> String {
@@ -800,6 +802,81 @@ mod tests {
         assert!(error.contains("Partial response"));
         assert!(error.contains("partial work"));
         assert!(cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn managed_turns_observe_deadlines_and_interrupts_during_setup() {
+        let token = CancellationToken::new();
+        let pending = std::future::pending::<Result<(), String>>();
+        let err = bounded_reply(&token, Duration::from_millis(1), pending)
+            .await
+            .unwrap_err();
+        assert!(err.contains("timed out"));
+        assert!(token.is_cancelled());
+        let err = bounded_reply(&token, Duration::from_secs(30), async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert!(err.contains("cancelled"));
+        let token = CancellationToken::new();
+        assert_eq!(
+            bounded_reply(&token, Duration::from_secs(30), async { Ok("done") })
+                .await
+                .unwrap(),
+            "done"
+        );
+    }
+
+    #[tokio::test]
+    async fn management_requires_an_operator_session_and_confirms_non_auto_mutations() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = Arc::new(crate::session::SessionManager::new(
+            root.path().join("data"),
+        ));
+        let client = OrchestratorClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: manager.clone(),
+            session: None,
+            use_login_shell_path: false,
+            code_execution_runtime: crate::config::CodeExecutionRuntime::Enabled,
+        })
+        .unwrap();
+        for (kind, mode) in [
+            (SessionType::SubAgent, GoslingMode::Auto),
+            (SessionType::User, GoslingMode::Chat),
+            (SessionType::User, GoslingMode::Approve),
+            (SessionType::User, GoslingMode::SmartApprove),
+            (SessionType::User, GoslingMode::Auto),
+        ] {
+            let session = manager
+                .create_session(root.path().to_owned(), "Caller".into(), kind, mode)
+                .await
+                .unwrap();
+            let mut ctx = ToolCallContext::new(session.id, None, None);
+            let operator = kind == SessionType::User && mode != GoslingMode::Chat;
+            for confirmed in [false, true] {
+                ctx.user_confirmed = confirmed;
+                for name in [
+                    "list_sessions",
+                    "view_session",
+                    "send_message",
+                    "interrupt_agent",
+                ] {
+                    let read_only = matches!(name, "list_sessions" | "view_session");
+                    let allowed = operator && (read_only || confirmed || mode == GoslingMode::Auto);
+                    assert_eq!(
+                        client.authorize_management(&ctx, name).await.is_ok(),
+                        allowed
+                    );
+                    if !allowed {
+                        let result = client
+                            .call_tool(&ctx, name, None, CancellationToken::new())
+                            .await
+                            .unwrap();
+                        assert_eq!(result.is_error, Some(true));
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

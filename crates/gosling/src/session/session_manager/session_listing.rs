@@ -3,12 +3,7 @@
 //!
 //! Extracted from `crate::session::session_manager` in a behavior-preserving
 //! modularization (see `docs/logs/session/2026-08-22-modularize-session-manager.md`).
-//! `SessionListQuery`, `keyword_terms`, and `message_keyword_clause` move
-//! here from module level (their only use is `list_sessions_matching`, in
-//! this same module). `pub(super)` matches the four methods' pre-extraction
-//! (private, same-module) visibility — the facade's `impl SessionManager`
-//! delegates to `list_sessions_by_types`/`list_sessions_paged`/
-//! `list_sessions`.
+//! Message search shares the keyword parser so both queries use the same SQL limits.
 
 use super::{
     session_sort_at, Session, SessionArchiveState, SessionListCursor, SessionListFilters,
@@ -36,12 +31,19 @@ struct SessionListQuery<'a> {
     limit: Option<usize>,
 }
 
-fn keyword_terms(query: Option<&str>) -> Vec<String> {
-    query
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .collect()
+const MAX_SEARCH_TERMS: usize = 128;
+const MAX_SESSION_LIST_PAGE_SIZE: usize = 1000;
+
+pub(super) fn keyword_terms(query: Option<&str>) -> Result<Vec<String>> {
+    let mut keywords = std::collections::BTreeSet::new();
+    for word in query.unwrap_or_default().split_whitespace() {
+        keywords.insert(word.to_lowercase());
+        anyhow::ensure!(
+            keywords.len() <= MAX_SEARCH_TERMS,
+            "Search supports at most {MAX_SEARCH_TERMS} distinct terms"
+        );
+    }
+    Ok(keywords.into_iter().collect())
 }
 
 fn message_keyword_clause(keyword_count: usize) -> String {
@@ -74,7 +76,7 @@ impl SessionStorage {
             return Ok(Vec::new());
         }
 
-        let keywords = keyword_terms(filters.keyword);
+        let keywords = keyword_terms(filters.keyword)?;
         let mut where_clauses = Vec::new();
         if let Some(types) = filters.types {
             let placeholders = types.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
@@ -218,7 +220,7 @@ impl SessionStorage {
             });
         }
 
-        let page_size = query.page_size;
+        let page_size = query.page_size.min(MAX_SESSION_LIST_PAGE_SIZE);
         let include_last_message_snippet = query.include_last_message_snippet;
         let mut sessions = self
             .list_sessions_matching(SessionListQuery {
@@ -375,6 +377,57 @@ mod tests {
                 listed.id
             );
         }
+    }
+
+    #[tokio::test]
+    async fn literal_search_bounds_terms_and_page_size() {
+        let temp = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp.path().to_path_buf());
+        let id = listing_session(&sm, "keywords").await;
+        insert_messages(&sm, &id, &[1]).await;
+        for wildcard in ["%", "_"] {
+            let results = sm
+                .search_session_messages(&id, wildcard, usize::MAX)
+                .await
+                .unwrap();
+            assert!(results.matches.is_empty());
+        }
+        let repeated = "FIXTURE ".repeat(1200);
+        assert_eq!(
+            sm.search_session_messages(&id, &repeated, 1)
+                .await
+                .unwrap()
+                .matches
+                .len(),
+            1
+        );
+        let list = |keyword| {
+            sm.list_sessions_paged(SessionListPageQuery {
+                filters: SessionListFilters {
+                    keyword: Some(keyword),
+                    ..Default::default()
+                },
+                cursor: None,
+                page_size: usize::MAX,
+                include_last_message_snippet: false,
+            })
+        };
+        assert_eq!(list(repeated.as_str()).await.unwrap().sessions.len(), 1);
+        let many = (0..1200)
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(list(&many)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("distinct terms"));
+        assert!(sm
+            .search_session_messages(&id, &many, 1)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("distinct terms"));
     }
 
     #[tokio::test]

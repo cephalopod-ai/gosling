@@ -3,19 +3,18 @@ use async_trait::async_trait;
 use rmcp::model::Role;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::RwLock;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use std::time::Duration;
 use tokio::process::Command;
 
 use super::base::{
     stream_from_single_message, ConfigKey, MessageStream, Provider, ProviderDef, ProviderMetadata,
 };
+use super::cli_common::{run_cli, CLI_PROBE_TIMEOUT};
 use super::utils::filter_extensions_from_system_prompt;
 use crate::config::search_path::SearchPaths;
 use crate::config::GoslingMode;
 use crate::conversation::message::{Message, MessageContent};
-use crate::subprocess::configure_subprocess;
 use futures::future::BoxFuture;
 use gosling_providers::conversation::token_usage::{ProviderUsage, Usage};
 use gosling_providers::errors::ProviderError;
@@ -24,43 +23,10 @@ use gosling_providers::request_log::{start_log, LoggerHandleExt};
 use rmcp::model::Tool;
 
 const CURSOR_AGENT_PROVIDER_NAME: &str = "cursor-agent";
-const MAX_CURSOR_STDERR_CAPTURE: usize = 64 * 1024;
 pub const CURSOR_AGENT_DEFAULT_MODEL: &str = "auto";
 pub const CURSOR_AGENT_KNOWN_MODELS: &[&str] = &["auto", "composer-2", "composer-2-fast"];
 
 pub const CURSOR_AGENT_DOC_URL: &str = "https://docs.cursor.com/en/cli/overview";
-
-async fn read_nonempty_lines(reader: impl AsyncRead + Unpin) -> std::io::Result<Vec<String>> {
-    let mut reader = BufReader::new(reader);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).await? == 0 {
-            return Ok(lines);
-        }
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            lines.push(trimmed.to_string());
-        }
-    }
-}
-
-async fn read_bounded_tail(mut reader: impl AsyncRead + Unpin) -> std::io::Result<String> {
-    let mut captured = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let read = reader.read(&mut chunk).await?;
-        if read == 0 {
-            return Ok(String::from_utf8_lossy(&captured).into_owned());
-        }
-        captured.extend_from_slice(&chunk[..read]);
-        if captured.len() > MAX_CURSOR_STDERR_CAPTURE {
-            let excess = captured.len() - MAX_CURSOR_STDERR_CAPTURE;
-            captured.drain(..excess);
-        }
-    }
-}
 
 #[derive(Debug, serde::Serialize)]
 pub struct CursorAgentProvider {
@@ -98,10 +64,9 @@ impl CursorAgentProvider {
 
     /// Get authentication status from cursor-agent
     async fn get_authentication_status(&self) -> bool {
-        Command::new(&self.command)
-            .arg("status")
-            .current_dir(&self.working_dir)
-            .output()
+        let mut command = Command::new(&self.command);
+        command.arg("status").current_dir(&self.working_dir);
+        run_cli(command, None, CLI_PROBE_TIMEOUT)
             .await
             .ok()
             .map(|output| String::from_utf8_lossy(&output.stdout).contains("✓ Logged in as"))
@@ -249,9 +214,8 @@ impl CursorAgentProvider {
         }
     }
 
-    fn build_command(&self, model: &ModelConfig, prompt: &str) -> Result<Command, ProviderError> {
+    fn build_command(&self, model: &ModelConfig) -> Result<Command, ProviderError> {
         let mut command = Command::new(&self.command);
-        configure_subprocess(&mut command);
         command.current_dir(&self.working_dir);
 
         if let Ok(path) = SearchPaths::builder().with_npm().path() {
@@ -262,7 +226,6 @@ impl CursorAgentProvider {
             .arg("--model")
             .arg(&model.model_name)
             .arg("-p")
-            .arg(prompt)
             .arg("--output-format")
             .arg("json");
 
@@ -271,7 +234,6 @@ impl CursorAgentProvider {
             .read()
             .map_err(|_| ProviderError::RequestFailed("Cursor mode lock poisoned".to_string()))?;
         Self::apply_permission_flags(&mut command, gosling_mode)?;
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
         Ok(command)
     }
 
@@ -292,50 +254,31 @@ impl CursorAgentProvider {
                 "Filtered system prompt length: {} chars",
                 filter_extensions_from_system_prompt(system).len()
             );
-            println!("Full prompt: {}", prompt);
             println!("Model: {}", model.model_name);
             println!("================================");
         }
 
-        let mut cmd = self.build_command(model, &prompt)?;
-
-        let mut child = cmd
-                .spawn()
-                .map_err(|e| ProviderError::RequestFailed(format!(
-                    "Failed to spawn cursor-agent CLI command '{:?}': {}. \
-                    Make sure the cursor-agent CLI is installed and available in the configured search paths, or set CURSOR_AGENT_COMMAND in your config to the correct path.",
-                    self.command, e
-                )))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdout".to_string()))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stderr".to_string()))?;
-        let stdout_task = tokio::spawn(read_nonempty_lines(stdout));
-        let stderr_task = tokio::spawn(read_bounded_tail(stderr));
-
-        let exit_status = child.wait().await.map_err(|e| {
-            ProviderError::RequestFailed(format!("Failed to wait for command: {}", e))
+        let command = self.build_command(model)?;
+        let output = run_cli(
+            command,
+            Some(&prompt),
+            Duration::from_secs(super::base::DEFAULT_PROVIDER_TIMEOUT_SECS),
+        )
+        .await
+        .map_err(|error| {
+            ProviderError::RequestFailed(format!(
+                "Failed to run cursor-agent CLI command '{}': {error}",
+                self.command.display()
+            ))
         })?;
-        let lines = stdout_task
-            .await
-            .map_err(|e| ProviderError::RequestFailed(format!("stdout task failed: {e}")))?
-            .map_err(|e| ProviderError::RequestFailed(format!("Failed to read stdout: {e}")))?;
-        let stderr = stderr_task
-            .await
-            .map_err(|e| ProviderError::RequestFailed(format!("stderr task failed: {e}")))?
-            .map_err(|e| ProviderError::RequestFailed(format!("Failed to read stderr: {e}")))?;
-
+        let exit_status = output.status;
         if !exit_status.success() {
             if !self.get_authentication_status().await {
                 return Err(ProviderError::Authentication(
                     "You are not logged in to cursor-agent. Please run 'cursor-agent login' to authenticate first."
                         .to_string()));
             }
+            let stderr = String::from_utf8_lossy(&output.stderr);
             let stderr = stderr.trim();
             let detail = if stderr.is_empty() {
                 String::new()
@@ -348,11 +291,15 @@ impl CursorAgentProvider {
             )));
         }
 
-        tracing::debug!("Command executed successfully, got {} lines", lines.len());
-        for (i, line) in lines.iter().enumerate() {
-            tracing::debug!("Line {}: {}", i, line);
-        }
-
+        let stdout = String::from_utf8(output.stdout).map_err(|_| {
+            ProviderError::RequestFailed("cursor-agent returned invalid UTF-8".into())
+        })?;
+        let lines = stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
         Ok(lines)
     }
 }
@@ -501,6 +448,32 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn large_prompt_is_delivered_only_over_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let command = directory.path().join("cursor-agent");
+        std::fs::write(
+            &command,
+            "#!/bin/sh\ncase \"$*\" in *sensitive*) exit 1;; esac\ncat > prompt\nprintf 'ok\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let provider = provider(command, directory.path().to_path_buf());
+        let messages = [Message::user().with_text("sensitive".repeat(32 * 1024))];
+        let prompt = provider.messages_to_cursor_agent_format("system", &messages);
+        provider
+            .execute_command(&ModelConfig::new("auto"), "system", &messages, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("prompt")).unwrap(),
+            prompt
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn stderr_flood_does_not_block_successful_command() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -556,9 +529,7 @@ mod tests {
             PathBuf::from("cursor-agent"),
             PathBuf::from("/tmp/cursor-project"),
         );
-        let command = provider
-            .build_command(&ModelConfig::new("auto"), "prompt")
-            .unwrap();
+        let command = provider.build_command(&ModelConfig::new("auto")).unwrap();
         assert_eq!(
             command.as_std().get_current_dir(),
             Some(PathBuf::from("/tmp/cursor-project").as_path())

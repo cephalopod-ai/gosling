@@ -1,6 +1,8 @@
+use crate::config::base::write_secrets_file;
 use crate::config::paths::Paths;
 use anyhow::{bail, Context, Result};
 use rcgen::{CertificateParams, DnType, KeyPair, SanType};
+use std::io::Read;
 use std::path::Path;
 use x509_parser::time::ASN1Time;
 
@@ -143,64 +145,94 @@ fn tls_cache_dir() -> std::path::PathBuf {
     Paths::config_dir().join("tls")
 }
 
-fn write_private_key(path: &std::path::Path, contents: &[u8]) {
+fn read_cached_pem(path: &Path, private: bool) -> Result<Option<Vec<u8>>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
     #[cfg(unix)]
     {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-
-        let result = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path);
-        if let Ok(mut file) = result {
-            let _ = file.write_all(contents);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot open TLS cache file {}", path.display()))
+        }
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        bail!("TLS cache path {} must be a regular file", path.display());
+    }
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.nlink() != 1 {
+            bail!("TLS cache key {} must not have other links", path.display());
+        }
+        if metadata.permissions().mode() & 0o7777 != 0o600 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
     }
-
     #[cfg(not(unix))]
-    {
-        let _ = std::fs::write(path, contents);
-    }
+    let _ = private;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
-async fn load_cached_tls() -> Option<TlsSetup> {
-    let dir = tls_cache_dir();
-    let cert_pem = std::fs::read(dir.join("server.pem")).ok()?;
-    let key_pem = std::fs::read(dir.join("server.key")).ok()?;
-
-    let der = pem::parse(&cert_pem).ok()?.into_contents();
-    let fingerprint = sha256_fingerprint(&der);
-
+async fn load_cached_tls(dir: &Path) -> Result<Option<TlsSetup>> {
+    let cert_path = dir.join("server.pem");
+    let cert = read_cached_pem(&cert_path, false)?;
+    let key = read_cached_pem(&dir.join("server.key"), true)?;
+    let (Some(cert), Some(key)) = (cert, key) else {
+        return Ok(None);
+    };
+    let Ok(pem) = pem::parse(&cert) else {
+        return Ok(None);
+    };
+    if check_certificate_validity(pem.contents(), &cert_path, ASN1Time::now()).is_err() {
+        return Ok(None);
+    }
     #[cfg(feature = "rustls-tls")]
-    let config = axum_server::tls_rustls::RustlsConfig::from_pem(cert_pem, key_pem)
-        .await
-        .ok()?;
+    let config = TlsConfig::from_pem(cert, key).await;
     #[cfg(feature = "native-tls")]
-    let config = axum_server::tls_openssl::OpenSSLConfig::from_pem(&cert_pem, &key_pem).ok()?;
+    let config = TlsConfig::from_pem(&cert, &key);
 
-    Some(TlsSetup {
+    // A crash between renames can leave a mismatched pair. Both backends check
+    // that the private key matches the certificate before accepting the cache.
+    Ok(config.ok().map(|config| TlsSetup {
         config,
-        fingerprint,
-    })
-}
-
-fn try_save_tls_to_cache(cert_pem: &str, key_pem: &str) {
-    let dir = tls_cache_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let _ = std::fs::write(dir.join("server.pem"), cert_pem);
-    write_private_key(&dir.join("server.key"), key_pem.as_bytes());
+        fingerprint: sha256_fingerprint(pem.contents()),
+    }))
 }
 
 pub async fn self_signed_config() -> Result<TlsSetup> {
+    self_signed_config_in(&tls_cache_dir()).await
+}
+
+async fn self_signed_config_in(dir: &Path) -> Result<TlsSetup> {
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("server.lock"))?;
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&lock) {
+            Ok(()) => break,
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     #[cfg(feature = "rustls-tls")]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    if let Some(cached) = load_cached_tls().await {
+    if let Some(cached) = load_cached_tls(dir).await? {
         println!("GOSLINGD_CERT_FINGERPRINT={}", cached.fingerprint);
         return Ok(cached);
     }
@@ -208,12 +240,14 @@ pub async fn self_signed_config() -> Result<TlsSetup> {
     let (cert, key_pair) = generate_self_signed_cert()?;
 
     let fingerprint = sha256_fingerprint(cert.der());
-    println!("GOSLINGD_CERT_FINGERPRINT={fingerprint}");
-
     let cert_pem = cert.pem();
     let key_pem = key_pair.serialize_pem();
 
-    try_save_tls_to_cache(&cert_pem, &key_pem);
+    write_secrets_file(&dir.join("server.key"), &key_pem)
+        .context("cannot persist generated TLS private key")?;
+    write_secrets_file(&dir.join("server.pem"), &cert_pem)
+        .context("cannot persist generated TLS certificate")?;
+    println!("GOSLINGD_CERT_FINGERPRINT={fingerprint}");
 
     #[cfg(feature = "rustls-tls")]
     let config = axum_server::tls_rustls::RustlsConfig::from_pem(
@@ -255,6 +289,49 @@ mod tests {
         let key_pair = KeyPair::generate().unwrap();
         let cert = params.self_signed(&key_pair).unwrap();
         write_pair(dir, &cert.pem(), &key_pair.serialize_pem())
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_share_one_pair_and_recover_after_a_partial_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = tokio::join!(
+            self_signed_config_in(dir.path()),
+            self_signed_config_in(dir.path())
+        );
+        let first = first.unwrap();
+        assert_eq!(first.fingerprint, second.unwrap().fingerprint);
+
+        let key = dir.path().join("server.key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let reloaded = self_signed_config_in(dir.path()).await.unwrap();
+            assert_eq!(first.fingerprint, reloaded.fingerprint);
+            assert_eq!(
+                std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::write(&key, KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        let recovered = self_signed_config_in(dir.path()).await.unwrap();
+        assert_ne!(first.fingerprint, recovered.fingerprint);
+        assert_eq!(
+            load_cached_tls(dir.path())
+                .await
+                .unwrap()
+                .unwrap()
+                .fingerprint,
+            recovered.fingerprint
+        );
+    }
+
+    #[tokio::test]
+    async fn unusable_cache_path_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("server.key")).unwrap();
+        assert!(self_signed_config_in(dir.path()).await.is_err());
+        assert!(!dir.path().join("server.pem").exists());
     }
 
     #[tokio::test]

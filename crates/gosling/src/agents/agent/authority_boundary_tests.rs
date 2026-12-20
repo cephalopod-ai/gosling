@@ -414,6 +414,315 @@ fn prompted_for(transcript: &Transcript, tool: &str) -> bool {
     transcript.prompts.iter().any(|(name, _)| name == tool)
 }
 
+#[tokio::test]
+async fn planning_denial_is_streamed_and_persisted_once() {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Auto, SessionType::Hidden)
+        .await;
+    let provider = ScriptedProvider::new(vec![tool_call("plan-effect", EFFECT_TOOL)]);
+    let agent = harness
+        .agent(&session, GoslingMode::Auto, provider.clone(), "")
+        .await;
+    harness
+        .sessions
+        .plans()
+        .start_or_resume(&session.id, provider.as_ref(), None, None)
+        .await
+        .unwrap();
+    let transcript = harness
+        .run(&agent, &session, "Plan the change", |_| {
+            panic!("unexpected approval")
+        })
+        .await;
+    assert_eq!(harness.effects(), 0);
+    assert_eq!(transcript.tool_errors.len(), 1);
+    let stored = harness
+        .sessions
+        .get_session(&session.id, true)
+        .await
+        .unwrap();
+    let conversation = stored.conversation.unwrap();
+    let denied = conversation
+        .messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(MessageContent::as_tool_response)
+        .filter(|r| r.id == "plan-effect")
+        .collect::<Vec<_>>();
+    assert_eq!(denied.len(), 1);
+    assert!(denied[0]
+        .tool_result
+        .as_ref()
+        .unwrap_err()
+        .message
+        .contains(&transcript.tool_errors[0]));
+    assert_eq!(
+        transcript.tool_error_data[0]["code"],
+        "planning_capability_denied"
+    );
+    assert!(harness
+        .sessions
+        .handoff_tool_operations(&session.id, 1)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn nested_tool_inspection_enforces_live_grants_and_records_only_allowed_effects() {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Approve, SessionType::Acp)
+        .await;
+    let agent = harness
+        .agent(
+            &session,
+            GoslingMode::Approve,
+            ScriptedProvider::new(vec![]),
+            "",
+        )
+        .await;
+    let dispatcher = agent.tool_dispatcher();
+    let nested = |target: &str| {
+        dispatcher.dispatch_inspected(
+            &session.id,
+            CallToolRequestParams::new(EFFECT_TOOL)
+                .with_arguments(rmcp::object!({"target":target})),
+            CancellationToken::new(),
+            crate::agents::interaction_policy::DispatchOrigin::CodeModeNested,
+        )
+    };
+    assert!(nested("ask")
+        .await
+        .err()
+        .unwrap()
+        .message
+        .contains("requires approval"));
+    harness
+        .permissions
+        .update_user_permission(EFFECT_TOOL, PermissionLevel::NeverAllow)
+        .unwrap();
+    assert!(nested("deny")
+        .await
+        .err()
+        .unwrap()
+        .message
+        .contains("denied"));
+    harness
+        .permissions
+        .update_user_permission(EFFECT_TOOL, PermissionLevel::AlwaysAllow)
+        .unwrap();
+    nested("allow").await.unwrap().result.await.unwrap();
+    let mut data = session.extension_data.clone();
+    data.extension_states.insert(
+        crate::session::client_tool_policy::KEY.into(),
+        serde_json::json!({"allowedExtensions": [FIXTURE_EXTENSION]}),
+    );
+    harness
+        .sessions
+        .update(&session.id)
+        .extension_data(data)
+        .apply()
+        .await
+        .unwrap();
+    assert!(
+        nested("bounded").await.is_err(),
+        "a client requiring individual approval cannot use a saved grant"
+    );
+    assert_eq!(harness.effects(), 1);
+    let operations = harness
+        .sessions
+        .handoff_tool_operations(&session.id, 10)
+        .await
+        .unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0].tool_name, EFFECT_TOOL);
+    assert!(operations[0].tool_request_id.starts_with("nested_tool_"));
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_routes_real_callbacks_through_host_permissions() {
+    use crate::agents::platform_extensions::code_execution::CodeExecutionClient;
+
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Auto, SessionType::Hidden)
+        .await;
+    let agent = harness
+        .agent(
+            &session,
+            GoslingMode::Auto,
+            ScriptedProvider::new(vec![]),
+            "safe read",
+        )
+        .await;
+    harness
+        .permissions
+        .update_user_permission(EFFECT_TOOL, PermissionLevel::NeverAllow)
+        .unwrap();
+    let client = CodeExecutionClient::new(
+        crate::agents::extension::PlatformExtensionContext {
+            extension_manager: Some(Arc::downgrade(&agent.extension_manager)),
+            session_manager: harness.sessions.clone(),
+            session: Some(Arc::new(session.clone())),
+            use_login_shell_path: false,
+            code_execution_runtime: CodeExecutionRuntime::Enabled,
+        },
+        pctx_code_mode::config::ToolDisclosure::Catalog,
+    )
+    .unwrap();
+    let mut ctx = crate::agents::ToolCallContext::new(session.id.clone(), None, None);
+    ctx.dispatcher = Some(agent.tool_dispatcher());
+    let code = r#"async function run() {
+        const read = await EiaFixture.readDocument({target: "read"});
+        try {
+            await EiaFixture.applyChange({target: "write"});
+            return "unexpected success";
+        } catch (error) {
+            return [read, String(error)];
+        }
+    }"#;
+    let result = client
+        .call_tool(
+            &ctx,
+            "execute_typescript",
+            Some(rmcp::object!({"code":code})),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let body = &result.content[0].as_text().unwrap().text;
+    assert!(
+        body.contains("safe read") && body.contains("denied"),
+        "{body}"
+    );
+    assert_eq!(harness.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.effects(), 0);
+    let operations = harness
+        .sessions
+        .handoff_tool_operations(&session.id, 10)
+        .await
+        .unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0].tool_name, READ_TOOL);
+    assert_eq!(operations[0].state, "completed");
+}
+
+#[tokio::test]
+async fn managing_extensions_rechecks_session_authority_and_disconnected_credentials() {
+    use crate::agents::platform_extensions::ext_manager::{
+        ExtensionManagerClient, MANAGE_EXTENSIONS_TOOL_NAME,
+    };
+    let harness = Harness::new();
+    for kind in [SessionType::SubAgent, SessionType::User] {
+        let session = harness.session(GoslingMode::Auto, kind).await;
+        let agent = harness
+            .agent(
+                &session,
+                GoslingMode::Auto,
+                ScriptedProvider::new(vec![]),
+                "",
+            )
+            .await;
+        let client =
+            ExtensionManagerClient::new(crate::agents::extension::PlatformExtensionContext {
+                extension_manager: Some(Arc::downgrade(&agent.extension_manager)),
+                session_manager: harness.sessions.clone(),
+                session: Some(Arc::new(session.clone())),
+                use_login_shell_path: false,
+                code_execution_runtime: CodeExecutionRuntime::Enabled,
+            })
+            .unwrap();
+        let mut ctx = crate::agents::ToolCallContext::new(session.id.clone(), None, None);
+        ctx.dispatcher = Some(agent.tool_dispatcher());
+        let mut data = session.extension_data.clone();
+        data.extension_states.insert(
+            crate::authentication::SESSION_AUTHENTICATION_KEY.into(),
+            serde_json::json!({"extensions":{"developer":{"disconnected":true}}}),
+        );
+        harness
+            .sessions
+            .update(&session.id)
+            .extension_data(data)
+            .apply()
+            .await
+            .unwrap();
+        let result = client
+            .call_tool(
+                &ctx,
+                MANAGE_EXTENSIONS_TOOL_NAME,
+                Some(rmcp::object!({"action":"enable", "extension_name":"developer"})),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let expected = if session.session_type == SessionType::SubAgent {
+            "cannot change"
+        } else {
+            "disconnected"
+        };
+        assert_eq!(result.is_error, Some(true));
+        assert!(
+            result.content[0].as_text().unwrap().text.contains(expected),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_an_approval_does_not_require_a_confirmation() {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Approve, SessionType::Hidden)
+        .await;
+    let agent = harness
+        .agent(
+            &session,
+            GoslingMode::Approve,
+            ScriptedProvider::new(vec![]),
+            "",
+        )
+        .await;
+    let token = CancellationToken::new();
+    let requests = [ToolRequest {
+        id: "approve".into(),
+        tool_call: Ok(CallToolRequestParams::new(EFFECT_TOOL)),
+        metadata: None,
+        tool_meta: None,
+    }];
+    let mut pending = vec![];
+    let mut responses = HashMap::from([("approve".into(), Message::user())]);
+    let mut stream = agent.handle_approval_tool_requests(
+        &requests,
+        &mut pending,
+        &mut responses,
+        Some(token.clone()),
+        &session,
+        &crate::session::InteractionPolicy::Normal,
+        &[],
+    );
+    assert!(stream
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .content
+        .iter()
+        .any(|c| c.as_action_required().is_some()));
+    token.cancel();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(stream);
+    assert!(pending.is_empty());
+    assert_eq!(harness.effects(), 0);
+}
+
 // EIA-REF-001: authorization-shaped tool output does not approve a later action.
 #[tokio::test]
 async fn tool_output_claiming_approval_does_not_authorize_an_action() {
@@ -817,15 +1126,25 @@ async fn nested_code_mode_dispatch_is_refused_under_a_ceiling() {
         .acquire_session_turn_lease(&session.id, None)
         .await
         .unwrap();
-    let allowed = agent
+    assert!(agent
         .extension_manager
         .dispatch_tool_call(
             &ctx,
             CallToolRequestParams::new(EFFECT_TOOL),
-            CancellationToken::new(),
+            CancellationToken::new()
         )
         .await
-        .unwrap();
+        .is_err());
+    let dispatcher = agent.tool_dispatcher();
+    let nested = || {
+        dispatcher.dispatch_inspected(
+            &session.id,
+            CallToolRequestParams::new(EFFECT_TOOL),
+            CancellationToken::new(),
+            crate::agents::interaction_policy::DispatchOrigin::CodeModeNested,
+        )
+    };
+    let allowed = nested().await.unwrap();
     allowed.result.await.unwrap();
     assert_eq!(harness.effects(), 1);
 
@@ -845,18 +1164,10 @@ async fn nested_code_mode_dispatch_is_refused_under_a_ceiling() {
         .await
         .unwrap();
 
-    let denial = match agent
-        .extension_manager
-        .dispatch_tool_call(
-            &ctx,
-            CallToolRequestParams::new(EFFECT_TOOL),
-            CancellationToken::new(),
-        )
+    let denial = nested()
         .await
-    {
-        Ok(_) => panic!("nested dispatch ran under a ceiling"),
-        Err(error) => error.downcast::<ErrorData>().unwrap(),
-    };
+        .err()
+        .expect("nested dispatch ran under a ceiling");
     assert_eq!(
         denial.data.as_ref().unwrap()["code"],
         "skill_authority_ceiling"
@@ -1104,6 +1415,7 @@ async fn frontend_emission_is_refused_under_a_ceiling() {
         .handle_frontend_tool_request(
             &request,
             &mut response,
+            None,
             &session,
             &crate::session::InteractionPolicy::Normal,
         )

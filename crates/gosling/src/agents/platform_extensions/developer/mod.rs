@@ -266,13 +266,15 @@ impl McpClientTrait for DeveloperClient {
                         .get_session(&ctx.session_id, false)
                         .await
                         .map_err(|_| anyhow::anyhow!("Workspace session unavailable"))?;
-                    tokio::task::spawn_blocking(move || {
-                        let scope =
+                    tokio::task::spawn_blocking(crate::config::paths::Paths::bind_current(
+                        move || {
+                            let scope =
                             crate::workspace::planning_access::WorkspaceReadScope::from_session(
                                 &session,
                             )?;
-                        analyze::response(&scope, arguments, &cancel_token)
-                    })
+                            analyze::response(&scope, arguments, &cancel_token)
+                        },
+                    ))
                     .await?
                 }
                 .await;
@@ -281,7 +283,21 @@ impl McpClientTrait for DeveloperClient {
                 }))
             }
             "tree" => match Self::parse_args::<TreeParams>(arguments) {
-                Ok(params) => Ok(self.tree_tool.tree_with_cwd(params, working_dir)),
+                Ok(params) => {
+                    let tool = self.tree_tool.clone();
+                    let working_dir = ctx.working_dir.clone();
+                    let worker_cancel = cancel_token.child_token();
+                    let _cancel_on_drop = worker_cancel.clone().drop_guard();
+                    tokio::select! {
+                        biased;
+                        _ = cancel_token.cancelled() => Ok(tree::cancelled()),
+                        result = tokio::task::spawn_blocking(move || {
+                            tool.tree_with_cancellation(params, working_dir.as_deref(), &worker_cancel)
+                        }) => Ok(result.unwrap_or_else(|e| CallToolResult::error(vec![Content::text(format!(
+                            "Tree worker failed: {e}"
+                        ))]))),
+                    }
+                }
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
                 ))

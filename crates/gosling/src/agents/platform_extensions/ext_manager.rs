@@ -122,6 +122,7 @@ impl ExtensionManagerClient {
 
     async fn handle_manage_extensions(
         &self,
+        ctx: &ToolCallContext,
         arguments: Option<JsonObject>,
     ) -> Result<Vec<Content>, ExtensionManagerToolError> {
         let arguments = arguments.ok_or(ExtensionManagerToolError::MissingParameter {
@@ -132,7 +133,7 @@ impl ExtensionManagerClient {
             serde_json::from_value(serde_json::Value::Object(arguments))?;
 
         match self
-            .manage_extensions_impl(params.action, params.extension_name)
+            .manage_extensions_impl(ctx, params.action, params.extension_name)
             .await
         {
             Ok(content) => Ok(content),
@@ -144,6 +145,7 @@ impl ExtensionManagerClient {
 
     async fn manage_extensions_impl(
         &self,
+        ctx: &ToolCallContext,
         action: ManageExtensionAction,
         extension_name: String,
     ) -> Result<Vec<Content>, ErrorData> {
@@ -159,6 +161,23 @@ impl ExtensionManagerClient {
                     None,
                 )
             })?;
+
+        let session = self
+            .context
+            .session_manager
+            .get_session(&ctx.session_id, false)
+            .await
+            .map_err(|_| {
+                ErrorData::internal_error("Could not verify session extension policy", None)
+            })?;
+        if session.session_type == crate::session::SessionType::SubAgent
+            || crate::session::client_tool_policy::is_bounded(&session)
+        {
+            return Err(ErrorData::invalid_request(
+                "This session cannot change its extension set",
+                None,
+            ));
+        }
 
         if action == ManageExtensionAction::Disable {
             return extension_manager
@@ -187,8 +206,20 @@ impl ExtensionManagerClient {
             }
         };
 
+        let host = ctx.dispatcher.as_ref().ok_or_else(|| {
+            ErrorData::invalid_request(
+                "Enabling an extension requires the host session context",
+                None,
+            )
+        })?;
+        let container = host.container().await;
         extension_manager
-            .add_extension(config, None, None, None)
+            .add_extension(
+                config,
+                Some(session.working_dir),
+                container.as_ref(),
+                Some(&session.id),
+            )
             .await
             .map(|_| {
                 vec![Content::text(format!(
@@ -305,9 +336,9 @@ impl ExtensionManagerClient {
             ).annotate(ToolAnnotations::from_raw(
                 Some("Enable or disable an extension".to_string()),
                 Some(false),
+                Some(true),
                 Some(false),
-                Some(false),
-                Some(false),
+                Some(true),
             )),
         ];
 
@@ -423,7 +454,7 @@ impl McpClientTrait for ExtensionManagerClient {
             SEARCH_AVAILABLE_EXTENSIONS_TOOL_NAME => {
                 self.handle_search_available_extensions().await
             }
-            MANAGE_EXTENSIONS_TOOL_NAME => self.handle_manage_extensions(arguments).await,
+            MANAGE_EXTENSIONS_TOOL_NAME => self.handle_manage_extensions(ctx, arguments).await,
             LIST_RESOURCES_TOOL_NAME => self.handle_list_resources(session_id, arguments).await,
             READ_RESOURCE_TOOL_NAME => self.handle_read_resource(session_id, arguments).await,
             _ => Err(ExtensionManagerToolError::UnknownTool {

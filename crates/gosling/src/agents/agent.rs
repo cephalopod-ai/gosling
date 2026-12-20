@@ -112,6 +112,7 @@ mod reply_context;
 mod reply_entry;
 mod reply_stream;
 mod tool_dispatch;
+pub(super) use tool_dispatch::ToolDispatcher;
 
 pub(super) struct ToolOperationGuard {
     session_manager: Arc<SessionManager>,
@@ -429,7 +430,7 @@ fn resolve_use_login_shell_path(explicit: Option<bool>, platform: &GoslingPlatfo
 pub struct Agent {
     pub(super) provider: SharedProvider,
     pub config: AgentConfig,
-    pub(super) current_gosling_mode: Mutex<GoslingMode>,
+    pub(super) current_gosling_mode: Arc<Mutex<GoslingMode>>,
     pub(super) gosling_mode_changes: tokio::sync::watch::Sender<GoslingMode>,
     state_transition: Mutex<()>,
 
@@ -439,18 +440,18 @@ pub struct Agent {
     /// with the session so a resume can tell them from session-scoped ones.
     pub(super) config_extension_keys: Mutex<HashSet<String>>,
     extension_load_controls: Mutex<HashMap<String, ExtensionLoadControl>>,
-    pub(super) frontend_tools: Mutex<HashMap<String, FrontendTool>>,
+    pub(super) frontend_tools: Arc<Mutex<HashMap<String, FrontendTool>>>,
     pub(super) frontend_instructions: Mutex<Option<String>>,
     pub(super) prompt_manager: Mutex<PromptManager>,
-    pub(super) subdirectory_hint_tracker: Mutex<SubdirectoryHintTracker>,
+    pub(super) subdirectory_hint_tracker: Arc<Mutex<SubdirectoryHintTracker>>,
     pub tool_confirmation_router: ToolConfirmationRouter,
     pub(super) frontend_tool_result_router: FrontendToolResultRouter,
 
     pub(super) tool_inspection_manager: ToolInspectionManager,
-    pub(super) hook_manager: crate::hooks::HookManager,
+    pub(super) hook_manager: Arc<crate::hooks::HookManager>,
     #[cfg(test)]
     stop_hook_block_cap_override: Option<u32>,
-    container: Mutex<Option<Container>>,
+    container: Arc<Mutex<Option<Container>>>,
     goal: Mutex<Option<String>>,
     grind: Mutex<Option<String>>,
     pending_steers: Mutex<HashMap<String, VecDeque<Message>>>,
@@ -612,6 +613,13 @@ impl Agent {
     }
 
     pub fn with_config(config: AgentConfig) -> Self {
+        Self::with_manager(config, None)
+    }
+
+    pub(crate) fn with_manager(
+        config: AgentConfig,
+        manager: Option<std::sync::Weak<crate::execution::manager::AgentManager>>,
+    ) -> Self {
         let provider = Arc::new(Mutex::new(None));
 
         let gosling_platform = config.gosling_platform.clone();
@@ -639,28 +647,31 @@ impl Agent {
         let permission_manager = Arc::clone(&config.permission_manager);
         let use_login_shell_path = config.resolve_use_login_shell_path();
         let code_execution_runtime = config.code_execution_runtime;
-        let extension_manager = Arc::new(ExtensionManager::new(
-            provider.clone(),
-            session_manager,
-            client_name,
-            capabilities,
-            use_login_shell_path,
-            code_execution_runtime,
-        ));
+        let extension_manager = Arc::new(
+            ExtensionManager::new(
+                provider.clone(),
+                session_manager,
+                client_name,
+                capabilities,
+                use_login_shell_path,
+                code_execution_runtime,
+            )
+            .with_delegation_services(&config, manager),
+        );
         Self {
             provider: provider.clone(),
             config,
-            current_gosling_mode: Mutex::new(initial_mode),
+            current_gosling_mode: Arc::new(Mutex::new(initial_mode)),
             gosling_mode_changes,
             state_transition: Mutex::new(()),
             extension_manager: extension_manager.clone(),
             frontend_extensions: Mutex::new(HashMap::new()),
             config_extension_keys: Mutex::new(HashSet::new()),
             extension_load_controls: Mutex::new(HashMap::new()),
-            frontend_tools: Mutex::new(HashMap::new()),
+            frontend_tools: Arc::new(Mutex::new(HashMap::new())),
             frontend_instructions: Mutex::new(None),
             prompt_manager: Mutex::new(PromptManager::new()),
-            subdirectory_hint_tracker: Mutex::new(SubdirectoryHintTracker::new()),
+            subdirectory_hint_tracker: Arc::new(Mutex::new(SubdirectoryHintTracker::new())),
             tool_confirmation_router: ToolConfirmationRouter::new(),
             frontend_tool_result_router: FrontendToolResultRouter::new(),
             tool_inspection_manager: Self::create_tool_inspection_manager(
@@ -669,13 +680,13 @@ impl Agent {
                 inspection_session_manager,
                 &extension_manager,
             ),
-            hook_manager: crate::hooks::HookManager::load(
+            hook_manager: Arc::new(crate::hooks::HookManager::load(
                 std::env::current_dir().ok().as_deref(),
                 use_login_shell_path,
-            ),
+            )),
             #[cfg(test)]
             stop_hook_block_cap_override: None,
-            container: Mutex::new(None),
+            container: Arc::new(Mutex::new(None)),
             goal: Mutex::new(None),
             grind: Mutex::new(None),
             pending_steers: Mutex::new(HashMap::new()),

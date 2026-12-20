@@ -26,6 +26,9 @@ fn run(envs: &[(&str, &str)], args: &[&str]) -> String {
         .args(["run", "--no-session", "-t", "Say READY"])
         .args(args)
         .env("HOME", &home)
+        .env("TMPDIR", root.path())
+        .env("TEMP", root.path())
+        .env("TMP", root.path())
         .env("GOSLING_PATH_ROOT", root.path())
         .env("GOSLING_DISABLE_KEYRING", "1")
         .env_remove("GOSLING_PROVIDER")
@@ -35,6 +38,18 @@ fn run(envs: &[(&str, &str)], args: &[&str]) -> String {
         .output()
         .expect("failed to run gosling binary");
     assert!(!output.status.success());
+    for entry in root.path().read_dir().unwrap() {
+        let path = entry.unwrap().path();
+        assert!(
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("gosling-no-session-"),
+            "failed startup left temporary session storage at {}",
+            path.display()
+        );
+    }
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

@@ -42,7 +42,8 @@ export function applyPermissionRequest(
       ? permissionMetadata.domain
       : undefined;
   const offersFolderApproval = request.options.some(
-    (option) => option.optionId === 'allow_folder_for_session'
+    (option) =>
+      option.optionId === 'allow_folder_for_session' || option.optionId === 'allow_always_folder'
   );
   const folder =
     offersFolderApproval && typeof permissionMetadata?.folder === 'string'

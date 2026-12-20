@@ -5,6 +5,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::RwLock;
+use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
 
 const GUEST_HTML_TTL_SECS: u64 = 300;
@@ -21,22 +23,63 @@ const MCP_APP_PROXY_HTML: &str = include_str!("templates/mcp_app_proxy.html");
 
 type GuestHtmlStore = Arc<RwLock<HashMap<String, GuestHtmlEntry>>>;
 
-/// Guest CSPs the server computed at proxy-render time, keyed by the
-/// single-use token handed to that proxy page.
-///
-/// The guest CSP used to be posted back by the proxy page, which read its own
-/// `<meta>` policy and rewrote `'nonce-...'` to `'unsafe-inline'` before
-/// sending it. Anything running in that frame could send a different string
-/// instead, and the server installed it verbatim — the policy meant to bound
-/// the guest was supplied by the very context it bounds. The server now derives
-/// it from the same declared domains it already uses for the outer CSP, and the
-/// page only presents a token. (SEC-GOS-002)
-type ProxyCspStore = Arc<RwLock<HashMap<String, ProxyCspEntry>>>;
+/// The proxy GET cannot authenticate the URL fragment. Authenticate the
+/// server-computed policy instead, so GETs never allocate or evict state.
+/// Only authenticated POSTs can consume a token or enter the replay cache.
+struct ProxyTokens {
+    key: [u8; 32],
+    started: Instant,
+    consumed: RwLock<HashMap<blake3::Hash, u64>>,
+}
 
-#[derive(Clone)]
-struct ProxyCspEntry {
-    guest_csp: String,
-    created: Instant,
+impl ProxyTokens {
+    fn new() -> Self {
+        Self {
+            key: rand::random(),
+            started: Instant::now(),
+            consumed: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn issue(&self, nonce: &str, csp: &str) -> String {
+        let payload = format!("{}:{nonce}:{csp}", self.started.elapsed().as_secs());
+        let tag = blake3::keyed_hash(&self.key, payload.as_bytes());
+        format!("{tag}.{}", URL_SAFE_NO_PAD.encode(payload))
+    }
+
+    async fn consume(&self, token: &str) -> Option<String> {
+        let (tag, payload) = token.split_once('.')?;
+        let tag = blake3::Hash::from_hex(tag).ok()?;
+        let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        if blake3::keyed_hash(&self.key, &payload) != tag {
+            return None;
+        }
+
+        let payload = std::str::from_utf8(&payload).ok()?;
+        let (issued, policy) = payload.split_once(':')?;
+        let issued = issued.parse::<u64>().ok()?;
+        let (_, csp) = policy.split_once(':')?;
+
+        let mut consumed = self.consumed.write().await;
+        let now = self.started.elapsed().as_secs();
+        let live = |issued| now.saturating_sub(issued) < GUEST_HTML_TTL_SECS;
+        if !live(issued) {
+            return None;
+        }
+        consumed.retain(|_, issued| live(*issued));
+        // Keep the full replay window even at capacity. Evicting a live entry
+        // would make its token valid again.
+        const MAX_CONSUMED_TOKENS: usize = 4096;
+        if consumed.len() >= MAX_CONSUMED_TOKENS || consumed.insert(tag, issued).is_some() {
+            return None;
+        }
+        Some(csp.to_string())
+    }
+}
+
+struct GuestServer {
+    base_url: String,
+    _task: AbortOnDropHandle<()>,
 }
 
 #[derive(Clone)]
@@ -65,8 +108,7 @@ struct GuestQuery {
 struct StoreGuestBody {
     secret: String,
     html: String,
-    /// Token minted by `/mcp-app-proxy` for this page. Names which
-    /// server-computed guest CSP to apply; it does not carry a policy.
+    /// Single-use token binding this page to its server-computed guest CSP.
     proxy_token: String,
 }
 
@@ -81,8 +123,8 @@ struct StoreGuestResponse {
 struct AppState {
     secret_key: String,
     guest_store: GuestHtmlStore,
-    guest_base_url: String,
-    proxy_csp_store: ProxyCspStore,
+    guest: Arc<GuestServer>,
+    tokens: Arc<ProxyTokens>,
 }
 
 #[derive(Clone)]
@@ -272,7 +314,7 @@ async fn mcp_app_proxy(
         &frame_domains,
         &base_uri_domains,
         &script_domains,
-        &state.guest_base_url,
+        &state.guest.base_url,
         &script_inline_source,
     );
 
@@ -287,32 +329,11 @@ async fn mcp_app_proxy(
         &frame_domains,
         &base_uri_domains,
         &script_domains,
-        &state.guest_base_url,
+        &state.guest.base_url,
         "'unsafe-inline'",
     );
 
-    let proxy_token = Uuid::new_v4().simple().to_string();
-    {
-        let mut store = state.proxy_csp_store.write().await;
-        let cutoff = Instant::now() - Duration::from_secs(GUEST_HTML_TTL_SECS);
-        store.retain(|_, entry| entry.created > cutoff);
-        if store.len() >= GUEST_HTML_MAX_ENTRIES {
-            if let Some(oldest) = store
-                .iter()
-                .min_by_key(|(_, entry)| entry.created)
-                .map(|(key, _)| key.clone())
-            {
-                store.remove(&oldest);
-            }
-        }
-        store.insert(
-            proxy_token.clone(),
-            ProxyCspEntry {
-                guest_csp,
-                created: Instant::now(),
-            },
-        );
-    }
+    let proxy_token = state.tokens.issue(&script_nonce, &guest_csp);
 
     let html = MCP_APP_PROXY_HTML
         .replace("{{OUTER_CSP}}", &outer_csp)
@@ -351,28 +372,16 @@ async fn store_guest_html(
             .into_response();
     }
 
-    // Consume the token minted for this proxy page and use the CSP the server
-    // computed then. An unknown token means the caller never rendered through
-    // `/mcp-app-proxy`, so there is no policy to apply and the request is
-    // refused rather than defaulting to an empty (absent) CSP. (SEC-GOS-002)
-    let csp = {
-        let mut store = state.proxy_csp_store.write().await;
-        let cutoff = Instant::now() - Duration::from_secs(GUEST_HTML_TTL_SECS);
-        store.retain(|_, entry| entry.created > cutoff);
-        match store.remove(&body.proxy_token) {
-            Some(entry) => entry.guest_csp,
-            None => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    "Unknown or expired proxy token; re-render the MCP app proxy page",
-                )
-                    .into_response();
-            }
-        }
+    let Some(csp) = state.tokens.consume(&body.proxy_token).await else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Unknown or expired proxy token; re-render the MCP app proxy page",
+        )
+            .into_response();
     };
 
     let nonce = Uuid::new_v4().to_string();
-    let guest_url = format!("{}/mcp-app-guest?nonce={}", state.guest_base_url, nonce);
+    let guest_url = format!("{}/mcp-app-guest?nonce={}", state.guest.base_url, nonce);
 
     {
         let mut store = state.guest_store.write().await;
@@ -460,7 +469,7 @@ async fn serve_guest_html(
 /// an origin, drop `allow-same-origin` from the guest sandbox first — that is
 /// the trade `crates/gosling-server` makes, which is why its variant can
 /// safely serve the guest from the main router and even fall back to `srcdoc`.
-fn spawn_guest_server(guest_store: GuestHtmlStore) -> String {
+fn spawn_guest_server(guest_store: GuestHtmlStore) -> GuestServer {
     let listener =
         std::net::TcpListener::bind(("127.0.0.1", 0)).expect("failed to bind MCP app guest server");
     let addr = listener
@@ -476,23 +485,26 @@ fn spawn_guest_server(guest_store: GuestHtmlStore) -> String {
         .route("/mcp-app-guest", get(serve_guest_html))
         .with_state(GuestState { guest_store });
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, app).await {
             tracing::error!(%error, "MCP app guest server stopped");
         }
     });
 
-    format!("http://{addr}")
+    GuestServer {
+        base_url: format!("http://{addr}"),
+        _task: AbortOnDropHandle::new(task),
+    }
 }
 
 pub(crate) fn routes(secret_key: String) -> Router {
     let guest_store = Arc::new(RwLock::new(HashMap::new()));
-    let guest_base_url = spawn_guest_server(guest_store.clone());
+    let guest = Arc::new(spawn_guest_server(guest_store.clone()));
     let state = AppState {
         secret_key,
         guest_store,
-        guest_base_url,
-        proxy_csp_store: Arc::new(RwLock::new(HashMap::new())),
+        guest,
+        tokens: Arc::new(ProxyTokens::new()),
     };
 
     Router::new()
@@ -531,9 +543,9 @@ mod tests {
     #[tokio::test]
     async fn the_guest_is_served_from_its_own_loopback_origin() {
         let store: GuestHtmlStore = Arc::new(RwLock::new(HashMap::new()));
-        let guest_base_url = spawn_guest_server(store);
+        let guest = Arc::new(spawn_guest_server(store));
 
-        let url = url::Url::parse(&guest_base_url).expect("guest base url must parse");
+        let url = url::Url::parse(&guest.base_url).expect("guest base url must parse");
         assert_eq!(url.scheme(), "http");
         assert_eq!(
             url.host_str(),
@@ -546,12 +558,46 @@ mod tests {
         // A second guest server takes a different port, confirming each is an
         // independent listener rather than a shared origin.
         let other: GuestHtmlStore = Arc::new(RwLock::new(HashMap::new()));
-        let other_url = url::Url::parse(&spawn_guest_server(other)).unwrap();
+        let other = spawn_guest_server(other);
+        let other_url = url::Url::parse(&other.base_url).unwrap();
         assert_ne!(
             port,
             other_url.port().unwrap(),
             "each guest server must own its origin"
         );
+        let owner = guest.clone();
+        drop(guest);
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+        drop(owner);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the last router owner must release the listener");
+    }
+
+    #[tokio::test]
+    async fn untrusted_proxy_renders_cannot_evict_or_change_a_pending_policy() {
+        let mut tokens = super::ProxyTokens::new();
+        let policy = "connect-src https://fixture.invalid";
+        let first = tokens.issue("first", policy);
+        let other = tokens.issue("second", "connect-src 'none'");
+        for _ in 0..=super::GUEST_HTML_MAX_ENTRIES {
+            tokens.issue("untrusted", "default-src 'none'");
+        }
+        let (tag, _) = first.split_once('.').unwrap();
+        let (_, other_policy) = other.split_once('.').unwrap();
+        assert!(tokens
+            .consume(&format!("{tag}.{other_policy}"))
+            .await
+            .is_none());
+        assert!(tokens.consumed.read().await.is_empty());
+        assert_eq!(tokens.consume(&first).await.as_deref(), Some(policy));
+        assert!(tokens.consume(&first).await.is_none());
+        tokens.started -= std::time::Duration::from_secs(super::GUEST_HTML_TTL_SECS);
+        assert!(tokens.consume(&other).await.is_none());
     }
 
     #[test]

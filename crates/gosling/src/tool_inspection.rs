@@ -1,6 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::config::GoslingMode;
 use crate::conversation::message::{Message, ToolRequest};
@@ -68,8 +69,9 @@ pub trait ToolInspector: Send + Sync {
 }
 
 /// Manages all tool inspectors and coordinates their results
+#[derive(Clone)]
 pub struct ToolInspectionManager {
-    inspectors: Vec<Box<dyn ToolInspector>>,
+    inspectors: Vec<Arc<dyn ToolInspector>>,
 }
 
 impl ToolInspectionManager {
@@ -82,7 +84,7 @@ impl ToolInspectionManager {
     /// Add an inspector to the manager
     /// Inspectors run in the order they are added
     pub fn add_inspector(&mut self, inspector: Box<dyn ToolInspector>) {
-        self.inspectors.push(inspector);
+        self.inspectors.push(inspector.into());
     }
 
     /// Replaces the registered inspector with the same name in place, keeping
@@ -93,8 +95,8 @@ impl ToolInspectionManager {
             .iter_mut()
             .find(|existing| existing.name() == inspector.name())
         {
-            Some(existing) => *existing = inspector,
-            None => self.inspectors.push(inspector),
+            Some(existing) => *existing = inspector.into(),
+            None => self.inspectors.push(inspector.into()),
         }
     }
 

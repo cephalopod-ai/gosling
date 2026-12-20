@@ -32,7 +32,18 @@ impl GoslingAcpAgent {
             return None;
         }
         let workspace_service = std::sync::Arc::clone(&self.workspace_service);
-        let lookup = tokio::task::spawn_blocking(move || workspace_service.credential_profiles());
+        let runtime_paths = self.runtime_paths.clone();
+        let selectable =
+            self.shell_runtime.credential_policy() == ShellCredentialPolicy::SelectableCatalog;
+        let lookup = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(Paths::scope(runtime_paths, async {
+                if selectable {
+                    workspace_service.refreshed_credential_profiles().await
+                } else {
+                    workspace_service.listed_credential_profiles().await
+                }
+            }))
+        });
         match tokio::time::timeout(SHELL_CREDENTIAL_LOOKUP_TIMEOUT, lookup).await {
             Ok(Ok(Ok(profiles))) => {
                 *self.shell_credential_lookup_cooldown_until.lock().unwrap() = None;
@@ -841,6 +852,54 @@ fn shell_artifact_summary(artifact: SessionArtifact) -> ShellArtifactSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn selectable_shell_refreshes_aliases_in_its_runtime() {
+        use crate::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
+        use gosling_sdk_types::shell::{ShellCredentialStatus, ShellSessionProvisioning};
+
+        let _env = env_lock::lock_env([("OLLAMA_HOST", None::<&str>)]);
+        let temp = tempfile::tempdir().unwrap();
+        let provisioning = ShellProvisioning {
+            session: ShellSessionProvisioning {
+                credential_policy: ShellCredentialPolicy::SelectableCatalog,
+                provider: Some("ollama".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let server = AcpServer::new(AcpServerFactoryConfig {
+            builtins: vec![],
+            state_dir: temp.path().join("state"),
+            data_dir: temp.path().join("data"),
+            platform_data_dir: temp.path().join("data"),
+            config_dir: temp.path().join("config"),
+            gosling_platform: GoslingPlatform::GoslingCli,
+            additional_source_roots: vec![],
+            shell_runtime: ShellRuntime::new(provisioning, None),
+        });
+        let agent = server.create_agent().await.unwrap();
+        let config = Paths::scope(agent.runtime_paths.clone(), async { Config::global() }).await;
+        config
+            .set_param("OLLAMA_HOST", "http://127.0.0.1:9")
+            .unwrap();
+        let listed = agent.on_list_shell_credentials().await;
+        assert_eq!(listed.status, ShellCredentialCatalogStatus::Available);
+        assert!(listed
+            .profiles
+            .iter()
+            .any(|profile| profile.id == "global-provider::ollama"
+                && profile.status == ShellCredentialStatus::Configured));
+        config.delete("OLLAMA_HOST").unwrap();
+        let listed = agent.on_list_shell_credentials().await;
+        assert!(listed
+            .profiles
+            .iter()
+            .any(|profile| profile.id == "global-provider::ollama"
+                && profile.status == ShellCredentialStatus::RelinkRequired));
+        server.shutdown().await;
+    }
 
     #[test]
     fn shell_artifact_projection_exposes_only_safe_metadata() {

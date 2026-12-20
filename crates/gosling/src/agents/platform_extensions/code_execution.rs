@@ -1,5 +1,6 @@
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::extension_manager::get_tool_owner;
+use crate::agents::interaction_policy::DispatchOrigin;
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::reply_parts::is_tool_visible_to_model;
 use crate::agents::tool_execution::ToolCallContext;
@@ -29,6 +30,10 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 pub static EXTENSION_NAME: &str = "code_execution";
+
+// Registry IDs include an owner prefix even for unprefixed tools. Inspect
+// and dispatch the same public name that the host advertised.
+type CallbackNames = Vec<(String, String)>;
 
 pub struct CodeExecutionClient {
     info: InitializeResult,
@@ -75,7 +80,10 @@ impl CodeExecutionClient {
         })
     }
 
-    async fn load_callback_configs(&self, session_id: &str) -> Option<Vec<CallbackConfig>> {
+    async fn load_callback_configs(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<CallbackConfig>, CallbackNames)> {
         let manager = self
             .context
             .extension_manager
@@ -88,6 +96,7 @@ impl CodeExecutionClient {
             .ok()?;
 
         let mut cfgs = vec![];
+        let mut names = vec![];
         for tool in tools {
             if !is_tool_visible_to_model(&tool) {
                 continue;
@@ -101,20 +110,22 @@ impl CodeExecutionClient {
                 (tool.name.to_string(), None)
             };
 
-            cfgs.push(CallbackConfig {
+            let config = CallbackConfig {
                 name,
                 namespace,
                 description: tool.description.as_ref().map(|d| d.to_string()),
                 input_schema: Some(json!(tool.input_schema)),
                 output_schema: None,
-            })
+            };
+            names.push((config.id(), tool.name.to_string()));
+            cfgs.push(config);
         }
-        Some(cfgs)
+        Some((cfgs, names))
     }
 
     /// Get the cached CodeMode, rebuilding if callback configs have changed
-    async fn get_code_mode(&self, session_id: &str) -> Result<CodeMode, String> {
-        let cfgs = self
+    async fn get_code_mode(&self, session_id: &str) -> Result<(CodeMode, CallbackNames), String> {
+        let (cfgs, names) = self
             .load_callback_configs(session_id)
             .await
             .ok_or("Failed to load callback configs")?;
@@ -125,7 +136,7 @@ impl CodeExecutionClient {
             let guard = self.state.read().await;
             if let Some(state) = guard.as_ref() {
                 if state.hash == current_hash {
-                    return Ok(state.code_mode.clone());
+                    return Ok((state.code_mode.clone(), names));
                 }
             }
         }
@@ -135,7 +146,7 @@ impl CodeExecutionClient {
         // Double-check after acquiring write lock
         if let Some(state) = guard.as_ref() {
             if state.hash == current_hash {
-                return Ok(state.code_mode.clone());
+                return Ok((state.code_mode.clone(), names));
             }
         }
 
@@ -143,41 +154,22 @@ impl CodeExecutionClient {
         let code_mode = state.code_mode.clone();
         *guard = Some(state);
 
-        Ok(code_mode)
+        Ok((code_mode, names))
     }
 
     /// Build a PctxRegistry with all tool callbacks registered
     fn build_callback_registry(
         &self,
         ctx: &ToolCallContext,
-        code_mode: &CodeMode,
+        names: CallbackNames,
         cancellation_token: CancellationToken,
     ) -> Result<PctxRegistry, String> {
-        let manager = self
-            .context
-            .extension_manager
-            .as_ref()
-            .and_then(|w| w.upgrade())
-            .ok_or("Extension manager not available")?;
-
         let registry = PctxRegistry::default();
-        for cfg in code_mode.callbacks() {
-            let full_name = format!(
-                "{}{}",
-                cfg.namespace
-                    .clone()
-                    .map(|n| format!("{n}__"))
-                    .unwrap_or_default(),
-                &cfg.name
-            );
-            let callback = create_tool_callback(
-                ctx.clone(),
-                full_name,
-                manager.clone(),
-                cancellation_token.clone(),
-            );
+        for (id, public_name) in names {
+            let callback =
+                create_tool_callback(ctx.clone(), public_name, cancellation_token.clone());
             registry
-                .add_callback(&cfg.id(), callback)
+                .add_callback(&id, callback)
                 .map_err(|e| format!("Failed to register callback: {e}"))?;
         }
 
@@ -186,7 +178,7 @@ impl CodeExecutionClient {
 
     /// Handle the list_functions tool call
     async fn handle_list_functions(&self, session_id: &str) -> Result<Vec<Content>, String> {
-        let code_mode = self.get_code_mode(session_id).await?;
+        let (code_mode, _) = self.get_code_mode(session_id).await?;
         let output = code_mode.list_functions();
 
         Ok(vec![Content::text(output.code)])
@@ -204,7 +196,7 @@ impl CodeExecutionClient {
             .map_err(|e| format!("Failed to parse arguments: {e}"))?
             .ok_or("Missing arguments for get_function_details")?;
 
-        let code_mode = self.get_code_mode(session_id).await?;
+        let (code_mode, _) = self.get_code_mode(session_id).await?;
         let output = code_mode.get_function_details(input);
 
         Ok(vec![Content::text(output.code)])
@@ -223,7 +215,7 @@ impl CodeExecutionClient {
             .map_err(|e| format!("Failed to parse arguments: {e}"))?
             .ok_or("Missing arguments for execute_bash")?;
         let command = input.command;
-        let code_mode = self.get_code_mode(session_id).await?;
+        let (code_mode, _) = self.get_code_mode(session_id).await?;
 
         let dispatch_token = cancellation_token.child_token();
         let output = run_in_deno_runtime(
@@ -256,9 +248,9 @@ impl CodeExecutionClient {
             .ok_or("Missing arguments for execute_typescript")?;
 
         let session_id = &ctx.session_id;
-        let code_mode = self.get_code_mode(session_id).await?;
+        let (code_mode, names) = self.get_code_mode(session_id).await?;
         let dispatch_token = cancellation_token.child_token();
-        let registry = self.build_callback_registry(ctx, &code_mode, dispatch_token.clone())?;
+        let registry = self.build_callback_registry(ctx, names, dispatch_token.clone())?;
         let code = args.input.code.clone();
         let disclosure = self.disclosure;
 
@@ -307,66 +299,75 @@ where
     Fut: Future<Output = Result<T, String>>,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(move || {
+    let _cancel_on_drop = dispatch_token.clone().drop_guard();
+    let session_id = crate::session_context::current_session_id();
+    let worker = crate::session::session_manager::SessionTurnLease::bind_current(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| format!("Failed to create runtime: {e}"))?;
 
-        rt.block_on(async move {
-            tokio::select! {
-                _ = cancellation_token.cancelled() => {
-                    dispatch_token.cancel();
-                    Err("Execution cancelled".to_string())
-                }
-                result = tokio::time::timeout(timeout, task()) => match result {
-                    Ok(output) => output,
-                    Err(_) => {
+        rt.block_on(crate::session_context::with_session_id(
+            session_id,
+            async move {
+                tokio::select! {
+                    _ = dispatch_token.cancelled() => Err("Execution cancelled".to_string()),
+                    _ = cancellation_token.cancelled() => {
                         dispatch_token.cancel();
-                        Err(format!(
-                            "Execution timed out after {} seconds",
-                            timeout.as_secs()
-                        ))
+                        Err("Execution cancelled".to_string())
                     }
-                },
-            }
-        })
-    })
-    .await
-    .map_err(|e| format!("Execution task failed: {e}"))?
+                    result = tokio::time::timeout(timeout, task()) => match result {
+                        Ok(output) => output,
+                        Err(_) => {
+                            dispatch_token.cancel();
+                            Err(format!(
+                                "Execution timed out after {} seconds",
+                                timeout.as_secs()
+                            ))
+                        }
+                    },
+                }
+            },
+        ))
+    });
+    tokio::task::spawn_blocking(crate::config::paths::Paths::bind_current(worker))
+        .await
+        .map_err(|e| format!("Execution task failed: {e}"))?
 }
 
 fn create_tool_callback(
     ctx: ToolCallContext,
     full_name: String,
-    manager: Arc<crate::agents::ExtensionManager>,
     cancellation_token: CancellationToken,
 ) -> CallbackFn {
     Arc::new(move |args: Option<Value>| {
-        let ctx = ctx.clone().with_dispatch_origin(
-            crate::agents::interaction_policy::DispatchOrigin::CodeModeNested,
-        );
+        let ctx = ctx.clone();
         let full_name = full_name.clone();
-        let manager = manager.clone();
         let cancellation_token = cancellation_token.clone();
         Box::pin(async move {
-            let tool_call = {
-                let mut params = CallToolRequestParams::new(full_name);
-                if let Some(args) = args.and_then(|v| v.as_object().cloned()) {
-                    params = params.with_arguments(args);
-                }
-                params
-            };
-            match manager
-                .dispatch_tool_call(&ctx, tool_call, cancellation_token)
-                .await
-            {
-                Ok(dispatch_result) => match dispatch_result.result.await {
-                    Ok(result) => Ok(callback_result_to_value(&result)),
-                    Err(e) => Err(format!("Tool error: {}", e.message)),
-                },
-                Err(e) => Err(format!("Dispatch error: {e}")),
+            let dispatcher = ctx
+                .dispatcher
+                .ok_or("Code mode requires a host tool dispatcher")?;
+            let mut tool_call = CallToolRequestParams::new(full_name);
+            match args {
+                Some(Value::Object(args)) => tool_call = tool_call.with_arguments(args),
+                Some(Value::Null) | None => {}
+                Some(_) => return Err("Tool arguments must be an object".into()),
             }
+            let dispatched = dispatcher
+                .dispatch_inspected(
+                    &ctx.session_id,
+                    tool_call,
+                    cancellation_token,
+                    DispatchOrigin::CodeModeNested,
+                )
+                .await
+                .map_err(|e| format!("Dispatch error: {}", e.message))?;
+            let result = dispatched
+                .result
+                .await
+                .map_err(|e| format!("Tool error: {}", e.message))?;
+            callback_result_to_value(&result)
         }) as Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>
     })
 }
@@ -374,7 +375,7 @@ fn create_tool_callback(
 // Code Mode hands this value straight back to generated code the model authored, so only
 // assistant-audience text is eligible. structured_content carries no audience annotations and
 // would bypass the filter, so it is deliberately not consulted here.
-fn callback_result_to_value(result: &CallToolResult) -> Value {
+fn callback_result_to_value(result: &CallToolResult) -> Result<Value, String> {
     let text = result
         .content
         .iter()
@@ -390,7 +391,10 @@ fn callback_result_to_value(result: &CallToolResult) -> Value {
         .collect::<Vec<_>>()
         .join("\n");
 
-    serde_json::from_str(&text).unwrap_or(Value::String(text))
+    if result.is_error == Some(true) {
+        return Err(format!("Tool error: {text}"));
+    }
+    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
 #[async_trait]
@@ -546,7 +550,7 @@ impl McpClientTrait for CodeExecutionClient {
     }
 
     async fn get_moim(&self, session_id: &str) -> Option<String> {
-        let code_mode = self.get_code_mode(session_id).await.ok()?;
+        let (code_mode, _) = self.get_code_mode(session_id).await.ok()?;
 
         let disclosure_style_moim = match self.disclosure {
             ToolDisclosure::Catalog => {
@@ -627,6 +631,43 @@ impl CodeModeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_rejects_mcp_failures_and_preserves_successful_json() {
+        let content = vec![Content::text(r#"{"updated":false}"#)];
+        assert_eq!(
+            callback_result_to_value(&CallToolResult::success(content.clone())).unwrap(),
+            json!({"updated":false})
+        );
+        let error = callback_result_to_value(&CallToolResult::error(content)).unwrap_err();
+        assert!(error.contains("updated"));
+    }
+
+    #[tokio::test]
+    async fn deno_callbacks_retain_scoped_runtime_paths_and_session() {
+        use crate::config::paths::{Paths, RuntimePaths};
+        let paths = RuntimePaths::new("config".into(), "scoped-data".into(), "state".into());
+        let observed = Paths::scope(
+            paths.clone(),
+            crate::session_context::with_session_id(
+                Some("parent".to_string()),
+                run_in_deno_runtime(
+                    Duration::from_secs(5),
+                    CancellationToken::new(),
+                    CancellationToken::new(),
+                    || async {
+                        Ok((
+                            Paths::data_dir(),
+                            crate::session_context::current_session_id(),
+                        ))
+                    },
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(observed, (paths.data_dir, Some("parent".to_string())));
+    }
 
     #[tokio::test]
     async fn run_in_deno_runtime_times_out_on_hung_execution() {

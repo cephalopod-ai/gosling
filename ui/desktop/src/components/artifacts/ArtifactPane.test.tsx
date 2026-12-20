@@ -436,6 +436,25 @@ describe('ArtifactPane', () => {
     expect(button).toBeEnabled();
   });
 
+  it('shows a rejected preview read and can still switch to another tab', async () => {
+    readArtifactFile.mockRejectedValueOnce(new Error('Preview IPC failed'));
+    render(
+      <IntlTestWrapper>
+        <ArtifactWorkbenchProvider>
+          <Harness />
+        </ArtifactWorkbenchProvider>
+      </IntlTestWrapper>
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open file' })[0]);
+    expect(await screen.findByText('Preview IPC failed')).toBeVisible();
+    expect(screen.queryByText('Loading…')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open text' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Copy contents' })).toBeEnabled()
+    );
+    expect(screen.queryByText('Preview IPC failed')).toBeNull();
+  });
+
   it('copies the newly selected text while an older file preview is still pending', async () => {
     readArtifactFile.mockReturnValue(new Promise(() => {}));
     render(

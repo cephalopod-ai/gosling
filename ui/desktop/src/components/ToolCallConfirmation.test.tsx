@@ -1,5 +1,52 @@
-import { describe, it, expect } from 'vitest';
-import { summarizeArguments } from './ToolCallConfirmation';
+import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { requestAcpPermission } from '../acp/permissionRequests';
+import { createAcpSessionNotificationAdapter } from '../acp/sessionNotificationAdapter';
+import { IntlTestWrapper } from '../i18n/test-utils';
+import ToolCallConfirmation, { summarizeArguments } from './ToolCallConfirmation';
+
+vi.mock('../acp/chatSessionStore', () => ({
+  acpPermissionUserInputRequestId: (toolCallId: string) => toolCallId,
+  acpChatSessionActions: {
+    applyPermissionRequest: vi.fn(),
+    resolveUserInputRequest: vi.fn(),
+  },
+}));
+
+it.each([
+  ['allow_folder_for_session', 'Allow /docs for this session', 'Always allow /docs'],
+  ['allow_always_folder', 'Always allow /docs', 'Allow /docs for this session'],
+])('shows the warning and only the offered %s choice', async (optionId, offered, unavailable) => {
+  const prompt = 'This folder is outside the current workspace.';
+  const request: RequestPermissionRequest = {
+    sessionId: 'session-1',
+    options: [{ optionId, name: offered, kind: 'allow_always' }],
+    toolCall: {
+      toolCallId: optionId,
+      title: 'Read file',
+      content: [{ type: 'content', content: { type: 'text', text: prompt } }],
+      _meta: { gosling: { permission: { folder: '/docs' } } },
+    },
+  };
+  const adapter = createAcpSessionNotificationAdapter();
+  adapter.applyPermissionRequest(request);
+  const content = adapter.getMessages()[0].content[0];
+  if (content.type !== 'actionRequired') throw new Error('Expected permission request');
+  const decision = requestAcpPermission(request);
+  render(
+    <ToolCallConfirmation
+      sessionId={request.sessionId}
+      isClicked={false}
+      actionRequiredContent={content}
+    />,
+    { wrapper: IntlTestWrapper }
+  );
+  expect(screen.getByText(prompt)).toBeVisible();
+  expect(screen.queryByRole('button', { name: unavailable })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: offered }));
+  await expect(decision).resolves.toEqual({ outcome: { outcome: 'selected', optionId } });
+});
 
 // The approval prompt used to show only the first line of the first matching
 // argument, clipped to 140 chars and CSS-truncated again — so a shell command

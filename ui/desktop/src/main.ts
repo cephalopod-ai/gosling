@@ -2,7 +2,7 @@
 // ./main; these imports and registration calls preserve the executable entrypoint and must not
 // be pruned as unused compatibility wiring.
 
-import type { Certificate } from 'electron';
+import type { WebContents } from 'electron';
 import {
   app,
   App,
@@ -74,8 +74,7 @@ import {
 } from './main/menuLocalization';
 import {
   installBackendCertificateVerifier,
-  isTrustedHost,
-  normalizeFingerprint,
+  pinnedBackendStatusFetch,
   trustBackendCertificate,
   verifyBackendCertificate,
   type BackendCertificateTrustRegistration,
@@ -86,7 +85,7 @@ import { registerSystemIpcHandlers } from './main/systemIpc';
 import { registerRendererIpcHandlers } from './main/rendererIpc';
 import { registerSettingsIpcHandlers } from './main/settingsIpc';
 import { DesktopEmailWorker } from './main/emailIpc';
-import { createWindowChrome } from './main/windowChrome';
+import { createWindowChrome, installMicrophonePermissions } from './main/windowChrome';
 import { installApplicationMenu } from './main/applicationMenu';
 import { registerAppIpcHandlers } from './main/appIpc';
 import {
@@ -261,18 +260,13 @@ async function assertRendererArtifactFileAccess(
   filePath: string,
   baseDirectory?: string
 ): Promise<string> {
-  const routingConfig = artifactRoutingRegistry.get(webContentsId);
-  const routedOutputRoots = routingConfig?.outputs.map((output) => output.path) ?? [];
-  const routedArtifactFiles = routingConfig?.artifactFiles ?? [];
   const expandedPath = expandTilde(filePath);
   const candidatePath = path.isAbsolute(expandedPath) ? resolveRendererPath(filePath) : filePath;
   return assertArtifactFileAccess(
     candidatePath,
     baseDirectory ? resolveRendererPath(baseDirectory) : undefined,
     rendererFileRoots(webContentsId),
-    routedOutputRoots,
-    // Session capabilities stay in the current routing config so switching sessions revokes them.
-    new Set([...(rendererArtifactFileGrants.get(webContentsId) ?? []), ...routedArtifactFiles])
+    rendererArtifactFileGrants.get(webContentsId) ?? new Set()
   );
 }
 
@@ -322,10 +316,7 @@ async function validateArtifactRoutingConfig(
   }
 
   const artifactFiles = [];
-  const approvedRoots = [
-    ...rendererFileRoots(webContentsId),
-    ...outputs.map((output) => output.path),
-  ];
+  const approvedRoots = rendererFileRoots(webContentsId);
   for (const artifactFile of config.artifactFiles ?? []) {
     if (
       typeof artifactFile !== 'string' ||
@@ -383,7 +374,7 @@ function getConfiguredGoslingLocale(): string | undefined {
   }
 }
 
-async function configureProxy() {
+async function configureProxy(target = session.defaultSession) {
   const httpsProxy = process.env.HTTPS_PROXY || process.env.https_proxy;
   const httpProxy = process.env.HTTP_PROXY || process.env.http_proxy;
   const noProxy = process.env.NO_PROXY || process.env.no_proxy || '';
@@ -392,7 +383,7 @@ async function configureProxy() {
 
   if (proxyUrl) {
     console.log('[Main] Configuring proxy');
-    await session.defaultSession.setProxy({
+    await target.setProxy({
       proxyRules: proxyUrl,
       proxyBypassRules: noProxy,
     });
@@ -407,32 +398,21 @@ if (started) app.quit();
 // keep working after settings change.
 const MAIN_WINDOW_SESSION_PARTITION = 'persist:gosling';
 
-// Renderer requests: pin to the exact cert once known.
-app.on('certificate-error', (event, _webContents, url, _error, certificate, callback) => {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
+const backendTrustByRenderer = new WeakMap<WebContents, BackendCertificateTrustRegistration>();
+app.on('certificate-error', (event, contents, url, _error, certificate, callback) => {
+  const trust = backendTrustByRenderer.get(contents);
+  if (!contents || !URL.canParse(url)) {
     callback(false);
     return;
   }
-  if (!isTrustedHost(parsed.hostname)) {
-    callback(false);
-    return;
-  }
-
   event.preventDefault();
-  const cert = certificate as Certificate & {
-    fingerprint256?: string;
-  };
-  callback(verifyBackendCertificate(parsed.hostname, cert.fingerprint256 ?? cert.fingerprint));
+  callback(verifyBackendCertificate(contents.session, trust, new URL(url), certificate));
 });
 
 app.whenReady().then(() => {
   appConfig.GOSLING_LOCALE = getConfiguredGoslingLocale();
 });
 
-// Main-process net.fetch: pin to the exact cert once known.
 if (process.env.ENABLE_PLAYWRIGHT) {
   const debugPort = process.env.PLAYWRIGHT_DEBUG_PORT || '9222';
   console.log(`[Main] Enabling Playwright remote debugging on port ${debugPort}`);
@@ -519,7 +499,7 @@ if (!process.env.ENABLE_PLAYWRIGHT && !app.requestSingleInstanceLock()) {
   });
 }
 
-if (process.platform !== 'darwin') {
+if (!shouldQuitForSingleInstance && process.platform !== 'darwin') {
   // Handle protocol URLs on Windows and Linux startup
   const protocolUrl = findGoslingProtocolUrl(process.argv);
   if (protocolUrl) {
@@ -608,7 +588,7 @@ async function deliverRendererProtocolUrl(
   parsedUrl: URL,
   openDir: string | undefined
 ): Promise<void> {
-  const existingWindows = BrowserWindow.getAllWindows();
+  const existingWindows = [...windowMap.values()];
   let targetWindow: BrowserWindow | undefined;
   if (existingWindows.length > 0) {
     targetWindow = existingWindows[0];
@@ -620,7 +600,7 @@ async function deliverRendererProtocolUrl(
     targetWindow = await createChat(app, { dir: openDir });
   }
   if (!targetWindow) return;
-  if (targetWindow.webContents.isLoadingMainFrame()) {
+  if (!reactReadyWindows.has(targetWindow.id)) {
     queuePendingDeepLink(targetWindow.id, url);
   } else {
     await processProtocolUrl(url, parsedUrl, targetWindow);
@@ -652,7 +632,7 @@ async function processProtocolUrl(url: string, parsedUrl: URL, window: BrowserWi
 }
 
 app.on('open-url', async (_event, url) => {
-  if (process.platform !== 'win32') {
+  if (!shouldQuitForSingleInstance && process.platform !== 'win32') {
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(url);
@@ -910,6 +890,7 @@ let appConfig = {
 
 const windowMap = new Map<number, BrowserWindow>();
 const backendIdsByWindow = new Map<number, string>();
+const workingDirsByWindow = new Map<number, string>();
 
 function getWindowBackendId(externalBackend: ExternalBackend | null, workingDir: string): string {
   return backendStorageId(
@@ -1056,6 +1037,7 @@ const createChat = async (
   const serverSecret = externalBackend ? externalBackend.secret : GENERATED_SECRET;
   let workingDir = dir || os.homedir();
   let goslingServeLease: GoslingServeLease | null = null;
+  let rendererTrust: BackendCertificateTrustRegistration | null = null;
 
   if (externalBackend) {
     let externalCertificateTrust: BackendCertificateTrustRegistration | null = null;
@@ -1063,17 +1045,24 @@ const createChat = async (
     try {
       const externalBaseUrl = normalizeAcpHttpBaseUrl(externalBackend.url);
       const externalBase = new URL(externalBaseUrl);
-      if (externalBase.protocol === 'https:') {
+      if (externalBackend.certFingerprint?.trim()) {
         externalCertificateTrust = trustBackendCertificate(
-          externalBase.hostname,
-          externalBackend.certFingerprint ?? null
+          externalBase,
+          externalBackend.certFingerprint
         );
       }
+      const statusFetch = externalCertificateTrust
+        ? await pinnedBackendStatusFetch(externalCertificateTrust, async (partition) => {
+            const probe = session.fromPartition(partition);
+            await configureProxy(probe);
+            return probe;
+          })
+        : (net.fetch as unknown as typeof globalThis.fetch);
 
       const externalBackendStatus = await getBackendStatus({
         baseUrl: externalBaseUrl,
         serverSecret,
-        fetch: net.fetch as unknown as typeof globalThis.fetch,
+        fetch: (input, init) => statusFetch(input, { ...init, redirect: 'error' }),
       });
       if (!externalBackendStatus.ready) {
         externalCertificateTrust?.release();
@@ -1104,6 +1093,7 @@ const createChat = async (
       }
 
       const leaseCertificateTrust = externalCertificateTrust;
+      rendererTrust = leaseCertificateTrust;
       externalCertificateTrust = null;
       goslingServeLease = goslingServeLeases.createExternal(
         acpWebSocketUrlFromHttpBase(externalBaseUrl),
@@ -1140,10 +1130,6 @@ const createChat = async (
     }
   } else {
     const useLocalBackendTls = !app.isPackaged;
-    const localCertificateTrust = useLocalBackendTls
-      ? trustBackendCertificate('127.0.0.1', null)
-      : null;
-
     let goslingServeResult: Awaited<ReturnType<typeof startGoslingServe>>;
     try {
       goslingServeResult = await startGoslingServe({
@@ -1168,22 +1154,18 @@ const createChat = async (
         );
       }
 
-      if (useLocalBackendTls && goslingServeResult.certFingerprint && localCertificateTrust) {
-        const localCertFingerprint = normalizeFingerprint(goslingServeResult.certFingerprint);
-        if (
-          localCertificateTrust.trust.fingerprint &&
-          localCertificateTrust.trust.fingerprint !== localCertFingerprint
-        ) {
-          await goslingServeResult.cleanup();
-          throw new Error(
-            'gosling serve TLS certificate fingerprint did not match readiness probe'
+      if (useLocalBackendTls && goslingServeResult.certFingerprint) {
+        try {
+          rendererTrust = trustBackendCertificate(
+            new URL(goslingServeResult.acpUrl),
+            goslingServeResult.certFingerprint
           );
+        } catch (error) {
+          await goslingServeResult.cleanup();
+          throw error;
         }
-        localCertificateTrust.trust.fingerprint = localCertFingerprint;
-        installBackendCertificateVerifier(session.fromPartition(MAIN_WINDOW_SESSION_PARTITION));
       }
     } catch (error) {
-      localCertificateTrust?.release();
       log.error('gosling serve failed to start', error);
       dialog.showMessageBoxSync({
         type: 'error',
@@ -1206,7 +1188,7 @@ const createChat = async (
       try {
         await cleanupGoslingServe();
       } finally {
-        localCertificateTrust?.release();
+        rendererTrust?.release();
       }
     };
     goslingServeLease = goslingServeLeases.create(goslingServeResult, serverSecret);
@@ -1293,19 +1275,7 @@ const createChat = async (
         false
       );
     }
-    if (settings.archiveFolder) {
-      try {
-        rendererDirectoryGrants.grantSelectedPath(
-          mainWindow.webContents.id,
-          settings.archiveFolder,
-          false
-        );
-      } catch (error) {
-        // The configured folder may have been moved or deleted since it was picked; the user is
-        // re-prompted to choose an archive folder rather than the window failing to open.
-        console.error('Failed to re-grant the configured archive folder:', error);
-      }
-    }
+    if (rendererTrust) backendTrustByRenderer.set(mainWindow.webContents, rendererTrust);
     installBackendCertificateVerifier(mainWindow.webContents.session);
     installArtifactDownloadRouter(
       mainWindow.webContents.session,
@@ -1424,6 +1394,10 @@ const createChat = async (
 
   const windowId = mainWindow.id;
   backendIdsByWindow.set(windowId, windowBackendId);
+  workingDirsByWindow.set(windowId, workingDir);
+  mainWindow.webContents.on('did-start-navigation', ({ isSameDocument, isMainFrame }) => {
+    if (isMainFrame && !isSameDocument) reactReadyWindows.delete(windowId);
+  });
   const webContentsId = mainWindow.webContents.id;
   mainWindow.webContents.once('destroyed', () => {
     artifactRoutingRegistry.clear(webContentsId);
@@ -1537,6 +1511,7 @@ const createChat = async (
   mainWindow.on('closed', () => {
     windowMap.delete(windowId);
     backendIdsByWindow.delete(windowId);
+    workingDirsByWindow.delete(windowId);
 
     pendingInitialMessages.delete(windowId);
     pendingInitialMessageNoAutoSubmit.delete(windowId);
@@ -1565,6 +1540,7 @@ const {
   appConfig,
   getConfiguredGoslingLocale,
   getAppUrl,
+  workingDirsByWindow,
   reactReadyWindows,
   updateSettings,
   createChat,
@@ -1641,6 +1617,8 @@ registerSystemIpcHandlers(ipcMain, {
   focusWindow,
   activeWakelockSessionsByWindow,
   syncWindowPowerSaveBlocker,
+  workingDirsByWindow,
+  rendererDirectoryGrants,
   setSessionRecoveryActive: (windowId, sessionId, workingDir, active) => {
     const backendId = backendIdsByWindow.get(windowId);
     return (
@@ -1732,13 +1710,14 @@ async function appMain() {
 
   registerUpdateIpcHandlers();
 
-  // Handle microphone permission requests
-  session
-    .fromPartition(MAIN_WINDOW_SESSION_PARTITION)
-    .setPermissionRequestHandler((_webContents, permission, callback) => {
-      console.log('Permission requested:', permission);
-      callback(permission === 'media');
-    });
+  installMicrophonePermissions(
+    session.fromPartition(MAIN_WINDOW_SESSION_PARTITION),
+    getAppUrl(),
+    (contents) => {
+      const window = BrowserWindow.fromWebContents(contents);
+      return !!window && windowMap.get(window.id) === window;
+    }
+  );
 
   // Add CSP headers to all sessions, recomputed on every response so external
   // backend settings take effect without restarting the app.
@@ -1940,8 +1919,8 @@ async function runShutdownCleanup(): Promise<void> {
   const goslingServeLeaseCount = goslingServeLeases.activeLeaseCount();
   if (goslingServeLeaseCount > 0) {
     log.info(`App quitting, cleaning up ${goslingServeLeaseCount} backend lease(s)`);
-    await goslingServeLeases.cleanupAll();
   }
+  await goslingServeLeases.cleanupAll();
 
   try {
     await cleanupRecordedBackendProcesses(BACKEND_PROCESS_REGISTRY_PATH, log);

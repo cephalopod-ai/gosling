@@ -109,9 +109,17 @@ impl GoslingAcpAgent {
             return Ok(ConfigReadResponse { value });
         }
 
-        let value = match config.get(&req.key, req.is_secret) {
-            Ok(value) if req.is_secret => serde_json::Value::String(mask_secret(value)),
-            Ok(value) => value,
+        if !req.is_secret {
+            // Ordinary config reads must not resolve arbitrary process environment variables.
+            let value = config
+                .file_values()
+                .internal_err()?
+                .remove(&req.key)
+                .unwrap_or(serde_json::Value::Null);
+            return Ok(ConfigReadResponse { value });
+        }
+        let value = match config.get_secret(&req.key) {
+            Ok(value) => serde_json::Value::String(mask_secret(value)),
             Err(crate::config::ConfigError::NotFound(_)) => serde_json::Value::Null,
             Err(e) => {
                 return Err(agent_client_protocol::Error::internal_error().data(e.to_string()))

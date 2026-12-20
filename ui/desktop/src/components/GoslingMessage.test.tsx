@@ -1,3 +1,4 @@
+import { cloneElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { IntlTestWrapper } from '../i18n/test-utils';
@@ -13,7 +14,7 @@ vi.mock('./MarkdownContent', () => ({
 }));
 
 vi.mock('./artifacts/ArtifactMessageLinks', () => ({
-  ArtifactMessageLinks: () => null,
+  ArtifactMessageLinks: ({ workspaceId }: { workspaceId?: string }) => <span>{workspaceId}</span>,
 }));
 
 function reply(metadata: Partial<Message['metadata']> = {}): Message {
@@ -26,8 +27,8 @@ function reply(metadata: Partial<Message['metadata']> = {}): Message {
   };
 }
 
-function renderReply(message: Message) {
-  render(
+function replyElement(message: Message) {
+  return (
     <GoslingMessage
       sessionId="session-1"
       message={message}
@@ -39,14 +40,23 @@ function renderReply(message: Message) {
       toolCallNotifications={new Map()}
       append={vi.fn()}
       isStreaming={false}
-    />,
-    { wrapper: IntlTestWrapper }
+    />
   );
 }
 
 describe('GoslingMessage', () => {
+  it('refreshes local artifact links when only the workspace changes', () => {
+    const element = replyElement(reply());
+    const { rerender } = render(cloneElement(element, { workspaceId: 'first' }), {
+      wrapper: IntlTestWrapper,
+    });
+    expect(screen.getByText('first')).toBeVisible();
+    rerender(cloneElement(element, { workspaceId: 'second' }));
+    expect(screen.getByText('second')).toBeVisible();
+  });
+
   it('marks a reply that was cut off mid-stream as interrupted', () => {
-    renderReply(reply({ incomplete: true }));
+    render(replyElement(reply({ incomplete: true })), { wrapper: IntlTestWrapper });
 
     expect(screen.getByText('LONG-START lorem ipsum lorem ip')).toBeInTheDocument();
     expect(screen.getByTestId('reply-interrupted')).toHaveTextContent(
@@ -55,7 +65,7 @@ describe('GoslingMessage', () => {
   });
 
   it('shows a finished reply without the interrupted marker', () => {
-    renderReply(reply());
+    render(replyElement(reply()), { wrapper: IntlTestWrapper });
 
     expect(screen.getByText('LONG-START lorem ipsum lorem ip')).toBeInTheDocument();
     expect(screen.queryByTestId('reply-interrupted')).not.toBeInTheDocument();

@@ -787,17 +787,24 @@ impl Agent {
                                     }
                                 } else {
                                     for request in frontend_requests.iter() {
+                                        if is_token_cancelled(&cancel_token) {
+                                            break 'provider_stream;
+                                        }
                                         let response_msg = request_to_response_map.get_mut(&request.id)
                                             .ok_or_else(|| anyhow::anyhow!("missing response entry for request {}", request.id))?;
                                         let mut frontend_tool_stream = self.handle_frontend_tool_request(
                                             request,
                                             response_msg,
+                                            cancel_token.clone(),
                                             &session,
                                             &interaction_policy,
                                         );
 
                                         while let Some(msg) = frontend_tool_stream.try_next().await? {
                                             yield AgentEvent::Message(msg);
+                                        }
+                                        if is_token_cancelled(&cancel_token) {
+                                            break 'provider_stream;
                                         }
                                     }
                                 }
@@ -1030,7 +1037,8 @@ impl Agent {
                                     }
                                 }
 
-                                for request in frontend_requests.iter().chain(remaining_requests.iter()) {
+                                // Denied requests still need a matching response in the persisted exchange.
+                                for request in all_frontend_requests.iter().chain(all_remaining_requests.iter()) {
                                     let final_response = match &request.tool_call {
                                         Ok(_) => {
                                             let Some(response) =

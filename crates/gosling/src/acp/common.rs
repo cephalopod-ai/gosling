@@ -80,8 +80,7 @@ impl From<&RequestPermissionOutcome> for PermissionDecision {
 }
 
 /// Map a permission decision to a response by matching the option kind from the
-/// request. Each decision tries its preferred kind first, then falls back to the
-/// closest alternative (e.g. AllowAlways falls back to AllowOnce).
+/// request. A fallback may narrow a decision to this call, never make it persistent.
 pub fn map_permission_response(
     request: &RequestPermissionRequest,
     decision: PermissionDecision,
@@ -97,7 +96,6 @@ pub fn map_permission_response(
             .or_else(|| find_option(&request.options, PermissionOptionKind::AllowOnce)),
         PermissionDecision::AllowOnce => {
             find_option(&request.options, PermissionOptionKind::AllowOnce)
-                .or_else(|| find_option(&request.options, PermissionOptionKind::AllowAlways))
         }
         PermissionDecision::RejectAlways => {
             find_option(&request.options, PermissionOptionKind::RejectAlways)
@@ -105,7 +103,6 @@ pub fn map_permission_response(
         }
         PermissionDecision::RejectOnce => {
             find_option(&request.options, PermissionOptionKind::RejectOnce)
-                .or_else(|| find_option(&request.options, PermissionOptionKind::RejectAlways))
         }
         PermissionDecision::Cancel => None,
     };
@@ -218,6 +215,19 @@ mod tests {
             }
             _ => panic!("expected selected outcome"),
         }
+    }
+
+    #[test_case(PermissionDecision::AllowOnce)]
+    #[test_case(PermissionDecision::RejectOnce)]
+    fn one_shot_decisions_never_select_persistent_options(decision: PermissionDecision) {
+        let request = make_request(vec![
+            option("allow_always", PermissionOptionKind::AllowAlways),
+            option("reject_always", PermissionOptionKind::RejectAlways),
+        ]);
+        assert!(matches!(
+            map_permission_response(&request, decision).outcome,
+            RequestPermissionOutcome::Cancelled
+        ));
     }
 
     #[test_case(PermissionDecision::Cancel; "cancelled")]

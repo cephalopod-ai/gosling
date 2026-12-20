@@ -35,7 +35,8 @@ use tracing::{info, warn};
 mod async_delegation;
 mod delegate_config;
 pub(super) use delegate_config::{
-    delegate_mode, ensure_parent_allows_delegation, resolve_working_dir,
+    delegatable_extensions, delegate_extension_data, delegate_mode,
+    ensure_parent_allows_delegation, resolve_working_dir,
 };
 mod delegation;
 mod loading;
@@ -884,6 +885,289 @@ You review code."#;
             ("GOSLING_SUBAGENT_MODEL", None),
             ("GOSLING_SUBAGENT_MAX_TURNS", None),
         ])
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn prepared_delegate_retains_live_and_reloaded_parent_boundaries() {
+        use crate::authentication::SESSION_AUTHENTICATION_KEY;
+        use crate::session::client_tool_policy;
+        use crate::session::extension_data::{ExtensionData, ExtensionState};
+        use gosling_sdk_types::workspace::{WorkspaceFolder, WorkspaceSessionContext};
+
+        let _env = openai_delegate_env("http://127.0.0.1:1", "5");
+        let working = TempDir::new().unwrap();
+        let reference = TempDir::new().unwrap();
+        let sessions = Arc::new(crate::session::SessionManager::new(
+            working.path().join("data"),
+        ));
+        let client = SummonClient::new(PlatformExtensionContext {
+            session_manager: sessions.clone(),
+            ..create_test_context()
+        })
+        .unwrap();
+        let id = autonomous_openai_session(&client, working.path()).await;
+        let mut data = ExtensionData::new();
+        EnabledExtensionsState::new(vec![
+            test_extension("orchestrator"),
+            test_extension("developer"),
+            test_extension("summarize"),
+        ])
+        .to_extension_data(&mut data)
+        .unwrap();
+        data.extension_states.insert(
+            client_tool_policy::KEY.into(),
+            serde_json::json!({
+                "allowedExtensions": ["orchestrator", "developer"]
+            }),
+        );
+        data.extension_states.insert(
+            SESSION_AUTHENTICATION_KEY.into(),
+            serde_json::json!({
+                "extensions": {"private": {"disconnected": true}}
+            }),
+        );
+        let context = WorkspaceSessionContext {
+            workspace_id: "project".into(),
+            workspace_name: "Project".into(),
+            primary_working_folder: working.path().to_string_lossy().into_owned(),
+            folders: vec![WorkspaceFolder {
+                path: reference.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        sessions
+            .update(&id)
+            .workspace_snapshot(
+                "project".into(),
+                "Project".into(),
+                None,
+                None,
+                None,
+                context,
+            )
+            .restrict_tools_to_working_dirs(true)
+            .extension_data(data)
+            .apply()
+            .await
+            .unwrap();
+        let parent = sessions.get_session(&id, false).await.unwrap();
+        let extensions = delegatable_extensions(&parent).unwrap();
+        assert_eq!(extensions.len(), 1);
+        assert_eq!(extensions[0].key(), "developer");
+        let params = DelegateParams {
+            instructions: Some("Read only".into()),
+            extensions: Some(vec!["developer".into()]),
+            ..Default::default()
+        };
+        let prepared = client
+            .prepare_delegate(&id, &params, &parent, "Child".into())
+            .await
+            .unwrap();
+        assert_eq!(prepared.task_config.extensions.len(), 1);
+        let child = sessions
+            .get_session(&prepared.subagent_session.id, false)
+            .await
+            .unwrap();
+        assert_eq!(child.session_type, SessionType::SubAgent);
+        assert!(child.restrict_tools_to_working_dirs);
+        assert_eq!(
+            child.additional_working_dirs,
+            vec![reference.path().to_owned()]
+        );
+        assert_eq!(child.workspace_context, parent.workspace_context);
+        assert_eq!(child.provider_name, parent.provider_name);
+        for key in [client_tool_policy::KEY, SESSION_AUTHENTICATION_KEY] {
+            assert_eq!(
+                child.extension_data.extension_states[key],
+                parent.extension_data.extension_states[key]
+            );
+        }
+        assert_eq!(
+            child.extension_data.extension_states["output_agent.v1"]["parentSessionId"],
+            id
+        );
+        let resumed = EnabledExtensionsState::extensions_or_default(
+            Some(&child.extension_data),
+            Config::global(),
+        );
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].key(), "developer");
+
+        sessions
+            .update(&id)
+            .gosling_mode(GoslingMode::Approve)
+            .apply()
+            .await
+            .unwrap();
+        assert!(client
+            .prepare_delegate(&id, &params, &parent, "Stale".into())
+            .await
+            .is_err());
+        assert_eq!(
+            sessions
+                .list_sessions_by_types(&[SessionType::SubAgent])
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn delegate_checks_scoped_extension_destinations_and_disconnections() {
+        use crate::authentication::{extension_destination, SESSION_AUTHENTICATION_KEY};
+        let root = TempDir::new().unwrap();
+        let child = root.path().join("child");
+        fs::create_dir(&child).unwrap();
+        let mut parent = crate::session::Session::default();
+        let extension = crate::agents::ExtensionConfig::stdio("private", "test", "", 10u64);
+        let destination = extension_destination(&extension, root.path()).unwrap();
+        parent.extension_data.extension_states.insert(
+            SESSION_AUTHENTICATION_KEY.into(),
+            serde_json::json!({
+                "extensions": {"private": {
+                    "credentialNamespace": uuid::Uuid::new_v4().to_string(),
+                    "destination": destination
+                }}
+            }),
+        );
+        let extensions = [extension];
+        assert!(delegate_extension_data(&parent, root.path(), &extensions, None, false).is_ok());
+        assert!(delegate_extension_data(&parent, &child, &extensions, None, false).is_err());
+        assert!(delegate_extension_data(&parent, root.path(), &extensions, None, true).is_err());
+        parent.extension_data.extension_states.insert(
+            SESSION_AUTHENTICATION_KEY.into(),
+            serde_json::json!({
+                "providerDisconnected": true
+            }),
+        );
+        assert!(delegatable_extensions(&parent).is_err());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn both_delegation_paths_use_the_hosts_separate_workspace_and_session_stores() {
+        use crate::agents::platform_extensions::orchestrator::OrchestratorClient;
+        use crate::config::PermissionManager;
+        use crate::execution::manager::AgentManager;
+        use crate::session::extension_data::{ExtensionData, ExtensionState};
+        use crate::workspace::{CredentialAuthKind, WorkspaceService};
+
+        let root = TempDir::new().unwrap();
+        let sessions = Arc::new(crate::session::SessionManager::new(
+            root.path().join("shell"),
+        ));
+        let workspace = Arc::new(
+            WorkspaceService::initialize(&root.path().join("platform"), root.path())
+                .await
+                .unwrap(),
+        );
+        let profile = workspace
+            .create_profile(
+                "Local".into(),
+                "ollama".into(),
+                CredentialAuthKind::Local,
+                Default::default(),
+                vec![],
+            )
+            .await
+            .unwrap();
+        let permissions = Arc::new(PermissionManager::new(root.path().join("policy")));
+        let manager = AgentManager::shared(
+            AgentConfig::new(
+                sessions.clone(),
+                permissions.clone(),
+                GoslingMode::Auto,
+                true,
+                crate::agents::GoslingPlatform::GoslingCli,
+            )
+            .with_workspace_service(workspace.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        let id = sessions
+            .create_session(
+                root.path().to_owned(),
+                "Operator".into(),
+                SessionType::User,
+                GoslingMode::Auto,
+            )
+            .await
+            .unwrap()
+            .id;
+        let mut data = ExtensionData::new();
+        EnabledExtensionsState::new(vec![])
+            .to_extension_data(&mut data)
+            .unwrap();
+        sessions
+            .update(&id)
+            .provider_name("ollama")
+            .model_config(gosling_providers::model::ModelConfig::new("local-model"))
+            .credential_profile_snapshot(profile.id.clone(), profile.name)
+            .extension_data(data)
+            .apply()
+            .await
+            .unwrap();
+        let host = manager.get_managed_agent(&id).await.unwrap();
+        let context = PlatformExtensionContext {
+            session_manager: sessions.clone(),
+            extension_manager: Some(Arc::downgrade(&host.extension_manager)),
+            ..create_test_context()
+        };
+        let parent = sessions.get_session(&id, false).await.unwrap();
+        let client = SummonClient::new(context.clone()).unwrap();
+        let mut params = DelegateParams {
+            instructions: Some("Read".into()),
+            provider: Some("ollama".into()),
+            ..Default::default()
+        };
+        let prepared = client
+            .prepare_delegate(&id, &params, &parent, "Child".into())
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &permissions,
+            &prepared.agent_config.permission_manager
+        ));
+        assert!(Arc::ptr_eq(
+            &workspace,
+            prepared.agent_config.workspace_service.as_ref().unwrap()
+        ));
+        params.provider = Some("openai".into());
+        assert!(client
+            .prepare_delegate(&id, &params, &parent, "Wrong provider".into())
+            .await
+            .err()
+            .unwrap()
+            .contains("pinned to provider"));
+        let orchestrator = OrchestratorClient::new(context).unwrap();
+        let result = orchestrator
+            .call_tool(
+                &ToolCallContext::new(id, None, None),
+                "start_agent",
+                serde_json::json!({"working_dir": "."}).as_object().cloned(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let children = sessions
+            .list_sessions_by_types(&[SessionType::SubAgent])
+            .await
+            .unwrap();
+        assert_eq!(children.len(), 2);
+        for child in children {
+            let saved = sessions.get_session(&child.id, false).await.unwrap();
+            assert_eq!(
+                saved.credential_profile_id.as_deref(),
+                Some(profile.id.as_str())
+            );
+            assert_eq!(saved.provider_name.as_deref(), Some("ollama"));
+        }
+        manager.shutdown().await;
     }
 
     /// GSL-PT-20260927-C10: a provider that accepts the delegate's request and

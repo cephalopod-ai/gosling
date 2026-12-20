@@ -1,10 +1,10 @@
-use crate::subprocess::SubprocessExt;
+use super::cli_common::{run_cli, CLI_PROBE_TIMEOUT};
 use base64::Engine;
 use chrono;
 use serde::Deserialize;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::process::Command;
+use tokio::sync::{Mutex, RwLock};
 
 /// Represents errors that can occur during Azure authentication.
 #[derive(Debug, thiserror::Error)]
@@ -84,7 +84,8 @@ fn bearer_token_is_expired(token: &str) -> bool {
 #[derive(Debug)]
 pub struct AzureAuth {
     credentials: AzureCredentials,
-    cached_token: Arc<RwLock<Option<CachedToken>>>,
+    cached_token: RwLock<Option<CachedToken>>,
+    refresh: Mutex<()>,
 }
 
 impl AzureAuth {
@@ -106,7 +107,8 @@ impl AzureAuth {
 
         Ok(Self {
             credentials,
-            cached_token: Arc::new(RwLock::new(None)),
+            cached_token: RwLock::new(None),
+            refresh: Mutex::new(()),
         })
     }
 
@@ -158,26 +160,25 @@ impl AzureAuth {
             }
         }
 
-        // Take write lock only if needed
-        let mut token_guard = self.cached_token.write().await;
+        let mut command = Command::new(if cfg!(windows) { "az.cmd" } else { "az" });
+        command.args([
+            "account",
+            "get-access-token",
+            "--resource",
+            "https://cognitiveservices.azure.com",
+        ]);
+        self.refresh_default_token(command).await
+    }
 
-        // Double-check expiration after acquiring write lock
-        if let Some(cached) = token_guard.as_ref() {
+    async fn refresh_default_token(&self, command: Command) -> Result<AuthToken, AuthError> {
+        // Serialize refreshes without excluding cache readers during external I/O.
+        let _refresh = self.refresh.lock().await;
+        if let Some(cached) = self.cached_token.read().await.as_ref() {
             if cached.expires_at > Instant::now() {
                 return Ok(cached.token.clone());
             }
         }
-
-        let az = if cfg!(windows) { "az.cmd" } else { "az" };
-        let output = tokio::process::Command::new(az)
-            .args([
-                "account",
-                "get-access-token",
-                "--resource",
-                "https://cognitiveservices.azure.com",
-            ])
-            .set_no_window()
-            .output()
+        let output = run_cli(command, None, CLI_PROBE_TIMEOUT)
             .await
             .map_err(|e| AuthError::TokenExchange(format!("Failed to execute Azure CLI: {}", e)))?;
 
@@ -203,7 +204,7 @@ impl AzureAuth {
                     .saturating_sub(30),
             );
 
-        *token_guard = Some(CachedToken {
+        *self.cached_token.write().await = Some(CachedToken {
             token: auth_token.clone(),
             expires_at,
         });
@@ -215,6 +216,44 @@ impl AzureAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_refresh_releases_guard_and_does_not_block_cache_readers() {
+        let auth = AzureAuth::new(None, None).unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let mut refresh = Box::pin(auth.refresh_default_token(command));
+        assert!(futures::poll!(refresh.as_mut()).is_pending());
+        assert!(auth.cached_token.try_read().unwrap().is_none());
+        assert!(auth.refresh.try_lock().is_err());
+        drop(refresh);
+        assert!(auth.refresh.try_lock().is_ok());
+
+        let mut command = Command::new("echo");
+        command.arg(
+            serde_json::json!({
+                "accessToken":"fresh",
+                "tokenType":"Bearer",
+                "expires_on":chrono::Utc::now().timestamp()+600
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            auth.refresh_default_token(command)
+                .await
+                .unwrap()
+                .token_value,
+            "fresh"
+        );
+        assert_eq!(
+            auth.refresh_default_token(Command::new("false"))
+                .await
+                .unwrap()
+                .token_value,
+            "fresh"
+        );
+    }
 
     fn jwt_with_expiration(exp: i64) -> String {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD

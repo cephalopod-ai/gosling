@@ -2,6 +2,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { Button } from './ui/button';
 import type { Permission } from '../types/permissions';
 import {
+  isAcpPermissionOptionAvailable,
   isAcpPermissionRequestPending,
   resolveAcpPermissionRequest,
   acpPermissionRequestIdentity,
@@ -298,8 +299,9 @@ function ApprovalRequestButtons({
             {intl.formatMessage(i18n.alwaysAllowDomain, { domain })}
           </Button>
         )}
-        {prompt && folder && (
-          <>
+        {prompt &&
+          folder &&
+          isAcpPermissionOptionAvailable(sessionId, id, 'allow_folder_for_session') && (
             <Button
               className="rounded-full"
               variant="ghost"
@@ -307,6 +309,10 @@ function ApprovalRequestButtons({
             >
               {intl.formatMessage(i18n.allowFolderForSession, { folder })}
             </Button>
+          )}
+        {prompt &&
+          folder &&
+          isAcpPermissionOptionAvailable(sessionId, id, 'always_allow_folder') && (
             <Button
               className="rounded-full"
               variant="ghost"
@@ -314,8 +320,7 @@ function ApprovalRequestButtons({
             >
               {intl.formatMessage(i18n.alwaysAllowFolder, { folder })}
             </Button>
-          </>
-        )}
+          )}
         {!prompt && extensionName && (
           <Button
             className="rounded-full"

@@ -18,6 +18,11 @@ use serde_json::Value;
 /// a non-streaming turn allocate without limit.
 pub const MAX_JSON_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
+/// Bound each SSE or NDJSON line independently so long streams remain supported.
+pub fn provider_line_codec() -> tokio_util::codec::LinesCodec {
+    tokio_util::codec::LinesCodec::new_with_max_length(MAX_JSON_RESPONSE_BYTES)
+}
+
 /// Strip credentials and sensitive query parameters from a URL for safe
 /// inclusion in error messages and logs. Drops userinfo (`user:pass@`) and
 /// all query parameters (which may contain API keys like `?key=...`).
@@ -285,8 +290,7 @@ pub async fn handle_status(response: Response) -> Result<Response, ProviderError
     if !status.is_success() {
         let url = sanitize_url(response.url().as_str());
         let headers = response.headers().clone();
-        let body = response.text().await.unwrap_or_default();
-        let payload = serde_json::from_str::<Value>(&body).ok();
+        let payload = read_json_response(response).await.ok();
         let mut err = map_http_error_to_provider_error(status, payload.clone(), &url);
         if let ProviderError::RateLimitExceeded { details, .. } = &err {
             err = ProviderError::RateLimitExceeded {
@@ -558,6 +562,32 @@ mod tests {
                 details: "fixture rate limit".to_string(),
                 retry_delay: None
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn line_limit_applies_even_without_a_newline() {
+        use tokio_util::codec::{FramedRead, LinesCodecError};
+        let body = format!("data: ok\n{}", "x".repeat(MAX_JSON_RESPONSE_BYTES + 1));
+        let mut lines = FramedRead::new(body.as_bytes(), provider_line_codec());
+        assert_eq!(lines.next().await.unwrap().unwrap(), "data: ok");
+        assert!(matches!(
+            lines.next().await,
+            Some(Err(LinesCodecError::MaxLineLengthExceeded))
+        ));
+    }
+
+    #[tokio::test]
+    async fn oversized_error_body_is_ignored_but_keeps_retry_header() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "5")
+                .set_body_json(json!({"padding": "x".repeat(MAX_JSON_RESPONSE_BYTES), "error":{"metadata":{"retry_after_seconds":42}}})))
+            .mount(&server).await;
+        let response = reqwest::get(server.uri()).await.unwrap();
+        let error = handle_status(response).await.unwrap_err();
+        assert!(
+            matches!(error, ProviderError::RateLimitExceeded {retry_delay: Some(delay), ..} if delay == Duration::from_secs(5))
         );
     }
 

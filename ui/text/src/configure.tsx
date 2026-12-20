@@ -15,7 +15,11 @@ import {
 import { Spinner, SPINNER_FRAMES } from "./components/Spinner.js";
 import { ErrorScreen } from "./components/ErrorScreen.js";
 import { ProviderSelector, ProviderConfigurator } from "./onboarding.js";
-import { truncateTerminalText } from "./utils.js";
+import {
+  centeredListStart,
+  selectorLayout,
+  truncateTerminalText,
+} from "./utils.js";
 
 const LOAD_MODELS_TIMEOUT_MS = 30000;
 
@@ -78,20 +82,12 @@ const ModelSelector = React.memo(function ModelSelector({
   })();
 
   const maxWidth = Math.min(columns - 4, 80);
-  const HEADER_HEIGHT = 2;
-  const SEARCH_BOX_HEIGHT = 3;
-  const FOOTER_HEIGHT = 3;
-  const CHROME_HEIGHT = HEADER_HEIGHT + SEARCH_BOX_HEIGHT + FOOTER_HEIGHT + 4;
-  const listHeight = Math.max(height - CHROME_HEIGHT, 3);
-  const [scrollOffset, setScrollOffset] = useState(0);
-
-  useEffect(() => {
-    if (selectedIdx < scrollOffset) {
-      setScrollOffset(selectedIdx);
-    } else if (selectedIdx >= scrollOffset + listHeight) {
-      setScrollOffset(selectedIdx - listHeight + 1);
-    }
-  }, [selectedIdx, scrollOffset, listHeight]);
+  const { gap, contentRows: listHeight } = selectorLayout(height);
+  const scrollOffset = centeredListStart(
+    selectedIdx,
+    filtered.length,
+    listHeight,
+  );
 
   useInput((ch, key) => {
     if (key.escape) {
@@ -103,7 +99,6 @@ const ModelSelector = React.memo(function ModelSelector({
       if (searchQuery) {
         setSearchQuery("");
         setSelectedIdx(0);
-        setScrollOffset(0);
         return;
       }
       onBack();
@@ -130,7 +125,7 @@ const ModelSelector = React.memo(function ModelSelector({
       return;
     }
     if (key.downArrow) {
-      setSelectedIdx((i) => Math.min(i + 1, filtered.length - 1));
+      setSelectedIdx((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
       return;
     }
     if (key.return) {
@@ -141,7 +136,6 @@ const ModelSelector = React.memo(function ModelSelector({
     if (key.backspace || key.delete) {
       setSearchQuery((q) => q.slice(0, -1));
       setSelectedIdx(0);
-      setScrollOffset(0);
       return;
     }
     if (ch === "m" && !searchQuery) {
@@ -151,7 +145,6 @@ const ModelSelector = React.memo(function ModelSelector({
     if (ch && ch.length === 1 && !key.ctrl && !key.meta) {
       setSearchQuery((q) => q + ch);
       setSelectedIdx(0);
-      setScrollOffset(0);
     }
   });
 
@@ -165,8 +158,11 @@ const ModelSelector = React.memo(function ModelSelector({
           </Text>
         </Box>
         <Box justifyContent="center" marginBottom={2}>
-          <Text color={TEXT_DIM}>
-            Loading models for {provider.providerName}…
+          <Text color={TEXT_DIM} wrap="truncate">
+            {truncateTerminalText(
+              `Loading models for ${provider.providerName}…`,
+              maxWidth,
+            )}
           </Text>
         </Box>
         <Box justifyContent="center" flexGrow={1} alignItems="center">
@@ -209,22 +205,22 @@ const ModelSelector = React.memo(function ModelSelector({
   if (manualEntry) {
     const inputWidth = Math.min(60, maxWidth - 4);
     const displayText = searchQuery || "type model name…";
-    const truncatedText =
-      displayText.length > inputWidth - 6
-        ? displayText.slice(0, inputWidth - 9) + "…"
-        : displayText;
+    const truncatedText = truncateTerminalText(displayText, inputWidth - 8);
 
     return (
       <Box flexDirection="column" height={height} width={columns} paddingX={2}>
-        <Box marginTop={1} />
-        <Box justifyContent="center" marginBottom={1}>
+        <Box marginTop={gap} />
+        <Box justifyContent="center" marginBottom={gap}>
           <Text color={TEXT_PRIMARY} bold>
             ◆ Enter model name ◆
           </Text>
         </Box>
-        <Box justifyContent="center" marginBottom={2}>
-          <Text color={TEXT_DIM}>
-            Type a model identifier for {provider.providerName}
+        <Box justifyContent="center" marginBottom={2 * gap}>
+          <Text color={TEXT_DIM} wrap="truncate">
+            {truncateTerminalText(
+              `Type a model identifier for ${provider.providerName}`,
+              maxWidth,
+            )}
           </Text>
         </Box>
 
@@ -238,13 +234,13 @@ const ModelSelector = React.memo(function ModelSelector({
             <Text color={GOLD} bold>
               {"❯ "}
             </Text>
-            <Text color={searchQuery ? TEXT_PRIMARY : TEXT_DIM}>
+            <Text color={searchQuery ? TEXT_PRIMARY : TEXT_DIM} wrap="truncate">
               {truncatedText}
             </Text>
           </Box>
         </Box>
 
-        <Box justifyContent="center" marginTop={2}>
+        <Box justifyContent="center" marginTop={2 * gap}>
           <Text color={TEXT_DIM}>enter confirm · esc cancel</Text>
         </Box>
       </Box>
@@ -257,18 +253,23 @@ const ModelSelector = React.memo(function ModelSelector({
   return (
     <Box flexDirection="column" height={height} width={columns} paddingX={2}>
       {/* Header */}
-      <Box marginTop={1} />
-      <Box justifyContent="center" marginBottom={1}>
+      <Box marginTop={gap} />
+      <Box justifyContent="center" marginBottom={gap}>
         <Text color={TEXT_PRIMARY} bold>
           ◆ Select model ◆
         </Text>
       </Box>
-      <Box justifyContent="center" marginBottom={2}>
-        <Text color={TEXT_DIM}>Choose a model for {provider.providerName}</Text>
+      <Box justifyContent="center" marginBottom={2 * gap}>
+        <Text color={TEXT_DIM} wrap="truncate">
+          {truncateTerminalText(
+            `Choose a model for ${provider.providerName}`,
+            maxWidth,
+          )}
+        </Text>
       </Box>
 
       {/* Search Bar */}
-      <Box justifyContent="center" marginBottom={2}>
+      <Box justifyContent="center" marginBottom={2 * gap}>
         <Box
           borderStyle="round"
           borderColor={RULE_COLOR}
@@ -280,7 +281,10 @@ const ModelSelector = React.memo(function ModelSelector({
           </Text>
           <Box width={searchBoxWidth - 8}>
             <Text color={searchQuery ? TEXT_PRIMARY : TEXT_DIM} wrap="truncate">
-              {searchQuery || "search models…"}
+              {truncateTerminalText(
+                searchQuery || "search models…",
+                searchBoxWidth - 8,
+              )}
             </Text>
           </Box>
         </Box>
@@ -299,8 +303,10 @@ const ModelSelector = React.memo(function ModelSelector({
         ) : (
           <>
             {scrollOffset > 0 && (
-              <Box justifyContent="center" marginBottom={1}>
-                <Text color={TEXT_DIM}>▲ {scrollOffset} more above</Text>
+              <Box justifyContent="center">
+                <Text color={TEXT_DIM} wrap="truncate">
+                  ▲ {scrollOffset} more above
+                </Text>
               </Box>
             )}
             <Box justifyContent="center">
@@ -309,11 +315,8 @@ const ModelSelector = React.memo(function ModelSelector({
                   const idx = vi + scrollOffset;
                   const active = idx === selectedIdx;
                   const isDefault = model === provider.defaultModel;
-                  const modelWidth = maxWidth - 8;
-                  const truncatedModel =
-                    model.length > modelWidth
-                      ? model.slice(0, modelWidth - 1) + "…"
-                      : model;
+                  const modelWidth =
+                    maxWidth - 2 - (isDefault ? " (default)".length : 0);
 
                   return (
                     <Box key={model}>
@@ -323,8 +326,9 @@ const ModelSelector = React.memo(function ModelSelector({
                       <Text
                         color={active ? TEXT_PRIMARY : TEXT_DIM}
                         bold={active}
+                        wrap="truncate"
                       >
-                        {truncatedModel}
+                        {truncateTerminalText(model, modelWidth)}
                       </Text>
                       {isDefault && <Text color={TEAL}> (default)</Text>}
                     </Box>
@@ -333,8 +337,8 @@ const ModelSelector = React.memo(function ModelSelector({
               </Box>
             </Box>
             {scrollOffset + listHeight < filtered.length && (
-              <Box justifyContent="center" marginTop={1}>
-                <Text color={TEXT_DIM}>
+              <Box justifyContent="center">
+                <Text color={TEXT_DIM} wrap="truncate">
                   ▼ {filtered.length - scrollOffset - listHeight} more below
                 </Text>
               </Box>
@@ -344,9 +348,11 @@ const ModelSelector = React.memo(function ModelSelector({
       </Box>
 
       {/* Footer */}
-      <Box justifyContent="center" marginTop={2}>
-        <Text color={TEXT_DIM}>
-          ↑↓ navigate · enter select · m manual · esc back
+      <Box justifyContent="center" marginTop={2 * gap}>
+        <Text color={TEXT_DIM} wrap="truncate">
+          {columns < 56
+            ? "↑↓ · enter select · m · esc back"
+            : "↑↓ navigate · enter select · m manual · esc back"}
         </Text>
       </Box>
     </Box>

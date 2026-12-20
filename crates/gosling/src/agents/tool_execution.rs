@@ -25,6 +25,8 @@ pub struct ToolCallContext {
     pub tool_call_request_id: Option<String>,
     pub tool_operation_id: Option<String>,
     pub(crate) interaction_policy: Option<crate::session::InteractionPolicy>,
+    pub(crate) user_confirmed: bool,
+    pub(super) dispatcher: Option<std::sync::Arc<super::agent::ToolDispatcher>>,
     pub(crate) dispatch_origin: crate::agents::interaction_policy::DispatchOrigin,
 }
 
@@ -40,6 +42,8 @@ impl ToolCallContext {
             tool_call_request_id,
             tool_operation_id: None,
             interaction_policy: None,
+            user_confirmed: false,
+            dispatcher: None,
             dispatch_origin: crate::agents::interaction_policy::DispatchOrigin::AgentDirect,
         }
     }
@@ -174,6 +178,9 @@ impl Agent {
     ) -> BoxStream<'a, anyhow::Result<Message>> {
         try_stream! {
         for request in tool_requests.iter() {
+            if crate::utils::is_token_cancelled(&cancellation_token) {
+                return;
+            }
             if let Ok(tool_call) = request.tool_call.clone() {
                 let security_message =
                     security_prompt_for_request(&request.id, inspection_results)
@@ -211,6 +218,8 @@ impl Agent {
                         let mut confirmation_rx = confirmation_rx;
                         loop {
                             tokio::select! {
+                                biased;
+                                _ = crate::utils::wait_for_cancellation(&cancellation_token) => return,
                                 confirmation_result = &mut confirmation_rx => {
                                     break match confirmation_result {
                                         Ok(confirmation) => (confirmation, true),
@@ -371,6 +380,7 @@ impl Agent {
         &'a self,
         tool_request: &'a ToolRequest,
         message_tool_response: &'a mut Message,
+        cancellation_token: Option<CancellationToken>,
         session: &'a Session,
         interaction_policy: &'a crate::session::InteractionPolicy,
     ) -> BoxStream<'a, anyhow::Result<Message>> {
@@ -466,10 +476,14 @@ impl Agent {
                             Ok(tool_call.clone())
                         );
 
-                        if let Some(result) = self
-                            .wait_for_frontend_tool_result(expected_request_id.clone())
-                            .await
-                        {
+                        // A dispatched frontend action can still have taken effect. Let
+                        // the operation guard mark it in doubt if no result arrived.
+                        let outcome = tokio::select! {
+                            biased;
+                            result = self.wait_for_frontend_tool_result(expected_request_id.clone()) => result,
+                            _ = crate::utils::wait_for_cancellation(&cancellation_token) => return,
+                        };
+                        if let Some(result) = outcome {
                             self.config.session_manager
                                 .complete_tool_operation(&operation_id, &result)
                                 .await?;

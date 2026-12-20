@@ -871,6 +871,7 @@ export function ArtifactPane() {
     setLoading(true);
     const readPreview = async () => {
       for (let attempt = 0; attempt <= ARTIFACT_ACCESS_RETRY_COUNT; attempt += 1) {
+        if (cancelled) return;
         const response = await window.electron.readArtifactFile(sourcePath, sourceBaseDirectory);
         if (cancelled) return;
         if (
@@ -889,9 +890,21 @@ export function ArtifactPane() {
         );
       }
     };
-    void readPreview().finally(() => {
-      if (!cancelled) setLoading(false);
-    });
+    void readPreview()
+      .catch((cause) => {
+        if (!cancelled) {
+          setPreview({
+            content: '',
+            encoding: 'utf8',
+            error: errorMessage(cause, 'Unknown error'),
+            missing: false,
+            truncated: false,
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     return () => {
       cancelled = true;
     };

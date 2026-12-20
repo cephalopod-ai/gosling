@@ -53,6 +53,12 @@
             height: auto;
         }
 
+        .custom-marker > div {
+            border-radius: 50%;
+            border: 2px solid rgba(255,255,255,0.9);
+            box-shadow: 0 1px 4px rgba(0,0,0,0.25);
+        }
+
         .custom-popup h3 {
             margin: 0 0 6px 0;
             font-size: var(--font-text-sm-size);
@@ -140,6 +146,49 @@
             }
         }
 
+        var popupTags = new Set([
+            "b", "strong", "i", "em", "u", "small", "br", "p", "span", "div",
+            "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "code",
+        ]);
+
+        // Only copy text and newly constructed formatting elements from the
+        // inert template. Never transfer attributes or live nodes to Leaflet.
+        function appendFormatting(parent, source) {
+            source.childNodes.forEach(function (node) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    parent.append(node.data);
+                } else if (popupTags.has(node.localName)) {
+                    var element = document.createElement(node.localName);
+                    appendFormatting(element, node);
+                    parent.appendChild(element);
+                } else if (node.nodeType === Node.ELEMENT_NODE) {
+                    parent.append(node.textContent);
+                }
+            });
+        }
+
+        function markerPopup(point) {
+            var popup = document.createElement("div");
+            if (point.popup) {
+                var template = document.createElement("template");
+                template.innerHTML = point.popup;
+                appendFormatting(popup, template.content);
+                return popup;
+            }
+
+            popup.className = "custom-popup";
+            if (point.name) popup.appendChild(document.createElement("h3")).textContent = point.name;
+            if (typeof point.value === "number") {
+                var value = popup.appendChild(document.createElement("p"));
+                value.appendChild(document.createElement("strong")).textContent = "Value: ";
+                value.append(point.value.toLocaleString());
+            }
+            popup.appendChild(document.createElement("p")).textContent =
+                point.lat.toFixed(4) + ", " + point.lng.toFixed(4);
+            if (point.description) popup.appendChild(document.createElement("p")).textContent = point.description;
+            return popup;
+        }
+
         function renderMarkers(mapData) {
             var markers = mapData.markers || [];
             var maxValue = Math.max.apply(null, markers.map(function (m) { return m.value || 1; }).concat([1]));
@@ -149,9 +198,12 @@
                 var size = Math.max(10, Math.min(28, (value / maxValue) * 28));
                 var color = point.color || getColorByValue(value, maxValue);
 
+                var dot = document.createElement("div");
+                dot.style.backgroundColor = color;
+                dot.style.width = dot.style.height = size + "px";
                 var icon = L.divIcon({
                     className: "custom-marker",
-                    html: '<div style="background:' + color + ';width:' + size + 'px;height:' + size + 'px;border-radius:50%;border:2px solid rgba(255,255,255,0.9);box-shadow:0 1px 4px rgba(0,0,0,0.25);"></div>',
+                    html: dot,
                     iconSize: [size, size],
                     iconAnchor: [size / 2, size / 2],
                 });
@@ -159,13 +211,7 @@
                 var marker = L.marker([point.lat, point.lng], { icon: point.useDefaultIcon ? new L.Icon.Default() : icon });
 
                 if (point.popup || point.name || point.description) {
-                    var html = point.popup || '<div class="custom-popup">' +
-                        (point.name ? "<h3>" + point.name + "</h3>" : "") +
-                        (point.value !== undefined ? "<p><strong>Value:</strong> " + point.value.toLocaleString() + "</p>" : "") +
-                        "<p>" + point.lat.toFixed(4) + ", " + point.lng.toFixed(4) + "</p>" +
-                        (point.description ? "<p>" + point.description + "</p>" : "") +
-                        "</div>";
-                    marker.bindPopup(html);
+                    marker.bindPopup(markerPopup(point));
                 }
 
                 if (markerClusterGroup) markerClusterGroup.addLayer(marker);

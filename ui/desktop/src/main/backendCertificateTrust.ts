@@ -1,102 +1,109 @@
-// Owns backend certificate trust records, TOFU pinning, and session verifier installation.
-// Extracted from ui/desktop/src/main.ts in a behavior-preserving modularization.
-// The compatibility facade imports the trust helpers; it re-exports none.
-
 import type { Certificate, Session } from 'electron';
 import { Buffer } from 'node:buffer';
-
-interface BackendCertificateTrust {
-  hostname: string;
-  fingerprint: string | null;
-}
+import { createHash } from 'node:crypto';
 
 export interface BackendCertificateTrustRegistration {
-  trust: BackendCertificateTrust;
+  readonly endpoint: URL;
+  readonly fingerprint: string;
   release: () => void;
 }
 
-const trustedBackendCertificates = new Set<BackendCertificateTrust>();
-const backendCertificateVerifierSessions = new WeakSet<Session>();
-
-function normalizeHostname(hostname: string): string {
-  return hostname.toLowerCase();
-}
+const trustedBackendCertificates = new Set<BackendCertificateTrustRegistration>();
+const platformVerified = new WeakMap<Session, Set<string>>();
+const ERR_CERT_AUTHORITY_INVALID = -202;
 
 export function normalizeFingerprint(fp: string): string {
-  if (fp.startsWith('sha256/')) {
-    const b64 = fp.slice('sha256/'.length);
-    const buf = Buffer.from(b64, 'base64');
-    return Array.from(buf)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join(':')
-      .toUpperCase();
+  const value = fp.trim();
+  if (/^sha256\/[a-zA-Z0-9+/]{43}=?$/i.test(value)) {
+    return Buffer.from(value.slice('sha256/'.length), 'base64').toString('hex').toUpperCase();
   }
-  return fp.toUpperCase();
+  const hex = value.replace(/^sha256:\s*/i, '').replace(/:/g, '');
+  return /^[a-f0-9]{64}$/i.test(hex) ? hex.toUpperCase() : '';
+}
+
+function certificateFingerprint(cert: Certificate & { fingerprint256?: string }): string {
+  return normalizeFingerprint(cert.fingerprint256 ?? cert.fingerprint);
 }
 
 export function trustBackendCertificate(
-  hostname: string,
-  fingerprint: string | null
+  endpoint: URL,
+  fingerprint: string
 ): BackendCertificateTrustRegistration {
-  const trust: BackendCertificateTrust = {
-    hostname: normalizeHostname(hostname),
-    fingerprint: fingerprint ? normalizeFingerprint(fingerprint) : null,
+  const pin = normalizeFingerprint(fingerprint);
+  if (!pin || !['https:', 'wss:'].includes(endpoint.protocol)) {
+    throw new Error('Expected a TLS backend and a SHA-256 certificate fingerprint');
+  }
+  const trust: BackendCertificateTrustRegistration = {
+    endpoint,
+    fingerprint: pin,
+    release: () => trustedBackendCertificates.delete(trust),
   };
   trustedBackendCertificates.add(trust);
-  return {
-    trust,
-    release: () => {
-      trustedBackendCertificates.delete(trust);
-    },
-  };
+  return trust;
 }
 
-function getBackendCertificateTrusts(hostname: string): BackendCertificateTrust[] {
-  const normalizedHostname = normalizeHostname(hostname);
-  return [...trustedBackendCertificates].filter((trust) => trust.hostname === normalizedHostname);
-}
-
-export function verifyBackendCertificate(hostname: string, fingerprint: string): boolean {
-  const normalizedFingerprint = normalizeFingerprint(fingerprint);
-  const trusts = getBackendCertificateTrusts(hostname);
-  if (trusts.length === 0) {
-    return false;
+export function verifyBackendCertificate(
+  session: Session,
+  trust: BackendCertificateTrustRegistration | undefined,
+  url: URL,
+  certificate: Certificate
+): boolean {
+  if (url.protocol !== 'https:' && url.protocol !== 'wss:') return false;
+  const actual = certificateFingerprint(certificate);
+  if (!actual) return false;
+  if (trust && url.host === trust.endpoint.host) {
+    return trustedBackendCertificates.has(trust) && actual === trust.fingerprint;
   }
-
-  if (trusts.some((trust) => trust.fingerprint === normalizedFingerprint)) {
-    return true;
-  }
-
-  const tofuTrust = trusts.find((trust) => trust.fingerprint === null);
-  if (tofuTrust) {
-    tofuTrust.fingerprint = normalizedFingerprint;
-    return true;
-  }
-
-  return false;
-}
-
-export function isTrustedHost(hostname: string): boolean {
-  return getBackendCertificateTrusts(hostname).length > 0;
+  // Other ports and windows on the same host retain the original Chromium result.
+  return platformVerified.get(session)?.has(url.hostname + '/' + actual) ?? false;
 }
 
 export function installBackendCertificateVerifier(targetSession: Session): void {
-  if (backendCertificateVerifierSessions.has(targetSession)) {
-    return;
-  }
-
+  if (platformVerified.has(targetSession)) return;
+  const validated = new Set<string>();
+  platformVerified.set(targetSession, validated);
   targetSession.setCertificateVerifyProc((request, callback) => {
-    if (!isTrustedHost(request.hostname)) {
+    // The cached verifier lacks both port and window. Ask Electron to deliver
+    // the URL to certificate-error before accepting even a CA-valid pin.
+    const hostname = request.hostname.toLowerCase();
+    const key = hostname + '/' + certificateFingerprint(request.certificate);
+    const pinned = [...trustedBackendCertificates].some(
+      ({ endpoint }) => endpoint.hostname === hostname
+    );
+    if (pinned && request.errorCode === 0) {
+      validated.add(key);
+      callback(ERR_CERT_AUTHORITY_INVALID);
+    } else {
+      validated.delete(key);
       callback(-3);
-      return;
     }
+  });
+}
 
-    const certificate = request.certificate as Certificate & {
-      fingerprint256?: string;
-    };
-    const fingerprint = certificate.fingerprint256 ?? certificate.fingerprint;
-    const match = verifyBackendCertificate(request.hostname, fingerprint);
+// Main-process fetch has no WebContents and does not emit certificate-error.
+// Isolate each pin in a probe session that can contact only its exact origin.
+export async function pinnedBackendStatusFetch(
+  trust: BackendCertificateTrustRegistration,
+  getSession: (partition: string) => Promise<Session>
+): Promise<typeof globalThis.fetch> {
+  const origin = trust.endpoint.origin;
+  const id = createHash('sha256').update(origin).update(trust.fingerprint).digest('hex');
+  const probe = await getSession('gosling-status-' + id);
+  probe.setCertificateVerifyProc((request, callback) => {
+    const match =
+      request.hostname.toLowerCase() === trust.endpoint.hostname &&
+      certificateFingerprint(request.certificate) === trust.fingerprint;
     callback(match ? 0 : -2);
   });
-  backendCertificateVerifierSessions.add(targetSession);
+  const fetch = probe.fetch.bind(probe) as unknown as typeof globalThis.fetch;
+  return async (input, init) => {
+    if (
+      !trustedBackendCertificates.has(trust) ||
+      typeof input !== 'string' ||
+      new URL(input).origin !== origin
+    ) {
+      throw new Error('TLS probe requires the configured backend origin');
+    }
+    return fetch(input, { ...init, redirect: 'error' });
+  };
 }

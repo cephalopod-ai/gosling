@@ -75,14 +75,9 @@ impl PkceAuthFlow {
         let client = Client::new();
 
         let request_body = TokenRequest {
-            code: code.clone(),
+            code,
             code_verifier: self.code_verifier.clone(),
         };
-
-        eprintln!("Exchanging code for API key...");
-        eprintln!("Code: {}", code);
-        eprintln!("Code verifier length: {}", self.code_verifier.len());
-        eprintln!("Code challenge: {}", self.code_challenge);
 
         let response = client
             .post(TETRATE_TOKEN_URL)
@@ -93,16 +88,7 @@ impl PkceAuthFlow {
             .await?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let error_text = response.text().await.unwrap_or_default();
-            eprintln!("Token exchange failed!");
-            eprintln!("Status: {}", status);
-            eprintln!("Error response: {}", error_text);
-            return Err(anyhow!(
-                "Failed to exchange code: {} - {}",
-                status,
-                error_text
-            ));
+            return Err(anyhow!("Failed to exchange code: {}", response.status()));
         }
 
         let token_response: TokenResponse = response.json().await?;
@@ -127,7 +113,6 @@ impl PkceAuthFlow {
         let auth_url = self.get_auth_url(port);
 
         println!("Opening browser for Tetrate Agent Router Service authentication...");
-        eprintln!("Auth URL: {}", auth_url);
 
         if let Err(e) = webbrowser::open(&auth_url) {
             eprintln!("Failed to open browser automatically: {}", e);
@@ -143,7 +128,6 @@ impl PkceAuthFlow {
         }?;
 
         println!("Authorization code received. Exchanging for API key...");
-        eprintln!("Received code: {}", code);
 
         let api_key = self.exchange_code(code).await?;
 

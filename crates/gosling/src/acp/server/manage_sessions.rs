@@ -4,9 +4,57 @@ static SYSTEM_PROMPT_EXTRAS_PERSIST_LOCK: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());
 
 impl GoslingAcpAgent {
+    async fn with_idle_session_edit<T>(
+        &self,
+        session_id: &str,
+        edit: impl std::future::Future<Output = Result<T, agent_client_protocol::Error>>,
+    ) -> Result<T, agent_client_protocol::Error> {
+        // Unloaded sessions have no gate. The turn lease also covers other
+        // connections and stays held through extension refresh or rollback.
+        let _gate = self
+            .sessions
+            .lock()
+            .await
+            .get(session_id)
+            .map(|session| session.operation_gate.queue_provider_transition(None, true))
+            .transpose()?;
+        let _claim = self
+            .session_manager
+            .claim_local_turn(session_id)
+            .ok_or_else(|| {
+                agent_client_protocol::Error::invalid_params()
+                    .data("Cannot edit a session with an active turn")
+            })?;
+        let lease = self
+            .session_manager
+            .acquire_session_turn_lease(session_id, None)
+            .await
+            .map_err(|error| {
+                if error.is::<crate::session::SessionNotFound>() {
+                    agent_client_protocol::Error::resource_not_found(Some(session_id.to_owned()))
+                } else {
+                    agent_client_protocol::Error::invalid_params().data(error.to_string())
+                }
+            })?;
+        let result = lease.scope(edit).await;
+        lease
+            .release()
+            .await
+            .internal_err_ctx("Failed to release session edit")?;
+        result
+    }
+
     pub(super) async fn on_update_working_dir(
         &self,
         req: UpdateWorkingDirRequest,
+    ) -> Result<EmptyResponse, agent_client_protocol::Error> {
+        self.with_idle_session_edit(&req.session_id, self.update_working_dir(&req))
+            .await
+    }
+
+    async fn update_working_dir(
+        &self,
+        req: &UpdateWorkingDirRequest,
     ) -> Result<EmptyResponse, agent_client_protocol::Error> {
         let working_dir = req.working_dir.trim().to_string();
         if working_dir.is_empty() {
@@ -119,6 +167,14 @@ impl GoslingAcpAgent {
         &self,
         req: AddSessionWorkingDirRequest,
     ) -> Result<SessionWorkingDirsResponse, agent_client_protocol::Error> {
+        self.with_idle_session_edit(&req.session_id, self.add_session_working_dir(&req))
+            .await
+    }
+
+    async fn add_session_working_dir(
+        &self,
+        req: &AddSessionWorkingDirRequest,
+    ) -> Result<SessionWorkingDirsResponse, agent_client_protocol::Error> {
         let working_dir = req.working_dir.trim().to_string();
         if working_dir.is_empty() {
             return Err(agent_client_protocol::Error::invalid_params()
@@ -209,6 +265,14 @@ impl GoslingAcpAgent {
         &self,
         req: RemoveSessionWorkingDirRequest,
     ) -> Result<SessionWorkingDirsResponse, agent_client_protocol::Error> {
+        self.with_idle_session_edit(&req.session_id, self.remove_session_working_dir(&req))
+            .await
+    }
+
+    async fn remove_session_working_dir(
+        &self,
+        req: &RemoveSessionWorkingDirRequest,
+    ) -> Result<SessionWorkingDirsResponse, agent_client_protocol::Error> {
         let working_dir = req.working_dir.trim().to_string();
         if working_dir.is_empty() {
             return Err(agent_client_protocol::Error::invalid_params()
@@ -271,6 +335,17 @@ impl GoslingAcpAgent {
     pub(super) async fn on_set_session_working_dir_restriction(
         &self,
         req: SetSessionWorkingDirRestrictionRequest,
+    ) -> Result<EmptyResponse, agent_client_protocol::Error> {
+        self.with_idle_session_edit(
+            &req.session_id,
+            self.set_session_working_dir_restriction(&req),
+        )
+        .await
+    }
+
+    async fn set_session_working_dir_restriction(
+        &self,
+        req: &SetSessionWorkingDirRestrictionRequest,
     ) -> Result<EmptyResponse, agent_client_protocol::Error> {
         let session_id = &req.session_id;
         // The working-directory *set* stays pinned for workspace sessions (see the
@@ -748,21 +823,24 @@ impl GoslingAcpAgent {
             );
         }
 
-        use gosling_sdk_types::custom_requests::ConversationBoundary;
-        match req.truncate_from {
-            ConversationBoundary::MessageId(id) => {
-                self.session_manager
-                    .truncate_conversation_at_message(session_id, &id)
-                    .await
+        self.with_idle_session_edit(session_id, async {
+            use gosling_sdk_types::custom_requests::ConversationBoundary;
+            match req.truncate_from {
+                ConversationBoundary::MessageId(id) => {
+                    self.session_manager
+                        .truncate_conversation_at_message(session_id, &id)
+                        .await
+                }
+                ConversationBoundary::Timestamp(timestamp) => {
+                    self.session_manager
+                        .truncate_conversation(session_id, timestamp)
+                        .await
+                }
             }
-            ConversationBoundary::Timestamp(timestamp) => {
-                self.session_manager
-                    .truncate_conversation(session_id, timestamp)
-                    .await
-            }
-        }
-        .internal_err()?;
-        Ok(EmptyResponse {})
+            .internal_err()?;
+            Ok(EmptyResponse {})
+        })
+        .await
     }
 
     pub(super) async fn on_update_session_project(
@@ -914,6 +992,110 @@ struct NostrSessionShare {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn session_edits_respect_peer_turn_lease_and_release_after_success() {
+        use crate::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
+        use gosling_sdk_types::custom_requests::ConversationBoundary;
+
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let server = AcpServer::new(AcpServerFactoryConfig {
+            builtins: vec![],
+            state_dir: temp.path().join("state"),
+            data_dir: data.clone(),
+            platform_data_dir: data.clone(),
+            config_dir: temp.path().join("config"),
+            gosling_platform: GoslingPlatform::GoslingCli,
+            additional_source_roots: vec![],
+            shell_runtime: Default::default(),
+        });
+        let agent = server.create_agent().await.unwrap();
+        let manager = &agent.session_manager;
+        let session = manager
+            .create_session(
+                temp.path().to_path_buf(),
+                "editing".into(),
+                SessionType::User,
+                GoslingMode::default(),
+            )
+            .await
+            .unwrap();
+        manager
+            .add_message(&session.id, &Message::user().with_text("Keep this"))
+            .await
+            .unwrap();
+        let snapshot = crate::session::handoff::SessionHandoffBuilder::new(manager)
+            .build(
+                &session.id,
+                "other",
+                "model",
+                128_000,
+                crate::providers::base::ProviderCapabilities::gosling_managed(),
+                SessionHandoffTriggerDto::SessionFork,
+            )
+            .await
+            .unwrap();
+        let restrict = || {
+            agent.on_set_session_working_dir_restriction(SetSessionWorkingDirRestrictionRequest {
+                session_id: session.id.clone(),
+                restrict: !session.restrict_tools_to_working_dirs,
+            })
+        };
+        let peer = SessionManager::new(data);
+        let lease = peer
+            .acquire_session_turn_lease(&session.id, None)
+            .await
+            .unwrap();
+        assert!(restrict().await.is_err());
+        assert!(agent
+            .on_truncate_session_conversation(TruncateSessionConversationRequest {
+                session_id: session.id.clone(),
+                truncate_from: ConversationBoundary::Timestamp(0),
+            })
+            .await
+            .is_err());
+        assert!(manager
+            .create_handoff_session(
+                &session.id,
+                "target".into(),
+                "other".into(),
+                gosling_providers::model::ModelConfig::new("model"),
+                snapshot.clone()
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("active turn"));
+        let unchanged = manager.get_session(&session.id, false).await.unwrap();
+        assert_eq!(unchanged.message_count, 1);
+        assert_eq!(
+            unchanged.restrict_tools_to_working_dirs,
+            session.restrict_tools_to_working_dirs
+        );
+
+        lease.release().await.unwrap();
+        restrict().await.unwrap();
+        assert!(manager
+            .create_handoff_session(
+                &session.id,
+                "target".into(),
+                "other".into(),
+                gosling_providers::model::ModelConfig::new("model"),
+                snapshot
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("session changed"));
+        peer.acquire_session_turn_lease(&session.id, None)
+            .await
+            .unwrap()
+            .release()
+            .await
+            .unwrap();
+        server.shutdown().await;
+    }
 
     #[test]
     fn workspace_session_folder_policy_replacement_remains_blocked() {

@@ -63,10 +63,10 @@ gosling serve --host 127.0.0.1 --port 3284 --platform desktop --tls
 ```
 
 At startup, the server prints `GOSLINGD_CERT_FINGERPRINT=...`. The variable name is retained in the
-log format for compatibility even though the `goslingd` executable no longer exists. Copy that
-fingerprint if you want Desktop to pin the exact certificate. If no fingerprint is configured,
-Desktop trusts the first certificate it sees for that external HTTPS backend and pins it for the
-life of the backend registration (TOFU).
+log format for compatibility even though the `goslingd` executable no longer exists. For a
+self-signed certificate, copy the SHA-256 fingerprint from the server console into Desktop's
+**Certificate Fingerprint** field. Desktop checks the pin for that HTTPS host and port.
+Without a pin, Desktop requires a certificate trusted by the platform.
 
 ## Verify the listener
 
@@ -99,7 +99,7 @@ Open **Settings → External Backend (ACP)** and set:
 | **Use external backend** | Enabled |
 | **Backend Base URL** | `http://127.0.0.1:3284` or the matching `https://` URL |
 | **Secret Key** | The server's `GOSLING_SERVER__SECRET_KEY` value |
-| **Certificate Fingerprint** | Optional; HTTPS only |
+| **Certificate Fingerprint** | Required for a self-signed certificate the platform does not trust. HTTPS only. |
 
 Enter the base URL before `/acp`, without query parameters or a fragment. The secret is held only
 for the current app launch and is intentionally not persisted, so enter it again after restarting
@@ -121,8 +121,8 @@ omitted still points to port `3000`, while `gosling serve` now defaults to `3284
 - **Unauthorized or unreachable:** confirm the base URL, protocol, port, and shared secret. Desktop
   sends the secret to `/status` in the `X-Secret-Key` header and offers it as the ACP connection
   token through the `gosling.token.<secret>` WebSocket subprotocol. It never puts the secret in a URL.
-- **Certificate error:** configure the startup fingerprint, or remove an obsolete fingerprint and
-  allow a new trust-on-first-use registration. Fingerprints require an `https://` base URL.
+- If the certificate check fails, verify the host, port and `https://` base URL. After a planned
+  certificate change, confirm the new fingerprint at the server console before replacing the pin.
 - **Existing windows use the old backend:** open a new chat window or restart Desktop.
 - **Custom web origin is blocked:** pass each exact origin with `--allowed-origin`; do not use a
   wildcard.

@@ -58,10 +58,11 @@ impl ReviewWorkerPool {
         }
         cmd.arg("--max-turns").arg(max_turns.to_string());
 
-        let mut child = cmd.spawn().with_context(|| format!("spawn {label}"))?;
-        let mut stdin = child.stdin.take().expect("worker stdin is piped");
-        let stdout = child.stdout.take().expect("worker stdout is piped");
-        let stderr = child.stderr.take().expect("worker stderr is piped");
+        let (mut child, _group) =
+            gosling::subprocess::spawn_supervised(cmd).with_context(|| format!("spawn {label}"))?;
+        let mut stdin = child.stdin().take().expect("worker stdin is piped");
+        let stdout = child.stdout().take().expect("worker stdout is piped");
+        let stderr = child.stderr().take().expect("worker stderr is piped");
         let result = tokio::time::timeout(WORKER_TIMEOUT, async {
             let send_prompt = async move {
                 match stdin.write_all(prompt.as_bytes()).await {
@@ -86,11 +87,11 @@ impl ReviewWorkerPool {
         match result {
             Ok(Ok(output)) => Ok(output),
             Ok(Err(error)) => {
-                let _ = child.kill().await;
+                let _ = Box::into_pin(child.kill()).await;
                 Err(error)
             }
             Err(_) => {
-                let _ = child.kill().await;
+                let _ = Box::into_pin(child.kill()).await;
                 bail!(
                     "{label} exceeded its {} second deadline",
                     WORKER_TIMEOUT.as_secs()
@@ -123,8 +124,7 @@ fn worker_command(gosling_bin: &Path, repository_root: &Path) -> Command {
         .current_dir(repository_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     cmd
 }
 

@@ -47,10 +47,32 @@ describe('Git IPC', () => {
       'safe.bareRepository=explicit',
       '-c',
       'core.fsmonitor=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'protocol.ext.allow=never',
       '-C',
       '/repo',
       'status',
       '--short',
+    ]);
+  });
+
+  it('disables hooks, fsmonitor and external transports for worktree discovery and switching', async () => {
+    const handle = vi.fn();
+    registerGitIpcHandlers({ handle }, vi.fn().mockResolvedValue('/approved'));
+    vi.mocked(execFile).mockImplementation((_file, _args, _options, callback) => {
+      callback!(null, '', '');
+      return {} as ReturnType<typeof execFile>;
+    });
+    const handlers = new Map(handle.mock.calls.map(([channel, callback]) => [channel, callback]));
+    const event = { sender: { id: 7 } };
+    await handlers.get(desktopCommandChannels.listGitWorktreeDirs)(event, '/repo');
+    await handlers.get(desktopCommandChannels.switchGitBranch)(event, '/repo', 'main');
+    expect(vi.mocked(execFile).mock.calls.map((call) => call[1])).toEqual([
+      gitArgs('/approved', ['worktree', 'list', '--porcelain']),
+      gitArgs('/approved', ['check-ref-format', '--branch', 'main']),
+      gitArgs('/approved', ['switch', '--', 'main']),
     ]);
   });
 

@@ -1094,6 +1094,43 @@ async fn restore_refuses_when_latest_revision_was_never_applied_to_the_file() {
         after_first,
         "the file must be left exactly as found"
     );
+
+    let mut reapply = RestoreOutputRevisionRequest {
+        session_id: fixture.session.id.clone(),
+        path: fixture.path.to_string_lossy().into(),
+        version: 2,
+        expected_current_hash: "stale".into(),
+    };
+    assert!(fixture
+        .manager
+        .restore_output_revision(reapply.clone())
+        .await
+        .is_err());
+    assert_eq!(fixture.history().await.len(), 2);
+
+    reapply.expected_current_hash = fixture.get(2).await.current_hash.unwrap();
+    fixture
+        .manager
+        .restore_output_revision(reapply)
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&fixture.path)
+        .unwrap()
+        .starts_with("Updated"));
+
+    fixture
+        .manager
+        .restore_output_revision(RestoreOutputRevisionRequest {
+            session_id: fixture.session.id.clone(),
+            path: fixture.path.to_string_lossy().into(),
+            version: 1,
+            expected_current_hash: fixture.get(1).await.current_hash.unwrap(),
+        })
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&fixture.path)
+        .unwrap()
+        .starts_with("Original"));
 }
 
 #[tokio::test]

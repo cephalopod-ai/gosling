@@ -25,6 +25,7 @@ use super::base::{
 };
 use super::utils::filter_extensions_from_system_prompt;
 use crate::action_required_manager::{ActionRequiredManager, ElicitationOutcome};
+use crate::agents::mcp_client::ExtensionProcessGroup;
 use crate::config::paths::Paths;
 use crate::config::permission::PermissionLevel;
 use crate::config::search_path::SearchPaths;
@@ -32,10 +33,13 @@ use crate::config::{Config, ExtensionConfig, GoslingMode, PermissionManager};
 use crate::conversation::message::{Message, MessageContent};
 use crate::permission::permission_confirmation::PrincipalType;
 use crate::permission::{Permission, PermissionConfirmation};
-use crate::subprocess::configure_subprocess;
+use gosling_providers::http_status::MAX_JSON_RESPONSE_BYTES;
 use gosling_providers::model::ModelConfig;
 
-use super::cli_common::{error_from_event, error_from_message, extract_usage_tokens};
+use super::cli_common::{
+    error_from_event, error_from_message, extract_usage_tokens, read_stderr_tail, spawn_cli,
+    CLI_PROBE_TIMEOUT,
+};
 
 const CLAUDE_CODE_PROVIDER_NAME: &str = "claude-code";
 pub const CLAUDE_CODE_DEFAULT_MODEL: &str = "default";
@@ -516,7 +520,8 @@ enum StreamInput {
 }
 
 struct CliProcess {
-    child: tokio::process::Child,
+    child: Box<dyn process_wrap::tokio::ChildWrapper>,
+    _process_group: ExtensionProcessGroup,
     stdin: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
     reader: BufReader<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
     /// Holds a stdout line whose read was dropped part-way; see `next_line`.
@@ -578,12 +583,7 @@ impl CliProcess {
     /// Cancel-safe: a read dropped part-way leaves its bytes in `line_buf`
     /// for the next call, so a stream can race stdout against other input.
     async fn next_line(&mut self) -> std::io::Result<Option<String>> {
-        let read = self.reader.read_until(b'\n', &mut self.line_buf).await?;
-        if read == 0 && self.line_buf.is_empty() {
-            return Ok(None);
-        }
-        let line = std::mem::take(&mut self.line_buf);
-        Ok(Some(String::from_utf8_lossy(&line).into_owned()))
+        read_cli_line(&mut self.reader, &mut self.line_buf).await
     }
 
     async fn write_line(&mut self, line: &str) -> std::io::Result<()> {
@@ -859,7 +859,6 @@ impl ClaudeCodeProvider {
 
     fn build_stream_json_command(&self) -> Command {
         let mut cmd = Command::new(&self.command);
-        configure_subprocess(&mut cmd);
         cmd.current_dir(&self.working_dir);
         // Allow gosling to run inside a Claude Code session.
         cmd.env_remove("CLAUDECODE");
@@ -925,7 +924,7 @@ impl ClaudeCodeProvider {
             .unwrap_or_else(|| Config::global().effective_gosling_mode());
         let control_protocol_enabled = Self::apply_permission_flags(&mut cmd, gosling_mode);
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let (mut child, process_group) = spawn_cli(cmd).map_err(|e| {
             ProviderError::RequestFailed(format!(
                 "Failed to spawn Claude CLI command '{:?}': {}.",
                 self.command, e
@@ -933,43 +932,26 @@ impl ClaudeCodeProvider {
         })?;
 
         let stdin = child
-            .stdin
+            .stdin()
             .take()
             .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdin".to_string()))?;
         let stdout = child
-            .stdout
+            .stdout()
             .take()
             .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdout".to_string()))?;
 
-        let stderr = child.stderr.take();
+        let stderr = child
+            .stderr()
+            .take()
+            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stderr".to_string()))?;
         let stderr_handle = tokio::spawn(async move {
-            // The CLI child persists across turns, so an unbounded
-            // read_to_string would retain every stderr byte it ever emits.
-            // Keep only a bounded tail (enough to diagnose a failure) while
-            // draining so the child never blocks on a full stderr pipe.
-            const MAX_STDERR_CAPTURE: usize = 64 * 1024;
-            let mut captured: Vec<u8> = Vec::new();
-            if let Some(mut stderr) = stderr {
-                use tokio::io::AsyncReadExt;
-                let mut chunk = [0u8; 8192];
-                loop {
-                    match stderr.read(&mut chunk).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            captured.extend_from_slice(&chunk[..n]);
-                            if captured.len() > MAX_STDERR_CAPTURE {
-                                let excess = captured.len() - MAX_STDERR_CAPTURE;
-                                captured.drain(..excess);
-                            }
-                        }
-                    }
-                }
-            }
-            String::from_utf8_lossy(&captured).into_owned()
+            String::from_utf8_lossy(&read_stderr_tail(stderr).await.unwrap_or_default())
+                .into_owned()
         });
 
         let mut process = CliProcess {
             child,
+            _process_group: process_group,
             stdin: Box::new(stdin),
             reader: BufReader::new(Box::new(stdout)),
             line_buf: Vec::new(),
@@ -1007,6 +989,30 @@ impl ClaudeCodeProvider {
     }
 }
 
+async fn read_cli_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buffer: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    use tokio::io::AsyncReadExt;
+    let remaining = (MAX_JSON_RESPONSE_BYTES + 1).saturating_sub(buffer.len());
+    let read = reader
+        .take(remaining as u64)
+        .read_until(b'\n', buffer)
+        .await?;
+    if buffer.len() > MAX_JSON_RESPONSE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Claude CLI event exceeded the byte limit",
+        ));
+    }
+    if read == 0 && buffer.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&std::mem::take(buffer)).into_owned(),
+    ))
+}
+
 async fn exchange_control(
     stdin: &mut (impl AsyncWrite + Unpin),
     reader: &mut (impl AsyncBufRead + Unpin),
@@ -1016,12 +1022,11 @@ async fn exchange_control(
     let label = body.label();
     write_control_request(stdin, request_id, body).await?;
 
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line).await {
-            Ok(0) => return Err(control_terminated(label)),
-            Ok(_) => {
+        match read_cli_line(reader, &mut buffer).await {
+            Ok(None) => return Err(control_terminated(label)),
+            Ok(Some(line)) => {
                 if let Some(response) = control_response_for(&line, request_id, label) {
                     return response;
                 }
@@ -1304,29 +1309,35 @@ impl Provider for ClaudeCodeProvider {
         // but it's unavailable during model listing.
         // See: https://code.claude.com/docs/en/cli-reference#system-prompt-flags
         let mut cmd = self.build_stream_json_command();
-        let mut child = cmd.spawn().map_err(|e| {
+        cmd.stderr(Stdio::null());
+        let (mut child, _group) = spawn_cli(cmd).map_err(|e| {
             ProviderError::RequestFailed(format!("Failed to spawn CLI for model listing: {e}"))
         })?;
 
         let mut stdin = child
-            .stdin
+            .stdin()
             .take()
             .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdin".to_string()))?;
         let stdout = child
-            .stdout
+            .stdout()
             .take()
             .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdout".to_string()))?;
 
         let mut reader = BufReader::new(stdout);
-        let response = exchange_control(
-            &mut stdin,
-            &mut reader,
-            "model_list",
-            ControlRequestBody::Initialize,
+        let response = tokio::time::timeout(
+            CLI_PROBE_TIMEOUT,
+            exchange_control(
+                &mut stdin,
+                &mut reader,
+                "model_list",
+                ControlRequestBody::Initialize,
+            ),
         )
-        .await;
-        let _ = child.kill().await;
-        let fetched = extract_model_aliases(response.ok().flatten().as_ref());
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+        let fetched = extract_model_aliases(response.as_ref());
         Ok(normalize_model_names(fetched))
     }
 
@@ -2401,6 +2412,40 @@ mod tests {
         assert_eq!(blocks, provider.last_user_content_blocks(&messages));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn model_probe_ignores_stderr_flood_and_does_not_wait_for_exit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("claude");
+        fs::write(&script, r#"#!/bin/sh
+head -c 131072 /dev/zero >&2
+read request
+echo '{"response":{"subtype":"success","request_id":"model_list","response":{"models":[{"value":"sonnet"}]}}}'
+sleep 30
+"#).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut provider = make_provider();
+        provider.command = script;
+        provider.working_dir = dir.path().to_owned();
+        let models =
+            tokio::time::timeout(Duration::from_secs(5), provider.fetch_supported_models())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(models, ["claude-sonnet-5"]);
+    }
+
+    #[tokio::test]
+    async fn claude_line_budget_includes_buffered_bytes() {
+        let mut buffer = vec![b'x'; MAX_JSON_RESPONSE_BYTES - 2];
+        let error = read_cli_line(&mut &b"abcd\n"[..], &mut buffer)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(buffer.len(), MAX_JSON_RESPONSE_BYTES + 1);
+    }
+
     fn make_test_process(canned_stdout: &str) -> (CliProcess, tokio::io::DuplexStream) {
         test_process(Box::new(std::io::Cursor::new(
             canned_stdout.as_bytes().to_vec(),
@@ -2410,14 +2455,14 @@ mod tests {
     fn test_process(
         stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> (CliProcess, tokio::io::DuplexStream) {
-        let child = tokio::process::Command::new("true")
-            .spawn()
-            .expect("failed to spawn `true`");
+        let (child, process_group) =
+            spawn_cli(tokio::process::Command::new("true")).expect("failed to spawn true");
         // Nothing reads the test stdin until the stream finishes, so the
         // buffer must hold every control response a test writes.
         let (stdin_writer, stdin_reader) = tokio::io::duplex(64 * 1024);
         let process = CliProcess {
             child,
+            _process_group: process_group,
             stdin: Box::new(stdin_writer),
             reader: BufReader::new(stdout),
             line_buf: Vec::new(),

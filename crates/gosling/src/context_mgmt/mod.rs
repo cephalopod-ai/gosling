@@ -944,8 +944,11 @@ pub async fn check_if_compaction_needed(
     };
 
     let usage = resolve_context_usage(provider, conversation, session).await?;
-    let usage_ratio = usage.current_tokens as f64 / usage.context_limit as f64;
-    Ok(usage_ratio > threshold)
+    Ok(exceeds_compaction_threshold(&usage, threshold))
+}
+
+fn exceeds_compaction_threshold(usage: &ContextUsageSnapshot, threshold: f64) -> bool {
+    usage.context_limit != 0 && usage.current_tokens as f64 / usage.context_limit as f64 > threshold
 }
 
 pub(crate) fn enabled_auto_compact_threshold(threshold_override: Option<f64>) -> Option<f64> {
@@ -1165,8 +1168,7 @@ fn compaction_plan_from_usage(
     threshold: f64,
     reduction_override: Option<f64>,
 ) -> Result<Option<AutoCompactionCheck>> {
-    let usage_ratio = usage.current_tokens as f64 / usage.context_limit as f64;
-    if usage_ratio <= threshold {
+    if !exceeds_compaction_threshold(&usage, threshold) {
         return Ok(Some(AutoCompactionCheck { usage, plan: None }));
     }
 
@@ -3080,6 +3082,25 @@ mod tests {
                 tokens_to_remove: Some(220),
             })
         );
+    }
+
+    #[test]
+    fn unknown_limit_never_requests_compaction() {
+        for (limit, current, expected) in
+            [(0, 0, false), (0, 10, false), (10, 8, false), (10, 9, true)]
+        {
+            let usage = ContextUsageSnapshot {
+                context_limit: limit,
+                current_tokens: current,
+                last_request_tokens: None,
+                estimated_tokens: current,
+            };
+            assert_eq!(exceeds_compaction_threshold(&usage, 0.8), expected);
+            let check = compaction_plan_from_usage(usage, 0.8, Some(0.2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(check.plan.is_some(), expected);
+        }
     }
 
     async fn check_compaction_scenario(

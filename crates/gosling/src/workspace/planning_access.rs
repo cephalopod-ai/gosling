@@ -634,11 +634,12 @@ fn protected_prefixes(root: &Path, protected: &[PathBuf]) -> (bool, Vec<PathBuf>
         .iter()
         .filter_map(|path| {
             let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            let relative = path.strip_prefix(root).ok()?;
-            if relative.as_os_str().is_empty() {
+            if root.starts_with(&path) {
                 protect_all = true;
-                None
-            } else if relative
+                return None;
+            }
+            let relative = path.strip_prefix(root).ok()?;
+            if relative
                 .components()
                 .all(|component| matches!(component, std::path::Component::Normal(_)))
             {
@@ -1851,6 +1852,40 @@ mod tests {
             .truncation_reasons
             .contains(&TruncationReason::OutputLimit));
         assert!(serde_json::to_vec(&result).unwrap().len() <= MAX_RESPONSE_BYTES);
+    }
+
+    #[test]
+    fn protected_directories_and_their_descendants_cannot_be_read_as_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let protected = dir.path().join("gosling-data");
+        let child = protected.join("sessions/active");
+        let sibling = dir.path().join("gosling-data-backup");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir(&sibling).unwrap();
+        for root in [&protected, &child, &sibling] {
+            fs::write(root.join("data.txt"), "text").unwrap();
+        }
+        let scope =
+            WorkspaceReadScope::from_paths(vec![child, protected.clone(), sibling], &[protected])
+                .unwrap();
+        let cancel = CancellationToken::new();
+        for id in ["primary", "additional_0"] {
+            let mut request = read_request("data.txt");
+            request.root_id = id.to_string();
+            assert!(matches!(
+                scope.read_text(request, &cancel),
+                Err(WorkspaceAccessError::SecretPath)
+            ));
+            let mut tree = tree_request("", 1);
+            tree.root_id = id.to_string();
+            assert!(matches!(
+                scope.tree(tree, &cancel),
+                Err(WorkspaceAccessError::SecretPath)
+            ));
+        }
+        let mut request = read_request("data.txt");
+        request.root_id = "additional_1".to_string();
+        assert!(scope.read_text(request, &cancel).is_ok());
     }
 
     #[test]

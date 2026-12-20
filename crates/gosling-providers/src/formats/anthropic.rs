@@ -8,7 +8,7 @@ use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::thinking::ThinkingEffort;
 use anyhow::{anyhow, Result};
-use rmcp::model::{object, CallToolRequestParams, ErrorCode, ErrorData, JsonObject, Role, Tool};
+use rmcp::model::{ErrorCode, ErrorData, JsonObject, Role, Tool};
 use rmcp::object as json_object;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -479,9 +479,10 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
                     .get(INPUT_FIELD)
                     .ok_or_else(|| anyhow!("Missing tool_use input"))?;
 
-                let tool_call =
-                    CallToolRequestParams::new(name).with_arguments(object(input.clone()));
-                message = message.with_tool_request(id, Ok(tool_call));
+                message = message.with_tool_request(
+                    id,
+                    crate::json::tool_call_with_arguments(name, input.clone()),
+                );
             }
             Some(THINKING_TYPE) => {
                 let thinking = block
@@ -929,12 +930,12 @@ where
                                 }
                             };
 
-                            let tool_call = CallToolRequestParams::new(name).with_arguments(object(parsed_args));
+                            let tool_call = crate::json::tool_call_with_arguments(name, parsed_args);
 
                             let mut message = Message::new(
                                 rmcp::model::Role::Assistant,
                                 chrono::Utc::now().timestamp(),
-                                vec![MessageContent::tool_request(tool_id, Ok(tool_call))],
+                                vec![MessageContent::tool_request(tool_id, tool_call)],
                             );
                             message.id = message_id.clone();
                             yield (Some(message), None);
@@ -1058,6 +1059,7 @@ mod tests {
     use super::*;
     use crate::conversation::message::Message;
     use crate::model::ModelConfig;
+    use rmcp::model::CallToolRequestParams;
     use rmcp::object;
     use serde_json::json;
 
@@ -1131,6 +1133,30 @@ mod tests {
         assert_eq!(usage.cache_write_input_tokens, Some(12));
 
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_object_tool_arguments_are_rejected() {
+        for input in [json!([]), json!(true), json!(null), json!(42), json!("bad")] {
+            let response =
+                json!({"content":[{"type":"tool_use","id":"call1","name":"read","input":input}]});
+            let message = response_to_message(&response).unwrap();
+            let MessageContent::ToolRequest(request) = &message.content[0] else {
+                panic!("missing tool request")
+            };
+            assert_eq!(request.id, "call1");
+            assert_eq!(
+                request.tool_call.as_ref().unwrap_err().code,
+                ErrorCode::INVALID_PARAMS
+            );
+        }
+
+        let parts = collect_stream(r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call1","name":"read","input":{}}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"[]"}}
+data: {"type":"content_block_stop","index":0}
+data: {"type":"message_stop"}"#).await;
+        assert!(parts.tool_calls.is_empty());
+        assert_eq!(parts.tool_errors.len(), 1);
     }
 
     #[test]

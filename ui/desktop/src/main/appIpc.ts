@@ -287,6 +287,11 @@ export function registerAppIpcHandlers(
     async (event, directoryPath: string) => {
       try {
         const resolvedPath = await assertRendererFileAccess(event.sender.id, directoryPath);
+        if (
+          !(await fs.promises.lstat(resolvedPath)).isDirectory() ||
+          /\.(?:app|bundle|plugin|prefPane|workflow|service)$/i.test(resolvedPath)
+        )
+          return false;
         const errorMessage = await shell.openPath(resolvedPath);
         return errorMessage === '';
       } catch (error) {

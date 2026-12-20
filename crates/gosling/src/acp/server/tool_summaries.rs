@@ -96,7 +96,7 @@ impl GoslingAcpAgent {
         let session_manager = self.session_manager.clone();
 
         let first_id = first_id.clone();
-        tokio::spawn(async move {
+        let summarize = async move {
             let provider = match agent.provider().await {
                 Ok(p) => p,
                 Err(e) => {
@@ -223,6 +223,7 @@ impl GoslingAcpAgent {
                     .meta(meta),
                 ),
             ));
-        });
+        };
+        tokio::spawn(Paths::scope(self.runtime_paths.clone(), summarize));
     }
 }

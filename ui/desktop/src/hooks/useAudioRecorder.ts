@@ -65,7 +65,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderOptions) => {
-  const [isRecording, setIsRecording] = useState(false);
+  const [recordingState, setRecordingState] = useState<'idle' | 'starting' | 'recording'>('idle');
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isEnabled, setIsEnabled] = useState(false);
   const [provider, setProvider] = useState<DictationProvider | null>(null);
@@ -74,6 +74,8 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const recordingRef = useRef<symbol | null>(null);
+  const mounted = useRef(false);
 
   // VAD state (all refs to avoid re-render/stale closure issues)
   const samplesRef = useRef<Float32Array[]>([]);
@@ -123,11 +125,11 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
       const wav = new Blob([encodeWav(samples, SAMPLE_RATE)], { type: 'audio/wav' });
       const base64 = await blobToBase64(wav);
       const text = await transcribeDictation(base64, 'audio/wav', prov);
-      if (text) {
+      if (text && mounted.current) {
         onTranscriptionRef.current(text);
       }
     } catch (error) {
-      onErrorRef.current(errorMessage(error));
+      if (mounted.current) onErrorRef.current(errorMessage(error));
     } finally {
       pendingTranscriptions.current--;
       if (pendingTranscriptions.current === 0) setIsTranscribing(false);
@@ -179,6 +181,14 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
     }
   }, []);
 
+  const releaseRecording = useCallback(() => {
+    recordingRef.current = null;
+    audioContextRef.current?.close();
+    audioContextRef.current = null;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }, []);
+
   const stopRecording = useCallback(() => {
     if (isSpeakingRef.current && samplesRef.current.length > 0) {
       flushRef.current();
@@ -186,12 +196,9 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
     isSpeakingRef.current = false;
     silenceStartRef.current = 0;
 
-    audioContextRef.current?.close();
-    audioContextRef.current = null;
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    setIsRecording(false);
-  }, []);
+    releaseRecording();
+    setRecordingState('idle');
+  }, [releaseRecording]);
 
   const startRecording = useCallback(async () => {
     if (!isEnabled) {
@@ -199,8 +206,13 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
       return;
     }
 
+    if (recordingRef.current) return;
+    const recording = Symbol();
+    recordingRef.current = recording;
+    setRecordingState('starting');
     try {
       const preferredMic = await read('voice_dictation_preferred_mic', false);
+      if (recordingRef.current !== recording) return;
 
       const audioConstraints: MediaTrackConstraints = {
         echoCancellation: true,
@@ -215,6 +227,7 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       } catch (e) {
+        if (recordingRef.current !== recording) return;
         if (
           preferredMic &&
           e instanceof DOMException &&
@@ -226,17 +239,24 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
           throw e;
         }
       }
+      if (recordingRef.current !== recording) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
       audioContextRef.current = ctx;
 
       await ctx.audioWorklet.addModule(WORKLET_URL);
+      if (recordingRef.current !== recording) return;
 
       const source = ctx.createMediaStreamSource(stream);
       const worklet = new AudioWorkletNode(ctx, 'audio-capture');
 
-      worklet.port.onmessage = (e: MessageEvent<Float32Array>) => handleSamples(e.data);
+      worklet.port.onmessage = (e: MessageEvent<Float32Array>) => {
+        if (recordingRef.current === recording) handleSamples(e.data);
+      };
 
       // Connect through silent gain to keep worklet processing alive
       const silence = ctx.createGain();
@@ -245,24 +265,27 @@ export const useAudioRecorder = ({ onTranscription, onError }: UseAudioRecorderO
       worklet.connect(silence);
       silence.connect(ctx.destination);
 
-      setIsRecording(true);
+      setRecordingState('recording');
     } catch (error) {
+      if (recordingRef.current !== recording) return;
       stopRecording();
       onError(errorMessage(error));
     }
   }, [isEnabled, onError, handleSamples, stopRecording, read]);
 
   useEffect(() => {
+    mounted.current = true;
     return () => {
-      audioContextRef.current?.close();
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      mounted.current = false;
+      releaseRecording();
     };
-  }, []);
+  }, [releaseRecording]);
 
   return {
     isEnabled,
     dictationProvider: provider,
-    isRecording,
+    isStarting: recordingState === 'starting',
+    isRecording: recordingState === 'recording',
     isTranscribing,
     startRecording,
     stopRecording,

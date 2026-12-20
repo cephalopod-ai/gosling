@@ -382,36 +382,53 @@ impl OAuthFlow {
 
         let actual_port = listener.local_addr()?.port();
 
-        let server_handle = tokio::spawn(async move {
-            let server = axum::serve(listener, app);
-            server.await.unwrap();
-        });
-
         let actual_redirect_url = format!("http://localhost:{}", actual_port);
 
-        // Open the browser which will redirect with the code to the server
         let authorization_url = self.get_authorization_url_with_redirect(&actual_redirect_url);
-        if webbrowser::open(&authorization_url).is_err() {
-            println!(
-                "Please open this URL in your browser:\n{}",
-                authorization_url
-            );
-        }
-
-        // Wait for the authorization code with a timeout
-        let code = tokio::time::timeout(
-            std::time::Duration::from_secs(60), // 1 minute timeout
+        // Text-mode browsers can block until exit. Keep polling the callback
+        // while the launcher runs, including on single-threaded runtimes.
+        let mut callback = std::pin::pin!(wait_for_callback(
+            listener,
+            app,
             rx,
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("Authentication timed out"))??;
-
-        // Stop the server
-        server_handle.abort();
+            std::time::Duration::from_secs(60)
+        ));
+        let launch_url = authorization_url.clone();
+        let browser =
+            tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+                webbrowser::open(&launch_url)
+            }));
+        let code = tokio::select! {
+            result = &mut callback => result?,
+            opened = browser => {
+                if !matches!(opened, Ok(Ok(()))) {
+                    println!("Please open this URL in your browser:\n{}", authorization_url);
+                }
+                callback.await?
+            }
+        };
 
         // Exchange the code for a token using the actual redirect URL
         self.exchange_code_for_token_with_redirect(&code, &actual_redirect_url)
             .await
+    }
+}
+
+async fn wait_for_callback(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    rx: oneshot::Receiver<String>,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    // Poll the listener in the caller so cancelling authentication also releases its port.
+    tokio::select! {
+        result = axum::serve(listener, app) => {
+            result?;
+            anyhow::bail!("OAuth callback server stopped before authentication")
+        }
+        result = tokio::time::timeout(timeout, rx) => {
+            Ok(result.map_err(|_| anyhow::anyhow!("Authentication timed out"))??)
+        }
     }
 }
 
@@ -512,6 +529,41 @@ mod tests {
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
     };
+
+    #[tokio::test]
+    async fn callback_listener_drops_on_timeout_cancellation_and_success() -> Result<()> {
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (_sender, rx) = oneshot::channel();
+        let error = wait_for_callback(listener, Router::new(), rx, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+
+        let listener = TcpListener::bind(addr).await?;
+        let (_sender, rx) = oneshot::channel();
+        let mut callback = Box::pin(wait_for_callback(
+            listener,
+            Router::new(),
+            rx,
+            Duration::from_secs(60),
+        ));
+        assert!(futures::poll!(callback.as_mut()).is_pending());
+        drop(callback);
+
+        let listener = TcpListener::bind(addr).await?;
+        let (sender, rx) = oneshot::channel();
+        sender.send("code".to_owned()).unwrap();
+        assert_eq!(
+            wait_for_callback(listener, Router::new(), rx, Duration::from_secs(60)).await?,
+            "code"
+        );
+        drop(TcpListener::bind(addr).await?);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_get_workspace_endpoints() -> Result<()> {

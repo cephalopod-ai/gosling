@@ -4,8 +4,6 @@ import { TextInput } from "@inkjs/ui";
 import type {
   GoslingClient,
   GoslingExtension,
-  GoslingExtensionEntry,
-  McpServerStdio,
 } from "@repo-makeover/gosling-sdk";
 import {
   CRANBERRY,
@@ -17,72 +15,16 @@ import {
 } from "./colors.js";
 import { Spinner, SPINNER_FRAMES } from "./components/Spinner.js";
 import { ErrorScreen } from "./components/ErrorScreen.js";
+import { centeredListStart, truncateTerminalText } from "./utils.js";
 
 type ExtEntry = {
   enabled: boolean;
-  type: string;
   name: string;
-  description: string;
-  [key: string]: unknown;
+  extension: GoslingExtension;
 };
 
-function entryToExtEntry(entry: GoslingExtensionEntry): ExtEntry | null {
-  const ext = entry.extension;
-  if (ext.type !== "mcp") {
-    return {
-      enabled: entry.enabled,
-      type: ext.type,
-      name: ext.name,
-      description: ext.description ?? "",
-      display_name: ext.display_name ?? null,
-      timeout: "timeout" in ext ? (ext.timeout ?? null) : null,
-      bundled: ext.bundled ?? null,
-    };
-  }
-  const server = ext.server;
-  if ("type" in server && server.type === "sse") return null;
-  const common = {
-    enabled: entry.enabled,
-    description: ext.description ?? "",
-    env_keys: ext.envKeys ?? [],
-    timeout: ext.timeout ?? null,
-    bundled: ext.bundled ?? null,
-  };
-  if ("type" in server && server.type === "http") {
-    return {
-      ...common,
-      type: "streamable_http",
-      name: server.name,
-      uri: server.url,
-      headers: Object.fromEntries(
-        (server.headers ?? []).map((h) => [h.name, h.value]),
-      ),
-      socket: ext.socket ?? null,
-    };
-  }
-  const stdio = server as McpServerStdio;
-  return {
-    ...common,
-    type: "stdio",
-    name: stdio.name,
-    cmd: stdio.command,
-    args: stdio.args,
-  };
-}
-
-function toGoslingExtension(e: ExtEntry): GoslingExtension {
-  if (e.type === "streamable_http") {
-    return {
-      type: "mcp",
-      server: { type: "http", name: e.name, url: String(e.uri ?? ""), headers: [] },
-      description: e.description || undefined,
-    };
-  }
-  return {
-    type: "mcp",
-    server: { name: e.name, command: String(e.cmd ?? ""), args: (e.args as string[]) ?? [], env: [] },
-    description: e.description || undefined,
-  };
+function extensionName(extension: GoslingExtension): string {
+  return extension.type === "mcp" ? extension.server.name : extension.name;
 }
 
 type AddType = "stdio" | "streamable_http";
@@ -113,24 +55,15 @@ function buildConfig(
   value: string,
   name: string,
   description: string,
-): ExtEntry {
-  if (addType === "stdio") {
-    const parts = value.trim().split(/\s+/);
-    return {
-      type: "stdio",
-      enabled: true,
-      name,
-      description,
-      cmd: parts[0] ?? "",
-      args: parts.slice(1),
-    };
-  }
+): GoslingExtension {
+  const [command, ...args] = value.trim().split(/\s+/);
   return {
-    type: "streamable_http",
-    enabled: true,
-    name,
-    description,
-    uri: value.trim(),
+    type: "mcp",
+    description: description || undefined,
+    server:
+      addType === "stdio"
+        ? { name, command, args, env: [] }
+        : { type: "http", name, url: value.trim(), headers: [] },
   };
 }
 
@@ -178,19 +111,20 @@ export default function ExtensionsManager({
         client.gosling.sessionExtensionsList_unstable({ sessionId }),
       ]);
 
-      const allExtensions = (configResp.extensions as GoslingExtensionEntry[])
-        .map(entryToExtEntry)
-        .filter((e): e is ExtEntry => e !== null);
-      const activeNames = new Set(
-        (sessionResp.extensions as Array<{ name?: string }>).map((e) => e.name),
-      );
-
-      setEntries(
-        allExtensions.map((ext) => ({
-          ...ext,
-          enabled: activeNames.has(ext.name),
-        })),
-      );
+      const activeNames = new Set(sessionResp.extensions.map(extensionName));
+      const entries: ExtEntry[] = [];
+      for (const { extension } of configResp.extensions) {
+        if (
+          extension.type === "mcp" &&
+          "type" in extension.server &&
+          extension.server.type === "sse"
+        )
+          continue;
+        const name = extensionName(extension);
+        entries.push({ name, extension, enabled: activeNames.has(name) });
+      }
+      setEntries(entries);
+      setSelectedIdx((i) => Math.min(i, Math.max(0, entries.length - 1)));
       setWarnings(configResp.warnings ?? []);
       setPhase("list");
     } catch (e: unknown) {
@@ -229,7 +163,7 @@ export default function ExtensionsManager({
       } else {
         await client.gosling.sessionExtensionsAdd_unstable({
           sessionId,
-          extension: toGoslingExtension(sel),
+          extension: sel.extension,
         });
       }
     });
@@ -240,12 +174,12 @@ export default function ExtensionsManager({
       const config = buildConfig(addType, addValue, addName, description);
       withSaving(async () => {
         await client.gosling.configExtensionsAdd_unstable({
-          extension: toGoslingExtension(config),
+          extension: config,
           enabled: true,
         });
         await client.gosling.sessionExtensionsAdd_unstable({
           sessionId,
-          extension: toGoslingExtension(config),
+          extension: config,
         });
       });
     },
@@ -263,7 +197,7 @@ export default function ExtensionsManager({
         return;
       }
       if (key.downArrow) {
-        setSelectedIdx((i) => Math.min(i + 1, entries.length - 1));
+        setSelectedIdx((i) => Math.min(i + 1, Math.max(0, entries.length - 1)));
         return;
       }
       if (ch === " " || key.return) {
@@ -533,50 +467,53 @@ export default function ExtensionsManager({
 
   const layoutW = maxW;
   const GUTTER = 2;
-  const STATUS_W = 10;
-  const nameW = Math.max(16, Math.floor(layoutW * 0.3));
-  const descW = Math.max(8, layoutW - 2 - STATUS_W - nameW - 2 * GUTTER);
+  const STATUS_W = 8;
+  const nameW = Math.floor(layoutW * 0.3);
+  const descW = layoutW - 2 - STATUS_W - nameW - 2 * GUTTER;
 
-  const rows = Math.max(height - 9, 4);
-  const maxStart = Math.max(0, entries.length - rows);
-  const start = Math.min(
-    maxStart,
-    Math.max(0, selectedIdx - Math.floor(rows / 2)),
-  );
+  const gap = height >= 16 ? 1 : 0;
+  const listSpace = height - 3 - 6 * gap; // title, subtitle, footer and margins
+  const warningRows = Math.min(warnings.length, Math.floor(listSpace / 3));
+  const warningHeight = warningRows ? warningRows + 1 + gap : 0;
+  const available = listSpace - warningHeight;
+  const rows = entries.length > available ? available - 2 : available;
+  const start = centeredListStart(selectedIdx, entries.length, rows);
   const end = Math.min(entries.length, start + rows);
   const windowed = entries.slice(start, end);
 
   return (
     <Box flexDirection="column" width={columns} height={height} paddingX={2}>
       {/* Header */}
-      <Box marginTop={1} />
-      <Box justifyContent="center" marginBottom={1}>
+      <Box marginTop={gap} />
+      <Box justifyContent="center" marginBottom={gap}>
         <Text color={TEXT_PRIMARY} bold>
           ◆ Manage extensions ◆
         </Text>
       </Box>
-      <Box justifyContent="center" marginBottom={2}>
-        <Text color={TEXT_DIM}>
-          Toggle, add, or remove extensions for this session
+      <Box justifyContent="center" marginBottom={2 * gap}>
+        <Text color={TEXT_DIM} wrap="truncate">
+          {truncateTerminalText(
+            "Toggle, add, or remove extensions for this session",
+            columns - 4,
+          )}
         </Text>
       </Box>
 
       {/* Extension List */}
       <Box flexDirection="column" flexGrow={1} justifyContent="flex-start">
         {entries.length === 0 ? (
-          <Box
-            justifyContent="center"
-            alignItems="center"
-            height={Math.max(rows - 1, 1)}
-          >
-            <Text color={TEXT_DIM}>
-              No extensions configured — press a to add one
+          <Box justifyContent="center" alignItems="center" height={rows}>
+            <Text color={TEXT_DIM} wrap="truncate">
+              {truncateTerminalText(
+                "No extensions configured — press a to add one",
+                layoutW,
+              )}
             </Text>
           </Box>
         ) : (
           <>
             {start > 0 && (
-              <Box justifyContent="center" marginBottom={1}>
+              <Box justifyContent="center">
                 <Text color={TEXT_DIM}>▲ {start} more above</Text>
               </Box>
             )}
@@ -586,7 +523,10 @@ export default function ExtensionsManager({
                   const globalIdx = start + i;
                   const active = globalIdx === selectedIdx;
                   return (
-                    <Box key={`${ext.type}:${ext.name}`} width={layoutW}>
+                    <Box
+                      key={`${ext.extension.type}:${ext.name}`}
+                      width={layoutW}
+                    >
                       <Text color={active ? GOLD : TEXT_DIM}>
                         {active ? "▸ " : "  "}
                       </Text>
@@ -596,7 +536,7 @@ export default function ExtensionsManager({
                           bold={active}
                           wrap="truncate"
                         >
-                          {ext.name}
+                          {truncateTerminalText(ext.name, nameW)}
                         </Text>
                       </Box>
                       <Box width={GUTTER}>
@@ -604,7 +544,10 @@ export default function ExtensionsManager({
                       </Box>
                       <Box width={descW}>
                         <Text color={TEXT_DIM} wrap="truncate">
-                          {ext.description || ""}
+                          {truncateTerminalText(
+                            ext.extension.description ?? "",
+                            descW,
+                          )}
                         </Text>
                       </Box>
                       <Box width={GUTTER}>
@@ -624,7 +567,7 @@ export default function ExtensionsManager({
               </Box>
             </Box>
             {end < entries.length && (
-              <Box justifyContent="center" marginTop={1}>
+              <Box justifyContent="center">
                 <Text color={TEXT_DIM}>
                   ▼ {entries.length - end} more below
                 </Text>
@@ -634,14 +577,19 @@ export default function ExtensionsManager({
         )}
       </Box>
 
-      {warnings.length > 0 && (
-        <Box justifyContent="center" marginTop={1}>
+      {warningRows > 0 && (
+        <Box justifyContent="center" marginTop={gap}>
           <Box width={layoutW} flexDirection="column">
-            <Text color={GOLD}>Warnings</Text>
-            {warnings.map((w, i) => (
+            <Text color={GOLD} wrap="truncate">
+              Warnings
+              {warningRows < warnings.length
+                ? ` (${warningRows} of ${warnings.length})`
+                : ""}
+            </Text>
+            {warnings.slice(0, warningRows).map((w, i) => (
               <Box key={i} width={layoutW}>
                 <Text color={TEXT_DIM} wrap="truncate">
-                  • {w}
+                  • {truncateTerminalText(w, layoutW - 2)}
                 </Text>
               </Box>
             ))}
@@ -650,8 +598,12 @@ export default function ExtensionsManager({
       )}
 
       {/* Footer */}
-      <Box justifyContent="center" marginTop={2}>
-        <Text color={TEXT_DIM}>space/enter toggle · a add · esc back</Text>
+      <Box justifyContent="center" marginTop={2 * gap}>
+        <Text color={TEXT_DIM} wrap="truncate">
+          {columns < 44
+            ? "space toggle · a add · esc back"
+            : "space/enter toggle · a add · esc back"}
+        </Text>
       </Box>
     </Box>
   );

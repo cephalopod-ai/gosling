@@ -1,4 +1,6 @@
+use lru::LruCache;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 use rmcp::model::CallToolResult;
 use tokio::sync::{oneshot, Mutex};
@@ -11,9 +13,12 @@ pub(crate) enum FrontendToolResultRegistration {
     Pending(oneshot::Receiver<ToolResult<CallToolResult>>),
 }
 
-#[derive(Default)]
+// Preserve early replies and cancelled-receiver retries without allowing stray
+// result IDs to accumulate for the lifetime of an agent.
+const MAX_BUFFERED_RESULTS: usize = 128;
+
 struct FrontendToolResultState {
-    pending_results: HashMap<String, ToolResult<CallToolResult>>,
+    pending_results: LruCache<String, ToolResult<CallToolResult>>,
     pending_waiters: HashMap<String, oneshot::Sender<ToolResult<CallToolResult>>>,
 }
 
@@ -24,7 +29,10 @@ pub(crate) struct FrontendToolResultRouter {
 impl FrontendToolResultRouter {
     pub(crate) fn new() -> Self {
         Self {
-            state: Mutex::new(FrontendToolResultState::default()),
+            state: Mutex::new(FrontendToolResultState {
+                pending_results: LruCache::new(NonZeroUsize::new(MAX_BUFFERED_RESULTS).unwrap()),
+                pending_waiters: HashMap::new(),
+            }),
         }
     }
 
@@ -35,7 +43,7 @@ impl FrontendToolResultRouter {
             .pending_waiters
             .retain(|_, sender| !sender.is_closed());
 
-        if let Some(result) = state.pending_results.remove(&request_id) {
+        if let Some(result) = state.pending_results.pop(&request_id) {
             return FrontendToolResultRegistration::Ready(result);
         }
 
@@ -62,14 +70,14 @@ impl FrontendToolResultRouter {
                     request_id = %request_id,
                     "Frontend tool result receiver was dropped; storing result for a future waiter"
                 );
-                state.pending_results.insert(request_id, result);
+                state.pending_results.put(request_id, result);
             }
             return;
         }
 
         if state
             .pending_results
-            .insert(request_id.clone(), result)
+            .put(request_id.clone(), result)
             .is_some()
         {
             warn!(
@@ -148,6 +156,24 @@ mod tests {
         };
 
         assert_eq!(tool_result_text(result), "one");
+    }
+
+    #[tokio::test]
+    async fn excess_early_replies_evict_only_the_oldest_buffered_result() {
+        let router = FrontendToolResultRouter::new();
+        for id in 0..=MAX_BUFFERED_RESULTS {
+            router.deliver(id.to_string(), tool_result("early")).await;
+        }
+        assert!(matches!(
+            router.register("0".into()).await,
+            FrontendToolResultRegistration::Pending(_)
+        ));
+        for id in [1, MAX_BUFFERED_RESULTS] {
+            assert!(matches!(
+                router.register(id.to_string()).await,
+                FrontendToolResultRegistration::Ready(_)
+            ));
+        }
     }
 
     #[tokio::test]

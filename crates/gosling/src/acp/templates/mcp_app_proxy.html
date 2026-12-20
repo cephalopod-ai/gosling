@@ -117,9 +117,8 @@
 
         async function storeGuestHtml(html) {
           var proxyParams = getProxyParams();
-          // The guest CSP is computed by the server and looked up by this
-          // token. This page deliberately does not send a policy: it is the
-          // context the policy exists to bound. (SEC-GOS-002)
+          // Only the server may define the guest CSP. Return its opaque
+          // single-use token unchanged. (SEC-GOS-002)
           var response = await fetch(proxyParams.baseUrl + '/mcp-app-guest', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

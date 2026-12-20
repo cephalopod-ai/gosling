@@ -96,6 +96,94 @@ struct DeltaToolCall {
     extra: Option<serde_json::Map<String, Value>>,
 }
 
+#[derive(Default)]
+struct StreamingToolCalls {
+    calls: ToolCallData,
+    indices: HashMap<String, i32>,
+    positional: bool,
+}
+
+impl StreamingToolCalls {
+    fn merge(&mut self, deltas: &[DeltaToolCall]) -> Result<(), ProviderError> {
+        let ambiguous = || {
+            ProviderError::RequestFailed(
+                "Cannot determine which tool call a streamed argument belongs to".into(),
+            )
+        };
+        // Only use array order when the entire batch has consistently omitted
+        // indices. An indexed provider can reorder or omit calls in later batches.
+        let first = self.calls.is_empty();
+        if first {
+            self.positional = deltas.iter().all(|delta| delta.index.is_none());
+        } else if !deltas.is_empty() {
+            self.positional &= deltas.len() == self.calls.len()
+                && deltas
+                    .iter()
+                    .all(|delta| delta.index.is_none() && delta.id.is_none());
+        }
+
+        for (position, delta) in deltas.iter().enumerate() {
+            let incoming_id = delta.id.as_ref().filter(|id| !id.is_empty());
+            let known = incoming_id.and_then(|id| self.indices.get(id)).copied();
+            let index = if let Some(index) = delta.index {
+                if known.is_some_and(|existing| existing != index) {
+                    return Err(ambiguous());
+                }
+                index
+            } else if let Some(index) = known {
+                index
+            } else if first || self.positional {
+                position as i32
+            } else if incoming_id.is_some() {
+                self.calls
+                    .keys()
+                    .max()
+                    .copied()
+                    .unwrap_or(-1)
+                    .checked_add(1)
+                    .ok_or_else(ambiguous)?
+            } else if deltas.len() == 1 && self.calls.len() == 1 {
+                *self.calls.keys().next().ok_or_else(ambiguous)?
+            } else {
+                return Err(ambiguous());
+            };
+
+            if let Some((id, name, args, extra)) = self.calls.get_mut(&index) {
+                if first || incoming_id.is_some_and(|incoming| incoming != id) {
+                    return Err(ambiguous());
+                }
+                if let Some(incoming) = delta.function.name.as_ref().filter(|name| !name.is_empty())
+                {
+                    if !name.is_empty() && name != incoming {
+                        return Err(ambiguous());
+                    }
+                    name.clone_from(incoming);
+                }
+                args.push_str(&delta.function.arguments);
+                if let Some(fields) = &delta.extra {
+                    let metadata = extra.get_or_insert_with(serde_json::Map::new);
+                    for (key, value) in fields {
+                        metadata.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+            } else {
+                let id = incoming_id.ok_or_else(ambiguous)?;
+                self.indices.insert(id.clone(), index);
+                self.calls.insert(
+                    index,
+                    (
+                        id.clone(),
+                        delta.function.name.clone().unwrap_or_default(),
+                        delta.function.arguments.clone(),
+                        delta.extra.clone(),
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(untagged)]
 enum DeltaContent {
@@ -1400,19 +1488,14 @@ where
             if chunk.choices.is_empty() {
                 yield (None, usage)
             } else if chunk.choices[0].delta.tool_calls.as_ref().is_some_and(|tc| !tc.is_empty()) {
-                let mut tool_call_data: ToolCallData = HashMap::new();
+                let mut tool_calls = StreamingToolCalls::default();
                 // Some providers send lead-in text in the same chunk as the first
                 // tool-call delta, or interleave text with argument deltas.
                 let mut tool_turn_text = FilterOut::default();
                 filter_delta_text_into(chunk.choices[0].delta.content.as_ref(), &mut think_filter, &mut last_signature, &mut tool_turn_text);
 
-                if let Some(tool_calls) = &chunk.choices[0].delta.tool_calls {
-                    for (position, tool_call) in tool_calls.iter().enumerate() {
-                        if let Some(id) = &tool_call.id {
-                            let index = tool_call.index.unwrap_or(position as i32);
-                            tool_call_data.insert(index, (id.clone(), tool_call.function.name.clone().unwrap_or_default(), tool_call.function.arguments.clone(), tool_call.extra.clone()));
-                        }
-                    }
+                if let Some(deltas) = &chunk.choices[0].delta.tool_calls {
+                    tool_calls.merge(deltas)?;
                 }
 
                 let mut finish_reason = chunk.choices[0].finish_reason.clone();
@@ -1447,27 +1530,7 @@ where
                             }
                             filter_delta_text_into(tool_chunk.choices[0].delta.content.as_ref(), &mut think_filter, &mut last_signature, &mut tool_turn_text);
                             if let Some(delta_tool_calls) = &tool_chunk.choices[0].delta.tool_calls {
-                                for delta_call in delta_tool_calls {
-                                    if let Some(index) = delta_call.index {
-                                        if let Some((_, name, args, extra)) = tool_call_data.get_mut(&index) {
-                                            if name.is_empty() {
-                                                if let Some(delta_name) = &delta_call.function.name {
-                                                    *name = delta_name.clone();
-                                                }
-                                            }
-                                            args.push_str(&delta_call.function.arguments);
-                                            if extra.is_none() && delta_call.extra.is_some() {
-                                                *extra = delta_call.extra.clone();
-                                            } else if let (Some(existing), Some(new_extra)) = (extra.as_mut(), &delta_call.extra) {
-                                                for (key, value) in new_extra {
-                                                    existing.entry(key.clone()).or_insert(value.clone());
-                                                }
-                                            }
-                                        } else if let Some(id) = &delta_call.id {
-                                            tool_call_data.insert(index, (id.clone(), delta_call.function.name.clone().unwrap_or_default(), delta_call.function.arguments.clone(), delta_call.extra.clone()));
-                                        }
-                                    }
-                                }
+                                tool_calls.merge(delta_tool_calls)?;
                             }
                             finish_reason = tool_chunk.choices[0].finish_reason.clone();
                         }
@@ -1532,11 +1595,11 @@ where
                 }
                 accumulated_reasoning_content.clear();
                 yielded_reasoning_content_len = 0;
-                let mut sorted_indices: Vec<_> = tool_call_data.keys().cloned().collect();
+                let mut sorted_indices: Vec<_> = tool_calls.calls.keys().cloned().collect();
                 sorted_indices.sort();
 
                 for index in sorted_indices {
-                    if let Some((id, function_name, arguments, extra_fields)) = tool_call_data.get(&index) {
+                    if let Some((id, function_name, arguments, extra_fields)) = tool_calls.calls.get(&index) {
                         let metadata = if let Some(sig) = &last_signature {
                             let mut combined = extra_fields.clone().unwrap_or_default();
                             combined.insert(
@@ -4766,6 +4829,71 @@ data: [DONE]"#;
 
         assert_eq!(sequence, vec!["text:Checking now.", "tool:get_weather"]);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn streamed_arguments_without_an_index_complete_the_call() -> anyhow::Result<()> {
+        let lines = [
+            r#"data: {"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call1","function":{"name":"weather","arguments":"{\"city\":"}}]}}]}"#,
+            r#"data: {"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"Paris\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ];
+        let stream = tokio_stream::iter(lines.map(|line| Ok(line.to_owned())));
+        let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+        let message = messages.next().await.unwrap()?.0.unwrap();
+        let call = message.content[0]
+            .as_tool_request()
+            .unwrap()
+            .tool_call
+            .as_ref()
+            .unwrap();
+        assert_eq!(call.arguments, Some(object!({"city":"Paris"})));
+        Ok(())
+    }
+
+    #[test]
+    fn unindexed_parallel_tool_deltas_require_an_unambiguous_match() {
+        let mut calls = StreamingToolCalls::default();
+        let deltas = |value| serde_json::from_value::<Vec<DeltaToolCall>>(value).unwrap();
+        calls
+            .merge(&deltas(json!([
+                {"id":"a","function":{"name":"read"}},
+                {"id":"b","function":{"name":"write"}}
+            ])))
+            .unwrap();
+        let anonymous = deltas(json!([
+            {"function":{"arguments":"A"}}, {"function":{"arguments":"B"}}
+        ]));
+        calls.merge(&anonymous).unwrap();
+        calls
+            .merge(&deltas(json!([{"id":"b","function":{"arguments":"!"}}])))
+            .unwrap();
+        assert_eq!(calls.calls[&0].2, "A");
+        assert_eq!(calls.calls[&1].2, "B!");
+        assert!(calls
+            .merge(&deltas(json!([{"function":{"arguments":"?"}}])))
+            .is_err());
+
+        let mut indexed = StreamingToolCalls::default();
+        indexed
+            .merge(&deltas(json!([
+                {"id":"a","index":1,"function":{"name":"read"}},
+                {"id":"b","index":0,"function":{"name":"write"}}
+            ])))
+            .unwrap();
+        assert!(indexed.merge(&anonymous).is_err());
+        for conflict in [
+            json!({"id":"a", "index":0, "function":{"arguments":"?"}}),
+            json!({"id":"b", "function":{"name":"read"}}),
+        ] {
+            assert!(indexed.merge(&deltas(json!([conflict]))).is_err());
+        }
+        assert!(StreamingToolCalls::default()
+            .merge(&deltas(json!([
+                {"id":"a","index":0,"function":{"name":"read"}},
+                {"id":"b","index":0,"function":{"name":"write"}}
+            ])))
+            .is_err());
     }
 
     #[tokio::test]

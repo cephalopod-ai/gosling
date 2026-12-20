@@ -18,11 +18,7 @@ pub fn is_peekaboo_installed() -> bool {
         }
     }
 
-    std::process::Command::new("which")
-        .arg("peekaboo")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    which::which("peekaboo").is_ok()
 }
 
 pub fn resolve_brew() -> Option<String> {

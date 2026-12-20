@@ -1,3 +1,22 @@
+use rmcp::model::{CallToolRequestParams, ErrorCode, ErrorData};
+
+/// MCP tools take a JSON object. Do not coerce malformed provider input to an empty call.
+pub fn tool_call_with_arguments(
+    name: String,
+    input: serde_json::Value,
+) -> Result<CallToolRequestParams, ErrorData> {
+    match input {
+        serde_json::Value::Object(arguments) => {
+            Ok(CallToolRequestParams::new(name).with_arguments(arguments))
+        }
+        _ => Err(ErrorData::new(
+            ErrorCode::INVALID_PARAMS,
+            "Tool arguments must be a JSON object",
+            None,
+        )),
+    }
+}
+
 /// Safely parse a JSON string that may contain doubly-encoded or malformed JSON.
 /// This function first attempts to parse the input string as-is. If that fails,
 /// it applies control character escaping and truncated JSON repair and tries again.

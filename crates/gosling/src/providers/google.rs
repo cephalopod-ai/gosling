@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::io;
 use tokio::pin;
 use tokio_stream::StreamExt;
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::codec::FramedRead;
 use tokio_util::io::StreamReader;
 
 pub(crate) const GOOGLE_PROVIDER_NAME: &str = "google";
@@ -199,16 +199,13 @@ impl Provider for GoogleProvider {
 
         Ok(Box::pin(try_stream! {
             let stream_reader = StreamReader::new(stream);
-            let framed = FramedRead::new(stream_reader, LinesCodec::new())
+            let framed = FramedRead::new(stream_reader, gosling_providers::http_status::provider_line_codec())
                 .map_err(anyhow::Error::from);
 
             let message_stream = response_to_streaming_message(framed);
             pin!(message_stream);
             while let Some(message) = message_stream.next().await {
-                let (message, usage) = message.map_err(|e| {
-                    e.downcast::<ProviderError>()
-                        .unwrap_or_else(ProviderError::stream_decode_error)
-                })?;
+                let (message, usage) = message.map_err(ProviderError::from_stream_error)?;
                 if message.is_some() || usage.is_some() {
                     log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
                 }

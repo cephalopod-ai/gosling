@@ -163,19 +163,12 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
   useEffect(() => {
     // Load all configuration data and providers on mount
     (async () => {
-      // Load config
-      const configResponse = await acpReadAllConfig();
-      setConfig(configResponse);
-
-      // Load providers
       try {
-        const providersData = await acpListProviderDetails();
-        providersListRef.current = providersData;
-        setProvidersList(providersData);
+        await reloadConfig();
       } catch (error) {
-        console.error('Failed to load providers:', error);
-        setProvidersList([]);
+        console.error('Failed to load configuration:', error);
       }
+      await getProviders(true);
 
       // Load extensions
       try {
@@ -200,17 +193,12 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
         };
         extensions = await pruneDeprecatedBundledExtensions(extensions, removeExtensionForSync);
         await syncBundledExtensions(extensions, addExtensionForSync);
-        // Reload extensions after sync
-        const refreshedResponse = await getConfiguredExtensions();
-        extensions = refreshedResponse.extensions;
-
-        setExtensionsList(extensions);
-        setExtensionWarnings(extensionsResponse.warnings || []);
+        await refreshExtensions();
       } catch (error) {
         console.error('Failed to load extensions:', error);
       }
     })();
-  }, []);
+  }, [getProviders, refreshExtensions, reloadConfig]);
 
   const contextValue = useMemo(() => {
     return {

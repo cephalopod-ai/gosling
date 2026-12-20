@@ -60,10 +60,10 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     |req: NewSessionRequest, responder: Responder<NewSessionResponse>| async {
                         let agent = agent.clone();
                         let cx_clone = cx.clone();
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             responder.respond_with_result(agent.on_new_session(&cx_clone, req).await)?;
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     },
                 )
@@ -72,7 +72,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     |req: LoadSessionRequest, responder: Responder<LoadSessionResponse>| async {
                         let agent = agent.clone();
                         let cx_clone = cx.clone();
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             let session_id = req.session_id.0.to_string();
                             match agent.on_load_session(&cx_clone, req).await {
                                 Ok(response) => {
@@ -88,7 +88,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                 }
                             }
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     },
                 )
@@ -97,7 +97,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     |req: PromptRequest, responder: Responder<PromptResponse>| async {
                         let agent = agent.clone();
                         let cx_clone = cx.clone();
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             match agent.on_prompt(&cx_clone, req).await {
                                 Ok(response) => {
                                     responder.respond(response)?;
@@ -107,7 +107,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                 }
                             }
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     },
                 )
@@ -124,7 +124,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     let cx = cx.clone();
                     |req: SetSessionConfigOptionRequest, responder: Responder<SetSessionConfigOptionResponse>| async move {
                         let cx_spawn = cx.clone();
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             let cx = cx_spawn;
                             let value_id = req.value.as_value_id()
                                 .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("Expected a value ID"))?
@@ -214,7 +214,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                 let agent_bg = agent.clone();
                                 let cx_bg = cx.clone();
                                 let session_id_bg = session_id.clone();
-                                tokio::spawn(async move {
+                                tokio::spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                                     let refresh_identity = refresh_job.identity;
                                     let refresh_provider_id = refresh_job.provider_id;
                                     let mut refresh_guard =
@@ -327,12 +327,12 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                         );
                                     }
                                 }
-                                });
+                                }));
                             }
 
                             debug!(target: "perf", sid = %sid, ms = t_handler.elapsed().as_millis() as u64, config_id = %config_id, "perf: set_config_option done");
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     }
                 })
@@ -342,7 +342,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     let cx = cx.clone();
                     |req: SetSessionModeRequest, responder: Responder<SetSessionModeResponse>| async move {
                         let cx_spawn = cx.clone();
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             let cx = cx_spawn;
                             let session_id = req.session_id.clone();
                             let mode_id = req.mode_id.clone();
@@ -362,7 +362,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                 }
                             }
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     }
                 })
@@ -371,13 +371,13 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     let agent = agent.clone();
                     let cx = cx.clone();
                     |req: ListSessionsRequest, responder: Responder<ListSessionsResponse>| async move {
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             match agent.on_list_sessions(req).await {
                                 Ok(response) => responder.respond(response)?,
                                 Err(e) => responder.respond_with_error(e)?,
                             }
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     }
                 })
@@ -386,10 +386,10 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     let agent = agent.clone();
                     let cx = cx.clone();
                     |req: CloseSessionRequest, responder: Responder<CloseSessionResponse>| async move {
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             responder.respond(agent.on_close_session(&req.session_id.0).await?)?;
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     }
                 })
@@ -399,10 +399,10 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     let cx = cx.clone();
                     |req: ForkSessionRequest, responder: Responder<ForkSessionResponse>| async move {
                         let cx_spawn = cx.clone();
-                        cx.spawn(async move {
+                        cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                             responder.respond_with_result(agent.on_fork_session(&cx_spawn, req).await)?;
                             Ok(())
-                        })?;
+                        }))?;
                         Ok(())
                     }
                 })
@@ -413,7 +413,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                     |message: Dispatch| async move {
                         match message {
                             Dispatch::Request(req, responder) => {
-                                cx.spawn(async move {
+                                cx.spawn(Paths::scope(agent.runtime_paths.clone(), async move {
                                     match agent.dispatch_custom_request(&req.method, req.params).await {
                                         Ok(json) => responder.respond(json)?,
                                         // `respond_with_error` debug-logs the complete error. Plan
@@ -422,7 +422,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                         Err(e) => responder.respond_with_result(Err(e))?,
                                     }
                                     Ok(())
-                                })?;
+                                }))?;
                                 Ok(())
                             }
                             Dispatch::Response(result, router) => {

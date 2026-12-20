@@ -308,16 +308,14 @@ const MarkdownContent = memo(function MarkdownContent({
   onLocalFileLink,
 }: MarkdownContentProps) {
   const intl = useIntl();
-  const [processedContent, setProcessedContent] = useState(content);
   const [pendingLink, setPendingLink] = useState<{ protocol: string; href: string } | null>(null);
 
-  useEffect(() => {
+  const processedContent = useMemo(() => {
     try {
-      const processed = normalizeLatexMathDelimiters(wrapHTMLInCodeBlock(content));
-      setProcessedContent(processed);
+      return normalizeLatexMathDelimiters(wrapHTMLInCodeBlock(content));
     } catch (error) {
       console.error('Error processing content:', error);
-      setProcessedContent(normalizeLatexMathDelimiters(content));
+      return normalizeLatexMathDelimiters(content);
     }
   }, [content]);
 

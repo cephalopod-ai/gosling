@@ -170,7 +170,12 @@ describe('Email settings', () => {
             at: '2026-11-20T14:00:00Z',
             subject: 'Hello',
             status: 'Reply ready for review',
-            draft: { recipient: 'owner@example.com', text: 'Hello there' },
+            draft: {
+              recipient: 'owner@example.com',
+              subject: 'Re: Hello',
+              text: 'Hello there',
+              digest: 'reviewed',
+            },
             localBody: null,
             localFolder: null,
             trashed: null,

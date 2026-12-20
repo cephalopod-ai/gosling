@@ -34,6 +34,12 @@ Ordinary permission inspection still applies to each call. Enabling this extensi
 chat grants the model broad session-management power, including sending work to an existing agent
 with that agent's own mode and authorized folders. This surface is not a multi-user isolation boundary.
 
+Subagents and Chat Only sessions cannot manage sessions. In Manual Approval and Smart Approval,
+sending a message or interrupting another agent requires confirmation for that call. The target
+must still have access to its saved provider and credentials. Managed messages use the configured
+subagent turn limit and synchronous delegation timeout. A missing or zero timeout gives a
+managed message 30 minutes.
+
 `start_agent` requires an Autonomous parent, refuses nested starts from subagents, and confines the
 new working directory to the parent's directory. It inherits folder policy, admitted-skill limits,
 extensions and scoped sign-ins. A different child directory that invalidates a scoped extension's

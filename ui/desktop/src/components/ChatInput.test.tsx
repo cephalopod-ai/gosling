@@ -42,8 +42,11 @@ vi.mock('../acp/providers', () => ({
   acpListProviderDetails: vi.fn(async () => []),
 }));
 const audio = vi.hoisted(() => ({
+  isStarting: false,
   isRecording: false,
   isTranscribing: false,
+  startRecording: vi.fn(),
+  stopRecording: vi.fn(),
   onTranscription: undefined as ((text: string) => void) | undefined,
 }));
 
@@ -51,11 +54,9 @@ vi.mock('../hooks/useAudioRecorder', () => ({
   useAudioRecorder: (options: { onTranscription: (text: string) => void }) => {
     audio.onTranscription = options.onTranscription;
     return {
-      isEnabled: false,
-      dictationProvider: null,
+      isEnabled: true,
+      dictationProvider: 'openai',
       ...audio,
-      startRecording: vi.fn(),
-      stopRecording: vi.fn(),
     };
   },
 }));
@@ -207,6 +208,9 @@ describe('ChatInput restored draft', () => {
 
 describe('ChatInput submit guards', () => {
   beforeEach(() => {
+    audio.startRecording.mockClear();
+    audio.stopRecording.mockClear();
+    audio.isStarting = false;
     audio.isRecording = false;
     audio.isTranscribing = false;
     vi.stubGlobal(
@@ -219,9 +223,55 @@ describe('ChatInput submit guards', () => {
     );
   });
   afterEach(() => {
+    audio.isStarting = false;
     audio.isRecording = false;
     audio.isTranscribing = false;
     vi.unstubAllGlobals();
+  });
+
+  it.each(['starting', 'transcribing'])('keeps the microphone stoppable while %s', (phase) => {
+    audio.isStarting = phase === 'starting';
+    audio.isRecording = phase === 'transcribing';
+    audio.isTranscribing = phase === 'transcribing';
+    render(
+      <TooltipProvider>
+        <ChatInput
+          sessionId="voice"
+          handleSubmit={vi.fn()}
+          chatState={ChatState.Idle}
+          setView={vi.fn()}
+        />
+      </TooltipProvider>,
+      { wrapper: IntlTestWrapper }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Voice dictation', pressed: true }));
+    expect(audio.stopRecording).toHaveBeenCalledOnce();
+    expect(audio.startRecording).not.toHaveBeenCalled();
+  });
+
+  it('stops a hidden chat microphone and keeps late transcription as a draft', async () => {
+    const handleSubmit = vi.fn();
+    audio.isRecording = true;
+    const input = (inactive: boolean) => (
+      <TooltipProvider>
+        <ChatInput
+          sessionId="voice"
+          inactive={inactive}
+          handleSubmit={handleSubmit}
+          chatState={ChatState.Idle}
+          setView={vi.fn()}
+        />
+      </TooltipProvider>
+    );
+    const { rerender } = render(input(false), { wrapper: IntlTestWrapper });
+    rerender(input(true));
+    expect(audio.stopRecording).toHaveBeenCalledOnce();
+    audio.isRecording = false;
+    rerender(input(true));
+    act(() => audio.onTranscription!('private draft submit'));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+    expect(handleSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox')).toHaveValue('private draft');
   });
 
   it('submits completed dictation from an empty composer after transcription ends', async () => {

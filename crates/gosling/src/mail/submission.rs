@@ -49,6 +49,15 @@ pub(super) async fn test(endpoint: &Endpoint, secret: &str) -> Result<()> {
     }
 }
 
+pub(super) fn reply_subject(original_subject: &str) -> String {
+    let subject = clean_text(original_subject, 160).replace(['\n', '\t', '\r'], " ");
+    if subject.to_ascii_lowercase().starts_with("re:") {
+        subject
+    } else {
+        format!("Re: {subject}")
+    }
+}
+
 pub(super) fn authorized_message(
     settings: &Settings,
     draft: &Draft,
@@ -74,16 +83,10 @@ pub(super) fn authorized_message(
         .rsplit_once('@')
         .ok_or_else(|| anyhow::anyhow!("Invalid dedicated mailbox"))?;
     let id: uuid::Uuid = id.parse()?;
-    let subject = clean_text(original_subject, 160).replace(['\n', '\t', '\r'], " ");
-    let subject = if subject.to_ascii_lowercase().starts_with("re:") {
-        subject
-    } else {
-        format!("Re: {subject}")
-    };
     let mut builder = Message::builder()
         .from(Mailbox::new(None, sender.parse()?))
         .to(Mailbox::new(None, recipient.parse()?))
-        .subject(subject)
+        .subject(reply_subject(original_subject))
         .message_id(Some(format!("<{id}@{domain}>")))
         .raw_header(header::HeaderValue::new(
             header::HeaderName::new_from_ascii_str("Auto-Submitted"),

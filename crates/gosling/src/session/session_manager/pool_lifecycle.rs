@@ -169,8 +169,14 @@ impl SessionStorage {
                         ),
                     }
                 }
+                if let Err(error) = Self::recover_interrupted_handoffs(&self.pool, None).await {
+                    warn!(%error, "Could not reconcile interrupted handoffs during startup");
+                }
+                let Ok(compaction_policy) = super::CompactionHistoryPolicyV1::configured_result() else {
+                    warn!("Skipping compaction history cleanup. Correct GOSLING_COMPACTION_HISTORY_POLICY and restart to resume cleanup.");
+                    return Ok::<(), anyhow::Error>(());
+                };
                 let mut cleanup = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-                let compaction_policy = super::CompactionHistoryPolicyV1::configured_result()?;
                 Self::reconcile_compaction_expiration_in_tx(
                     &mut cleanup,
                     &compaction_policy,
@@ -245,6 +251,37 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn invalid_compaction_policy_skips_cleanup_without_blocking_sessions() {
+        use crate::config::{
+            paths::{Paths, RuntimePaths},
+            Config,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(
+            temp.path().join("config"),
+            temp.path().join("data"),
+            temp.path().join("state"),
+        );
+        Paths::scope(paths, async {
+            Config::global()
+                .set_param(
+                    "GOSLING_COMPACTION_HISTORY_POLICY",
+                    serde_json::json!({"typo": 1}),
+                )
+                .unwrap();
+            assert!(super::super::CompactionHistoryPolicyV1::configured_result().is_err());
+            let storage = SessionStorage::create(temp.path()).await.unwrap();
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+                .fetch_one(storage.pool().await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(count, 0);
+        })
+        .await;
     }
 
     #[tokio::test]

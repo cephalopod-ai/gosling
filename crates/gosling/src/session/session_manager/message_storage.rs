@@ -460,11 +460,7 @@ impl SessionStorage {
         limit: usize,
         exclude_current_turn: bool,
     ) -> Result<SessionMessageSearchResults> {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .filter(|term| !term.is_empty())
-            .map(|term| format!("%{}%", term.to_lowercase()))
-            .collect();
+        let terms = super::session_listing::keyword_terms(Some(query))?;
         if terms.is_empty() {
             return Ok(SessionMessageSearchResults {
                 matches: Vec::new(),
@@ -501,7 +497,7 @@ impl SessionStorage {
             if idx > 0 {
                 sql.push_str(" OR ");
             }
-            sql.push_str("LOWER(json_extract(value, '$.text')) LIKE ?");
+            sql.push_str("instr(LOWER(json_extract(value, '$.text')), ?) > 0");
         }
         sql.push_str(")) ORDER BY id DESC LIMIT ?");
 

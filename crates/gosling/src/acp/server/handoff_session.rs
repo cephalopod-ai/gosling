@@ -19,6 +19,9 @@ impl GoslingAcpAgent {
             );
         }
 
+        let _gate = self
+            .queue_provider_transition(source_session_id, None, true)
+            .await?;
         if self
             .active_prompt_runs
             .lock()

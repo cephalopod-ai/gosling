@@ -42,6 +42,8 @@ mod pdf_tool;
 mod xlsx_tool;
 
 mod platform;
+#[cfg(not(target_os = "macos"))]
+use platform::PlatformAutomation;
 use platform::{create_system_automation, SystemAutomation};
 
 /// Enum for save_as parameter in web_scrape tool
@@ -81,18 +83,69 @@ pub enum ScriptLanguage {
     Powershell,
 }
 
+fn script_command(language: &ScriptLanguage, path: &Path) -> Command {
+    let mut cmd = match language {
+        ScriptLanguage::Ruby => {
+            let mut cmd = Command::new("ruby");
+            cmd.arg(path);
+            cmd
+        }
+        ScriptLanguage::Powershell => {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(path);
+            cmd
+        }
+        #[cfg(windows)]
+        ScriptLanguage::Shell | ScriptLanguage::Batch => {
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "& $env:GOSLING_BATCH_FILE; exit $LASTEXITCODE",
+            ])
+            .env("GOSLING_BATCH_FILE", path);
+            cmd
+        }
+        #[cfg(not(windows))]
+        ScriptLanguage::Shell | ScriptLanguage::Batch => {
+            // Preserve executable scripts' shebangs, with the path as data.
+            let mut cmd = Command::new("bash");
+            cmd.args(["-c", r#"exec "$1""#, "gosling"]).arg(path);
+            cmd
+        }
+    };
+    cmd.env("GOSLING_TERMINAL", "1")
+        .env("AGENT", "gosling")
+        .set_no_window();
+    cmd
+}
+
+#[cfg(not(windows))]
+async fn apply_login_path(cmd: &mut Command) -> Result<(), ErrorData> {
+    if let Some(path) = tokio::task::spawn_blocking(merged_path)
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("Login PATH lookup failed: {e}"), None))?
+    {
+        cmd.env("PATH", path);
+    }
+    Ok(())
+}
+
 /// Like `Command::output()` but retains at most a bounded prefix of stdout
 /// and stderr. The pipes are still drained to EOF so the child never blocks,
 /// but a runaway script can no longer exhaust process memory (`.output()`
 /// buffers everything it emits).
 async fn output_capped(
-    cmd: Command,
+    cmd: &mut Command,
 ) -> std::io::Result<(std::process::ExitStatus, String, String)> {
-    output_capped_with_timeout(cmd, DEFAULT_AUTOMATION_SCRIPT_TIMEOUT).await
+    output_capped_with_timeout(cmd, None, DEFAULT_AUTOMATION_SCRIPT_TIMEOUT).await
 }
 
 async fn output_capped_with_timeout(
-    mut cmd: Command,
+    cmd: &mut Command,
+    input: Option<&str>,
     timeout: std::time::Duration,
 ) -> std::io::Result<(std::process::ExitStatus, String, String)> {
     const MAX_CAPTURE: usize = 256 * 1024;
@@ -125,20 +178,36 @@ async fn output_capped_with_timeout(
         text
     }
 
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        // If the tool-call future is dropped before the script finishes
-        // (request cancelled, client disconnected), don't leave it running
-        // orphaned.
-        .kill_on_drop(true);
+    use tokio::io::AsyncWriteExt;
+    cmd.stdin(if input.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    // If the tool-call future is dropped before the script finishes
+    // (request cancelled, client disconnected), don't leave it running
+    // orphaned.
+    .kill_on_drop(true);
     let mut child = cmd.spawn()?;
+    let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     tokio::time::timeout(timeout, async move {
-        let (stdout, stderr, status) =
-            tokio::join!(drain(stdout_pipe), drain(stderr_pipe), child.wait());
-        Ok((status?, stdout, stderr))
+        let write_input = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin_pipe, input) {
+                stdin.write_all(input.as_bytes()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let collect_output = async {
+            let (stdout, stderr, status) =
+                tokio::join!(drain(stdout_pipe), drain(stderr_pipe), child.wait());
+            status.map(|status| (status, stdout, stderr))
+        };
+        let ((), output) = tokio::try_join!(write_input, collect_output)?;
+        Ok(output)
     })
     .await
     .map_err(|_| {
@@ -392,9 +461,9 @@ pub struct ComputerControllerServer {
     tool_router: ToolRouter<Self>,
     cache_dir: PathBuf,
     active_resources: Arc<Mutex<HashMap<String, ResourceContents>>>,
-    http_client: Client,
     instructions: String,
-    system_automation: Arc<Box<dyn SystemAutomation + Send + Sync>>,
+    #[cfg(not(target_os = "macos"))]
+    system_automation: Arc<PlatformAutomation>,
     #[cfg(target_os = "macos")]
     peekaboo_installed: Arc<AtomicBool>,
     // Disambiguates cache filenames for calls that land within the same
@@ -428,8 +497,7 @@ impl ComputerControllerServer {
             )
         });
 
-        let system_automation: Arc<Box<dyn SystemAutomation + Send + Sync>> =
-            Arc::new(create_system_automation());
+        let system_automation = Arc::new(create_system_automation());
 
         let has_display = system_automation.has_display();
 
@@ -626,8 +694,8 @@ impl ComputerControllerServer {
             tool_router,
             cache_dir,
             active_resources: Arc::new(Mutex::new(HashMap::new())),
-            http_client: build_web_scrape_client(),
             instructions,
+            #[cfg(not(target_os = "macos"))]
             system_automation,
             #[cfg(target_os = "macos")]
             peekaboo_installed: Arc::new(AtomicBool::new(crate::peekaboo::is_peekaboo_installed())),
@@ -709,82 +777,24 @@ impl ComputerControllerServer {
         let url = &params.url;
         let save_as = params.save_as;
 
-        // SSRF guard: the URL is model/tool-supplied, so refuse http(s) targets that
-        // resolve to non-public addresses (loopback/private/link-local, e.g. cloud
-        // metadata at 169.254.169.254) before connecting.
-        ensure_public_http_url(url)
+        let bytes = tokio::time::timeout(WEB_SCRAPE_TIMEOUT, fetch_web_scrape(url))
             .await
-            .map_err(|msg| ErrorData::new(ErrorCode::INVALID_PARAMS, msg, None))?;
-
-        // Fetch the content
-        let response = self
-            .http_client
-            .get(url)
-            .header("Accept", "text/markdown, */*")
-            .send()
-            .await
-            .map_err(|e| {
-                ErrorData::new(
-                    ErrorCode::INTERNAL_ERROR,
-                    format!("Failed to fetch URL: {}", e),
-                    None,
-                )
-            })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            return Err(ErrorData::new(
-                ErrorCode::INTERNAL_ERROR,
-                format!("HTTP request failed with status: {}", status),
-                None,
-            ));
-        }
-        if let Some(len) = response.content_length() {
-            check_web_scrape_size(len)?;
-        }
-
-        // Process based on save_as parameter
+            .map_err(|_| ErrorData::internal_error("Web scrape timed out", None))??;
         let (content, extension, mime_type) = match save_as {
-            SaveAsFormat::Text => {
-                let text = response.text().await.map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to get text: {}", e),
-                        None,
-                    )
-                })?;
-                (text.into_bytes(), "txt", "text/plain")
+            SaveAsFormat::Text | SaveAsFormat::Json => {
+                let text = String::from_utf8_lossy(&bytes);
+                check_web_scrape_size(text.len() as u64, MAX_WEB_SCRAPE_BYTES)?;
+                if matches!(save_as, SaveAsFormat::Json) {
+                    serde_json::from_str::<serde_json::Value>(&text).map_err(|e| {
+                        ErrorData::internal_error(format!("Invalid JSON response: {e}"), None)
+                    })?;
+                    (text.into_owned().into_bytes(), "json", "application/json")
+                } else {
+                    (text.into_owned().into_bytes(), "txt", "text/plain")
+                }
             }
-            SaveAsFormat::Json => {
-                let text = response.text().await.map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to get text: {}", e),
-                        None,
-                    )
-                })?;
-                // Verify it's valid JSON
-                serde_json::from_str::<serde_json::Value>(&text).map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Invalid JSON response: {}", e),
-                        None,
-                    )
-                })?;
-                (text.into_bytes(), "json", "application/json")
-            }
-            SaveAsFormat::Binary => {
-                let bytes = response.bytes().await.map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to get bytes: {}", e),
-                        None,
-                    )
-                })?;
-                (bytes.to_vec(), "bin", "application/octet-stream")
-            }
+            SaveAsFormat::Binary => (bytes, "bin", "application/octet-stream"),
         };
-        check_web_scrape_size(content.len() as u64)?;
 
         // Save to cache
         let cache_path = self.save_to_cache(&content, "web", extension).await?;
@@ -865,7 +875,6 @@ impl ComputerControllerServer {
         self.automation_script_impl(params).await
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn automation_script_impl(
         &self,
         params: Parameters<AutomationScriptParams>,
@@ -875,8 +884,11 @@ impl ComputerControllerServer {
         let script = &params.script;
         let save_output = params.save_output;
 
-        // Create a temporary directory for the script
-        let script_dir = tempfile::tempdir().map_err(|e| {
+        let mut dir = tempfile::Builder::new();
+        dir.prefix("gosling-automation-");
+        #[cfg(unix)]
+        dir.permissions(fs::Permissions::from_mode(0o700));
+        let script_dir = dir.tempdir().map_err(|e| {
             ErrorData::new(
                 ErrorCode::INTERNAL_ERROR,
                 format!("Failed to create temporary directory: {}", e),
@@ -884,112 +896,30 @@ impl ComputerControllerServer {
             )
         })?;
 
-        let (shell, shell_arg) = self.system_automation.get_shell_command();
-
-        let command = match language {
-            ScriptLanguage::Shell | ScriptLanguage::Batch => {
-                let script_path = script_dir.path().join(format!(
-                    "script.{}",
-                    if cfg!(windows) { "bat" } else { "sh" }
-                ));
-                fs::write(&script_path, script).map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to write script: {}", e),
-                        None,
-                    )
-                })?;
-
-                // Set execute permissions on Unix systems
-                #[cfg(unix)]
-                {
-                    let mut perms = fs::metadata(&script_path)
-                        .map_err(|e| {
-                            ErrorData::new(
-                                ErrorCode::INTERNAL_ERROR,
-                                format!("Failed to get file metadata: {}", e),
-                                None,
-                            )
-                        })?
-                        .permissions();
-                    perms.set_mode(0o755); // rwxr-xr-x
-                    fs::set_permissions(&script_path, perms).map_err(|e| {
-                        ErrorData::new(
-                            ErrorCode::INTERNAL_ERROR,
-                            format!("Failed to set execute permissions: {}", e),
-                            None,
-                        )
-                    })?;
-                }
-
-                script_path.display().to_string()
-            }
-            ScriptLanguage::Ruby => {
-                let script_path = script_dir.path().join("script.rb");
-                fs::write(&script_path, script).map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to write script: {}", e),
-                        None,
-                    )
-                })?;
-
-                format!("ruby {}", script_path.display())
-            }
-            ScriptLanguage::Powershell => {
-                let script_path = script_dir.path().join("script.ps1");
-                fs::write(&script_path, script).map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to write script: {}", e),
-                        None,
-                    )
-                })?;
-
-                script_path.display().to_string()
-            }
+        let filename = match language {
+            ScriptLanguage::Shell | ScriptLanguage::Batch if cfg!(windows) => "script.bat",
+            ScriptLanguage::Shell | ScriptLanguage::Batch => "script.sh",
+            ScriptLanguage::Ruby => "script.rb",
+            ScriptLanguage::Powershell => "script.ps1",
         };
+        let script_path = script_dir.path().join(filename);
+        fs::write(&script_path, script)
+            .map_err(|e| ErrorData::internal_error(format!("Failed to write script: {e}"), None))?;
+        #[cfg(unix)]
+        if matches!(language, ScriptLanguage::Shell | ScriptLanguage::Batch) {
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                ErrorData::internal_error(format!("Failed to set execute permissions: {e}"), None)
+            })?;
+        }
 
-        // Run the script
-        let (status, output_str, error_str) = match language {
-            ScriptLanguage::Powershell => {
-                // For PowerShell, we need to use -File instead of -Command
-                let mut cmd = Command::new("powershell");
-                cmd.arg("-NoProfile")
-                    .arg("-NonInteractive")
-                    .arg("-File")
-                    .arg(&command)
-                    .env("GOSLING_TERMINAL", "1")
-                    .env("AGENT", "gosling")
-                    .set_no_window();
-                output_capped(cmd).await.map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to run script: {}", e),
-                        None,
-                    )
-                })?
-            }
-            _ => {
-                let mut cmd = Command::new(shell);
-                cmd.arg(shell_arg)
-                    .arg(&command)
-                    .env("GOSLING_TERMINAL", "1")
-                    .env("AGENT", "gosling");
-                #[cfg(not(windows))]
-                if let Some(path) = merged_path() {
-                    cmd.env("PATH", path);
-                }
-                cmd.set_no_window();
-                output_capped(cmd).await.map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to run script: {}", e),
-                        None,
-                    )
-                })?
-            }
-        };
+        let mut cmd = script_command(&language, &script_path);
+        #[cfg(not(windows))]
+        if !matches!(language, ScriptLanguage::Powershell) {
+            apply_login_path(&mut cmd).await?;
+        }
+        let (status, output_str, error_str) = output_capped(&mut cmd)
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("Failed to run script: {e}"), None))?;
 
         let mut result = if status.success() {
             format!("Script completed successfully.\n\nOutput:\n{}", output_str)
@@ -1123,7 +1053,7 @@ impl ComputerControllerServer {
         let save_output = params.save_output;
 
         // Use platform-specific automation
-        let output = match self.system_automation.execute_system_script(script) {
+        let output = match self.system_automation.execute_system_script(script).await {
             Ok(output) => output,
             Err(error) => {
                 return Ok(CallToolResult::error(vec![Content::text(format!(
@@ -1165,35 +1095,19 @@ impl ComputerControllerServer {
     }
 
     #[cfg(target_os = "macos")]
-    fn run_peekaboo_cmd(&self, args: &[&str]) -> Result<String, ErrorData> {
-        let mut cmd = std::process::Command::new("peekaboo");
+    async fn run_peekaboo_cmd(&self, args: &[&str]) -> Result<String, ErrorData> {
+        let mut cmd = Command::new("peekaboo");
         cmd.args(args);
-        if let Some(path) = merged_path() {
-            cmd.env("PATH", path);
-        }
-        let output = cmd.output().map_err(|e| {
-            ErrorData::new(
-                ErrorCode::INTERNAL_ERROR,
-                format!("Failed to run peekaboo: {}", e),
-                None,
-            )
-        })?;
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !output.status.success() {
-            return Err(ErrorData::new(
-                ErrorCode::INTERNAL_ERROR,
+        apply_login_path(&mut cmd).await?;
+        platform::checked_output(&mut cmd, None).await.map_err(|e| {
+            ErrorData::internal_error(
                 format!(
-                    "peekaboo {} failed (exit {}):\n{}\n{}",
-                    args.first().unwrap_or(&""),
-                    output.status,
-                    stderr.trim(),
-                    stdout.trim()
+                    "Failed to run peekaboo {}: {e}",
+                    args.first().unwrap_or(&"")
                 ),
                 None,
-            ));
-        }
-        Ok(stdout)
+            )
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -1251,7 +1165,7 @@ impl ComputerControllerServer {
         }
 
         let arg_refs: Vec<&str> = full_args.iter().map(|s| s.as_str()).collect();
-        let stdout = self.run_peekaboo_cmd(&arg_refs)?;
+        let stdout = self.run_peekaboo_cmd(&arg_refs).await?;
 
         let mut contents = Vec::new();
 
@@ -1275,6 +1189,7 @@ impl ComputerControllerServer {
             let cap_path_str = cap_path.to_string_lossy().to_string();
             if self
                 .run_peekaboo_cmd(&["image", "--mode", "frontmost", "--path", &cap_path_str])
+                .await
                 .is_ok()
                 && cap_path.exists()
             {
@@ -1788,35 +1703,60 @@ impl ServerHandler for ComputerControllerServer {
     }
 }
 
-/// `web_scrape`'s default response size cap (MCP-031): applied after the
-/// body is buffered, mirroring the byte-length check `developer/image.rs`
-/// applies to downloaded images. Not a true streaming cap - see
-/// `web_scrape`'s doc comment on the reqwest `.text()`/`.bytes()` calls.
 const MAX_WEB_SCRAPE_BYTES: u64 = 25 * 1024 * 1024;
 const WEB_SCRAPE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Builds the `web_scrape` HTTP client with a bounded timeout and a redirect
-/// policy that re-applies the same private/loopback/link-local IP-literal
-/// check `ensure_public_http_url` does for the initial URL (MCP-031). This
-/// closes the redirect-based SSRF bypass: the pre-flight check alone only
-/// validated the URL the model supplied, not any hop a `3xx` response later
-/// pointed the client at (e.g. straight to cloud metadata at
-/// `169.254.169.254`).
-fn build_web_scrape_client() -> Client {
-    Client::builder()
-        .user_agent("gosling/1.0")
-        .timeout(WEB_SCRAPE_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 10 {
-                attempt.error("too many redirects")
-            } else if redirect_target_is_private(attempt.url()) {
-                attempt.error("refusing to follow redirect to a non-public address")
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-        .unwrap()
+async fn fetch_web_scrape(raw: &str) -> Result<Vec<u8>, ErrorData> {
+    let mut url = Url::parse(raw)
+        .map_err(|e| ErrorData::invalid_params(format!("invalid URL: {e}"), None))?;
+
+    for _ in 0..10 {
+        let client = web_scrape_client(&url).await?;
+        let response = client
+            .get(url.clone())
+            .header("Accept", "text/markdown, */*")
+            .send()
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("Failed to fetch URL: {e}"), None))?;
+
+        let status = response.status();
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+            url = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+                .ok_or_else(|| ErrorData::invalid_params("Invalid redirect location", None))?;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(ErrorData::internal_error(
+                format!("HTTP request failed with status: {status}"),
+                None,
+            ));
+        }
+        return read_web_scrape_body(response, MAX_WEB_SCRAPE_BYTES).await;
+    }
+    Err(ErrorData::invalid_params("Too many redirects", None))
+}
+
+async fn read_web_scrape_body(
+    mut response: reqwest::Response,
+    limit: u64,
+) -> Result<Vec<u8>, ErrorData> {
+    if let Some(len) = response.content_length() {
+        check_web_scrape_size(len, limit)?;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("Failed to read web response: {e}"), None))?
+    {
+        check_web_scrape_size(bytes.len() as u64 + chunk.len() as u64, limit)?;
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Resolve a user/LLM-supplied document path (`xlsx_tool`/`docx_tool`/
@@ -1844,7 +1784,12 @@ pub(crate) fn resolve_document_path(raw: &str) -> Result<PathBuf, ErrorData> {
 
     let mut existing = joined.clone();
     let mut remainder: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
+    // A dangling link still exists as a directory entry. Canonicalization
+    // must reject it before a document writer can create its target.
+    while let Err(error) = fs::symlink_metadata(&existing) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(invalid(format!("invalid path '{raw}': {error}")));
+        }
         let Some(name) = existing.file_name() else {
             break;
         };
@@ -1872,11 +1817,10 @@ pub(crate) fn resolve_document_path(raw: &str) -> Result<PathBuf, ErrorData> {
     Ok(resolved)
 }
 
-fn check_web_scrape_size(len: u64) -> Result<(), ErrorData> {
-    if len > MAX_WEB_SCRAPE_BYTES {
-        Err(ErrorData::new(
-            ErrorCode::INVALID_PARAMS,
-            format!("response is too large: {len} bytes exceeds {MAX_WEB_SCRAPE_BYTES} byte limit"),
+fn check_web_scrape_size(len: u64, limit: u64) -> Result<(), ErrorData> {
+    if len > limit {
+        Err(ErrorData::invalid_params(
+            format!("response is too large: {len} bytes exceeds {limit} byte limit"),
             None,
         ))
     } else {
@@ -1884,60 +1828,50 @@ fn check_web_scrape_size(len: u64) -> Result<(), ErrorData> {
     }
 }
 
-fn redirect_target_is_private(url: &Url) -> bool {
-    url.host_str()
-        .and_then(|h| h.parse::<std::net::IpAddr>().ok())
-        .map(is_disallowed_ip)
-        .unwrap_or(false)
-}
+/// Validate every destination, including redirects. A separate client pins
+/// direct connections to the checked DNS answers without changing TLS names.
+async fn web_scrape_client(url: &Url) -> Result<Client, ErrorData> {
+    let mut client = Client::builder()
+        .user_agent("gosling/1.0")
+        .timeout(WEB_SCRAPE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
 
-/// SSRF guard for model/tool-supplied fetch URLs: require an http(s) scheme and
-/// reject any host that resolves to a non-public address. This is a pre-flight
-/// check; a residual DNS-rebinding gap remains (re-resolving a hostname target
-/// on each redirect hop would need connection-time IP pinning to fully close).
-/// The redirect policy on `build_web_scrape_client`'s client covers the
-/// cheaper, more common IP-literal-redirect bypass.
-async fn ensure_public_http_url(raw: &str) -> Result<(), String> {
-    let url = Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
-    match url.scheme() {
-        "http" | "https" => {}
-        other => return Err(format!("unsupported URL scheme '{other}'")),
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ErrorData::invalid_params("Unsupported URL scheme", None));
     }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "URL has no host".to_string())?;
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return if is_disallowed_ip(ip) {
-            Err(format!("refusing to fetch from non-public address {ip}"))
-        } else {
-            Ok(())
-        };
-    }
-    let port = url.port_or_known_default().unwrap_or(443);
-    let host_owned = host.to_string();
-    let (resolved, disallowed_address) = tokio::task::spawn_blocking(move || {
-        use std::net::ToSocketAddrs;
-        let mut resolved = false;
-        for address in (host_owned.as_str(), port).to_socket_addrs()? {
-            resolved = true;
-            if is_disallowed_ip(address.ip()) {
-                return Ok::<_, std::io::Error>((resolved, Some(address.ip())));
+    let addresses = match url.host() {
+        Some(url::Host::Ipv4(ip)) => vec![std::net::SocketAddr::new(ip.into(), 0)],
+        Some(url::Host::Ipv6(ip)) => vec![std::net::SocketAddr::new(ip.into(), 0)],
+        Some(url::Host::Domain(host)) => {
+            let addresses: Vec<_> = tokio::net::lookup_host((host, 0))
+                .await
+                .map_err(|e| {
+                    ErrorData::invalid_params(format!("failed to resolve host '{host}': {e}"), None)
+                })?
+                .collect();
+            if addresses.is_empty() {
+                return Err(ErrorData::invalid_params(
+                    format!("host '{host}' did not resolve"),
+                    None,
+                ));
             }
+            client = client.resolve_to_addrs(host, &addresses);
+            addresses
         }
-        Ok((resolved, None))
-    })
-    .await
-    .map_err(|e| format!("DNS resolver task failed: {e}"))?
-    .map_err(|e| format!("failed to resolve host '{host}': {e}"))?;
-    if let Some(address) = disallowed_address {
-        return Err(format!(
-            "refusing to fetch from non-public address {address} (host '{host}')"
+        None => return Err(ErrorData::invalid_params("URL has no host", None)),
+    };
+    if let Some(address) = addresses
+        .iter()
+        .find(|address| is_disallowed_ip(address.ip()))
+    {
+        return Err(ErrorData::invalid_params(
+            format!("refusing to fetch from non-public address {}", address.ip()),
+            None,
         ));
     }
-    if !resolved {
-        return Err(format!("host '{host}' did not resolve"));
-    }
-    Ok(())
+    client
+        .build()
+        .map_err(|e| ErrorData::internal_error(format!("Failed to create HTTP client: {e}"), None))
 }
 
 fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
@@ -1968,7 +1902,7 @@ fn is_disallowed_v4(v4: std::net::Ipv4Addr) -> bool {
 
 #[cfg(test)]
 mod ssrf_tests {
-    use super::{ensure_public_http_url, is_disallowed_ip};
+    use super::{is_disallowed_ip, web_scrape_client, Url};
 
     #[test]
     fn blocks_metadata_and_private_and_loopback() {
@@ -2001,41 +1935,57 @@ mod ssrf_tests {
     }
 
     #[tokio::test]
-    async fn rejects_non_http_and_metadata_literal() {
-        assert!(ensure_public_http_url("ftp://example.com").await.is_err());
-        assert!(ensure_public_http_url("http://169.254.169.254/")
+    async fn validates_each_redirect_host_including_hostnames_and_ipv6() {
+        let start = Url::parse("https://8.8.8.8/start").unwrap();
+        assert!(web_scrape_client(&start.join("/next").unwrap())
             .await
-            .is_err());
-        assert!(ensure_public_http_url("not a url").await.is_err());
-    }
-
-    // MCP-031 regression: the pre-flight check alone only validates the URL
-    // the model supplied, not any hop a redirect response later points at.
-    #[test]
-    fn redirect_target_is_private_blocks_ip_literal_redirects() {
-        for url in [
+            .is_ok());
+        for location in [
+            "ftp://example.com",
             "http://169.254.169.254/latest/meta-data/",
             "http://127.0.0.1:9999/",
             "http://10.0.0.5/",
+            "//[::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "http://localhost/",
         ] {
-            assert!(
-                super::redirect_target_is_private(&super::Url::parse(url).unwrap()),
-                "{url} should be treated as a private redirect target"
-            );
+            let url = start.join(location).unwrap();
+            assert!(web_scrape_client(&url).await.is_err(), "{location}");
         }
+        assert!(super::fetch_web_scrape("not a url").await.is_err());
     }
 
-    #[test]
-    fn redirect_target_is_private_allows_public_ip_literal() {
-        assert!(!super::redirect_target_is_private(
-            &super::Url::parse("http://8.8.8.8/").unwrap()
-        ));
+    #[tokio::test]
+    async fn rejects_chunked_body_as_soon_as_aggregate_exceeds_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            // Omit the terminating chunk to distinguish early rejection from a full read.
+            stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n").await.unwrap();
+        });
+        let response = super::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.content_length(), None);
+        let err = super::read_web_scrape_body(response, 5).await.unwrap_err();
+        assert!(err.message.contains("6 bytes exceeds 5"), "{err}");
+        server.await.unwrap();
     }
 
     #[test]
     fn check_web_scrape_size_rejects_over_cap() {
-        assert!(super::check_web_scrape_size(super::MAX_WEB_SCRAPE_BYTES + 1).is_err());
-        assert!(super::check_web_scrape_size(1024).is_ok());
+        let limit = super::MAX_WEB_SCRAPE_BYTES;
+        assert!(super::check_web_scrape_size(limit + 1, limit).is_err());
+        assert!(super::check_web_scrape_size(limit, limit).is_ok());
     }
 }
 
@@ -2106,6 +2056,17 @@ mod document_path_tests {
             resolved.is_ok(),
             "a not-yet-created path under the working directory should resolve: {resolved:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_dangling_document_and_parent_links() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = dir.path().join("document");
+        std::os::unix::fs::symlink(outside.path().join("missing"), &link).unwrap();
+        assert!(resolve_document_path(link.to_str().unwrap()).is_err());
+        assert!(resolve_document_path(link.join("file.docx").to_str().unwrap()).is_err());
     }
 
     #[test]
@@ -2181,6 +2142,48 @@ mod subprocess_timeout_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn script_paths_with_shell_metacharacters_are_literal_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("spaces '; $HOME ")
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("test.sh");
+        std::fs::write(&path, "#!/bin/sh\nprintf '%s' \"$0\"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut cmd = super::script_command(&super::ScriptLanguage::Shell, &path);
+        let (status, stdout, stderr) = super::output_capped(&mut cmd).await.unwrap();
+        assert!(status.success(), "{stderr}");
+        assert_eq!(stdout, path.to_str().unwrap());
+
+        let ruby = super::script_command(&super::ScriptLanguage::Ruby, &path);
+        assert_eq!(ruby.as_std().get_program(), "ruby");
+        assert_eq!(
+            ruby.as_std().get_args().collect::<Vec<_>>(),
+            [path.as_os_str()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn large_stdin_is_written_while_both_output_streams_are_drained() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "cat; head -c 300000 /dev/zero >&2"]);
+        let input = "x".repeat(300_000);
+        let (status, stdout, stderr) =
+            output_capped_with_timeout(&mut command, Some(&input), Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert!(status.success());
+        for output in [stdout, stderr] {
+            let retained = output.strip_suffix("\n... [output truncated]").unwrap();
+            assert_eq!(retained.len(), 256 * 1024);
+        }
+    }
+
     #[tokio::test]
     async fn automation_script_process_has_a_host_timeout() {
         #[cfg(windows)]
@@ -2197,7 +2200,7 @@ mod subprocess_timeout_tests {
         };
         command.kill_on_drop(true);
 
-        let error = output_capped_with_timeout(command, Duration::from_millis(25))
+        let error = output_capped_with_timeout(&mut command, None, Duration::from_millis(25))
             .await
             .expect_err("slow automation process should time out");
 

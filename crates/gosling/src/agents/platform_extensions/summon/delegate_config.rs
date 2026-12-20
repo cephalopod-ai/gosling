@@ -3,6 +3,11 @@
 // The `summon` compatibility facade keeps these details behind `SummonClient`.
 
 use super::*;
+use crate::agents::ExtensionConfig;
+use crate::session::client_tool_policy;
+use crate::session::extension_data::{ExtensionData, ExtensionState};
+use crate::session::Session;
+use crate::workspace::WorkspaceService;
 
 /// How long a synchronous `delegate` may run before the parent turn reclaims
 /// its tool call (REL-GSL-004).
@@ -64,6 +69,84 @@ pub(crate) fn ensure_parent_allows_delegation(parent_mode: GoslingMode) -> Resul
     ))
 }
 
+pub(crate) fn delegatable_extensions(parent: &Session) -> Result<Vec<ExtensionConfig>> {
+    let authentication = crate::authentication::session_authentication(&parent.extension_data)?;
+    anyhow::ensure!(
+        !authentication.provider_disconnected,
+        "Parent provider authentication is disconnected"
+    );
+    let mut extensions = EnabledExtensionsState::extensions_or_default(
+        Some(&parent.extension_data),
+        Config::global(),
+    );
+    extensions.retain(|extension| {
+        let key = extension.key();
+        key != super::super::orchestrator::EXTENSION_NAME
+            && (!client_tool_policy::is_bounded(parent)
+                || client_tool_policy::allows_extension(parent, &key))
+            && !authentication
+                .extensions
+                .get(&key)
+                .is_some_and(|binding| binding.disconnected)
+    });
+    Ok(extensions)
+}
+
+pub(crate) fn delegate_extension_data(
+    parent: &Session,
+    working_dir: &Path,
+    extensions: &[ExtensionConfig],
+    name: Option<&str>,
+    external_tools: bool,
+) -> Result<ExtensionData> {
+    let authentication = crate::authentication::session_authentication(&parent.extension_data)?;
+    if external_tools
+        && authentication
+            .extensions
+            .values()
+            .any(|binding| !binding.disconnected && binding.credential_namespace.is_some())
+    {
+        anyhow::bail!("Scoped MCP sign-ins require a provider whose tools run through gosling");
+    }
+    for extension in extensions {
+        if let Some(binding) = authentication.extensions.get(&extension.key()) {
+            if binding.credential_namespace.is_some() && !binding.disconnected {
+                let destination =
+                    crate::authentication::extension_destination(extension, working_dir)?;
+                anyhow::ensure!(
+                    binding.destination.as_deref() == Some(&destination),
+                    "Scoped authentication for {} does not authorize the child directory",
+                    extension.key(),
+                );
+            }
+        }
+    }
+
+    let mut data = ExtensionData::new();
+    for key in [
+        client_tool_policy::KEY,
+        crate::authentication::SESSION_AUTHENTICATION_KEY,
+    ] {
+        if let Some(value) = parent.extension_data.extension_states.get(key) {
+            data.extension_states.insert(key.to_string(), value.clone());
+        }
+    }
+    let mut config_keys =
+        EnabledExtensionsState::resume(Some(&parent.extension_data), Config::global()).config_keys;
+    config_keys.retain(|key| extensions.iter().any(|extension| extension.key() == *key));
+    EnabledExtensionsState::new(extensions.to_vec())
+        .with_config_keys(config_keys)
+        .to_extension_data(&mut data)?;
+    data.set_extension_state(
+        "output_agent",
+        "v1",
+        serde_json::json!({
+            "name": name, "parentSessionId": parent.id,
+        }),
+    );
+    Ok(data)
+}
+
 /// The pieces shared by the synchronous and background delegate paths, which
 /// differ only in how they run the resulting task and report progress.
 pub(super) struct PreparedDelegate {
@@ -84,11 +167,27 @@ impl SummonClient {
         session: &crate::session::Session,
         subagent_session_name: String,
     ) -> Result<PreparedDelegate, String> {
+        if session.session_type == SessionType::SubAgent || session.id != session_id {
+            return Err("Subagents cannot delegate further tasks".to_string());
+        }
+        ensure_parent_allows_delegation(session.gosling_mode)?;
         let working_dir = session.working_dir.clone();
         let spec = self.build_delegate_spec(params, &working_dir).await?;
 
+        let services = self
+            .context
+            .extension_manager
+            .as_ref()
+            .map(|weak| weak.upgrade().ok_or("Extension manager not available"))
+            .transpose()?
+            .and_then(|manager| manager.delegation_services.clone());
+        let permission_manager = services
+            .as_ref()
+            .map(|services| services.permissions.clone())
+            .unwrap_or_else(crate::config::permission::PermissionManager::instance);
+        let workspace_service = services.and_then(|services| services.workspace);
         let task_config = self
-            .build_task_config(params, &spec, session)
+            .build_task_config(params, &spec, session, workspace_service.as_deref())
             .await
             .map_err(|e| format!("Failed to build task config: {}", e))?;
         let subagent_mode = delegate_mode(task_config.provider.executes_tools_outside_gosling());
@@ -98,9 +197,9 @@ impl SummonClient {
         // Autonomous parent. External-tool providers cannot safely use Auto;
         // Chat mode keeps those providers available for bounded text work while
         // rejecting their delegated tool calls at the ACP boundary.
-        let agent_config = AgentConfig::new(
+        let mut agent_config = AgentConfig::new(
             self.context.session_manager.clone(),
-            crate::config::permission::PermissionManager::instance(),
+            permission_manager,
             subagent_mode,
             true, // disable session naming for subagents
             crate::agents::GoslingPlatform::GoslingCli,
@@ -108,33 +207,30 @@ impl SummonClient {
         .with_code_execution_runtime(self.context.code_execution_runtime)
         .with_use_login_shell_path(self.context.use_login_shell_path);
 
+        if let Some(service) = workspace_service {
+            agent_config = agent_config.with_workspace_service(service);
+        }
+        let extension_data = delegate_extension_data(
+            session,
+            &task_config.parent_working_dir,
+            &task_config.extensions,
+            params.source.as_deref(),
+            task_config.provider.executes_tools_outside_gosling(),
+        )
+        .map_err(|e| e.to_string())?;
         let subagent_session = self
             .context
             .session_manager
-            .create_session(
+            .create_subagent_session(
+                session,
                 task_config.parent_working_dir.clone(),
                 subagent_session_name,
-                SessionType::SubAgent,
                 subagent_mode,
+                extension_data,
+                (task_config.provider.get_name(), &task_config.model_config),
             )
             .await
-            .map_err(|e| format!("Failed to create subagent session: {}", e))?;
-        self.context
-            .session_manager
-            .merge_extension_state(
-                &subagent_session.id,
-                "output_agent.v1",
-                serde_json::json!({ "name": params.source, "parentSessionId": session_id }),
-            )
-            .await
-            .map_err(|e| format!("Failed to record subagent identity: {e}"))?;
-        self.context
-            .session_manager
-            .inherit_skill_admissions(session_id, &subagent_session.id)
-            .await
-            .map_err(|e| {
-                format!("Failed to carry admitted skill restrictions to the delegate: {e}")
-            })?;
+            .map_err(|e| format!("Failed to create subagent session: {e}"))?;
 
         Ok(PreparedDelegate {
             spec,
@@ -147,18 +243,14 @@ impl SummonClient {
 }
 
 impl SummonClient {
-    pub(super) async fn build_task_config(
+    async fn build_task_config(
         &self,
         params: &DelegateParams,
         spec: &DelegateSpec,
-        session: &crate::session::Session,
+        session: &Session,
+        workspace_service: Option<&WorkspaceService>,
     ) -> Result<TaskConfig, anyhow::Error> {
-        let (provider, model_config) = self.resolve_provider(params, spec, session).await?;
-
-        let parent_extensions = EnabledExtensionsState::extensions_or_default(
-            Some(&session.extension_data),
-            Config::global(),
-        );
+        let parent_extensions = delegatable_extensions(session)?;
         let extensions =
             resolve_delegate_extensions(parent_extensions, spec, params.extensions.as_deref())
                 .map_err(anyhow::Error::msg)?;
@@ -178,6 +270,15 @@ impl SummonClient {
             None => session.working_dir.clone(),
         };
 
+        let (provider, model_config) = self
+            .resolve_provider(
+                params,
+                spec,
+                session,
+                &effective_working_dir,
+                workspace_service,
+            )
+            .await?;
         let task_config = TaskConfig::new(
             provider,
             model_config,
@@ -245,7 +346,9 @@ impl SummonClient {
         &self,
         params: &DelegateParams,
         spec: &DelegateSpec,
-        session: &crate::session::Session,
+        session: &Session,
+        working_dir: &Path,
+        workspace_service: Option<&WorkspaceService>,
     ) -> Result<
         (
             Arc<dyn crate::providers::base::Provider>,
@@ -265,7 +368,29 @@ impl SummonClient {
             .ok_or_else(|| anyhow::anyhow!("No provider configured"))?;
 
         let model_config = self.resolve_model_config(params, spec, session, &provider_name)?;
-        let provider = providers::create(&provider_name, Vec::new()).await?;
+        let create = providers::create_with_working_dir(
+            &provider_name,
+            Vec::new(),
+            working_dir.to_path_buf(),
+        );
+        let provider = if let Some(profile_id) = &session.credential_profile_id {
+            let service = workspace_service
+                .ok_or_else(|| anyhow::anyhow!("Workspace credential service unavailable"))?;
+            let resolution = service.profile_resolution(profile_id)?;
+            anyhow::ensure!(
+                resolution.provider == provider_name,
+                "Credential profile is pinned to provider '{}', not '{provider_name}'",
+                resolution.provider,
+            );
+            let scope = service.config_scope(profile_id).await?;
+            Config::with_resolution_scope(scope, create).await?
+        } else {
+            create.await?
+        };
+        anyhow::ensure!(
+            provider.get_name() == provider_name,
+            "Delegate provider identity changed during setup"
+        );
         Ok((provider, model_config))
     }
 

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import fs from 'node:fs';
+import { shell } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +21,7 @@ vi.mock('electron', () => ({
     getAllWindows: () => [senderWindow],
   },
   Notification: class {},
-  shell: {},
+  shell: { openPath: vi.fn().mockResolvedValue('') },
 }));
 
 describe('application IPC registration', () => {
@@ -54,6 +55,7 @@ describe('create-chat-window directory authorization', () => {
   let otherWorkspaceDir: string;
   let fallbackDir: string;
   let createChat: ReturnType<typeof vi.fn<AppIpcDependencies['createChat']>>;
+  let openDirectory: (event: unknown, directory: string) => Promise<boolean>;
   let createChatWindow: (event: unknown, options?: CreateChatWindowOptions) => void;
 
   beforeEach(() => {
@@ -67,14 +69,15 @@ describe('create-chat-window directory authorization', () => {
     createChat = vi.fn<AppIpcDependencies['createChat']>(async () => undefined);
 
     const on = vi.fn();
+    const handle = vi.fn();
     registerAppIpcHandlers(
-      { on, handle: vi.fn() },
+      { on, handle },
       {
         app: { on: vi.fn() } as never,
         createNewWindow: vi.fn(),
         createChat,
         assertRendererFileAccess: async (_webContentsId: number, filePath: string) => {
-          if (filePath === grantedDir) return grantedDir;
+          if (filePath === grantedDir || path.dirname(filePath) === grantedDir) return filePath;
           throw new Error('Renderer file access denied for path outside approved roots');
         },
         firstGrantedRecentDirectory: () => fallbackDir,
@@ -82,6 +85,9 @@ describe('create-chat-window directory authorization', () => {
         log: { info: vi.fn(), warn: vi.fn() } as never,
       }
     );
+    openDirectory = handle.mock.calls.find(
+      ([channel]) => channel === desktopCommandChannels.openDirectoryInExplorer
+    )![1];
     createChatWindow = on.mock.calls.find(
       ([channel]) => channel === desktopCommandChannels.createChatWindow
     )![1];
@@ -89,6 +95,19 @@ describe('create-chat-window directory authorization', () => {
 
   afterEach(() => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it('only opens ordinary directories in the file manager', async () => {
+    const event = { sender: { id: 7 } };
+    const script = path.join(grantedDir, 'script.command');
+    const bundle = path.join(grantedDir, 'Executable.APP');
+    fs.writeFileSync(script, 'content');
+    fs.mkdirSync(bundle);
+    expect(await openDirectory(event, script)).toBe(false);
+    expect(await openDirectory(event, bundle)).toBe(false);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(await openDirectory(event, grantedDir)).toBe(true);
+    expect(shell.openPath).toHaveBeenCalledWith(grantedDir);
   });
 
   const openWindow = async (options: CreateChatWindowOptions) => {

@@ -316,13 +316,13 @@ See [Configuration Files](/docs/guides/config-files) for details.
 
 gosling uses the system keyring (keychain on macOS) to store secrets by default. If the keyring cannot be accessed, gosling may fall back to file-based secret storage.
 
-In this case, you may see a warning like the following in logs:
+The log warns when gosling switches to the temporary fallback.
 
 ```text
-Keyring unavailable. Using file storage for secrets.
+Keyring unavailable. Temporarily using file storage for secrets.
 ```
 
-Automatic fallback only applies to the current gosling process. When you start a new session, gosling will try to use the keyring again.
+After 30 seconds, the next secret read for that configuration retries the keyring. When an existing keyring entry becomes available again, it takes precedence. Any edits made only in the fallback file stay there. Recheck changed credentials after recovery. Set `GOSLING_REQUIRE_KEYRING=1` to refuse file storage when the keyring is unavailable.
 
 If you need to force file-based secret storage (for example, in containers or headless environments), set `GOSLING_DISABLE_KEYRING` to any value:
 

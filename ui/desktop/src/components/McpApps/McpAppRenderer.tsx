@@ -40,7 +40,7 @@ import { AppEvents } from '../../constants/events';
 import { useTheme } from '../../contexts/ThemeContext';
 import { cn } from '../../utils';
 import { errorMessage } from '../../utils/conversionUtils';
-import { getProtocol, isProtocolSafe } from '../../utils/urlSecurity';
+import { BLOCKED_PROTOCOLS, getProtocol, isProtocolSafe } from '../../utils/urlSecurity';
 import { defineMessages, useIntl } from '../../i18n';
 import FlyingBird from '../FlyingBird';
 import { formatExtensionName } from '../settings/extensions/subcomponents/ExtensionList';
@@ -504,14 +504,14 @@ function appReducer(state: AppState, action: AppAction): AppState {
 
   switch (action.type) {
     case 'FETCH_RESOURCE':
-      if (state.status === 'ready') return state;
+      if (state.status === 'ready' || state.status === 'loading_sandbox') return state;
       return { status: 'loading_resource', html, meta };
 
     case 'RESOURCE_LOADED':
       if (!action.html) {
         return { status: 'loading_resource', html: null, meta: action.meta };
       }
-      if (state.status === 'ready') {
+      if (state.status === 'ready' && state.sandboxCsp === action.meta.csp) {
         return { ...state, html: action.html, meta: action.meta };
       }
       return { status: 'loading_sandbox', html: action.html, meta: action.meta };
@@ -524,7 +524,8 @@ function appReducer(state: AppState, action: AppAction): AppState {
       return { status: 'error', message: action.message, html: null, meta };
 
     case 'SANDBOX_READY':
-      if (!html) return state;
+      if (state.status !== 'loading_sandbox' || meta.csp !== action.sandboxCsp || !html)
+        return state;
       return {
         status: 'ready',
         html,
@@ -541,7 +542,17 @@ function appReducer(state: AppState, action: AppAction): AppState {
   }
 }
 
-export default function McpAppRenderer({
+export default function McpAppRenderer(props: McpAppRendererProps) {
+  // The bridge, fetched HTML and sandbox policy must share the same lifetime.
+  const { sessionId, extensionName, resourceUri, toolName, cachedHtml } = props;
+  const identity = useMemo(
+    () => JSON.stringify([sessionId, extensionName, resourceUri, toolName, cachedHtml]),
+    [sessionId, extensionName, resourceUri, toolName, cachedHtml]
+  );
+  return <McpAppInstance key={identity} {...props} />;
+}
+
+function McpAppInstance({
   resourceUri,
   extensionName,
   toolName,
@@ -624,7 +635,7 @@ export default function McpAppRenderer({
 
   const [state, dispatch] = useReducer(appReducer, undefined, (): AppState => {
     // On StrictMode remount, skip straight to ready if we have all cached data.
-    if (fetchedDataRef.current && sandboxUrlRef.current) {
+    if (fetchedDataRef.current && sandboxUrlRef.current?.csp === fetchedDataRef.current.meta.csp) {
       return {
         status: 'ready',
         html: fetchedDataRef.current.html,
@@ -755,13 +766,15 @@ export default function McpAppRenderer({
   useEffect(() => {
     if (state.status !== 'loading_sandbox') return;
 
-    if (sandboxUrlRef.current) {
+    if (sandboxUrlRef.current?.csp === pendingCsp) {
       const { url, csp } = sandboxUrlRef.current;
       dispatch({ type: 'SANDBOX_READY', sandboxUrl: url, sandboxCsp: csp });
       return;
     }
 
-    fetchMcpAppProxyUrl(pendingCsp).then((url) => {
+    let cancelled = false;
+    void fetchMcpAppProxyUrl(pendingCsp).then((url) => {
+      if (cancelled) return;
       if (url) {
         sandboxUrlRef.current = { url, csp: pendingCsp };
         dispatch({ type: 'SANDBOX_READY', sandboxUrl: url, sandboxCsp: pendingCsp });
@@ -769,18 +782,20 @@ export default function McpAppRenderer({
         dispatch({ type: 'SANDBOX_FAILED', message: intl.formatMessage(i18n.failedToInitSandbox) });
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [state.status, pendingCsp, intl]);
 
   const handleOpenLink = useCallback(
     async ({ url }: { url: string }) => {
+      const protocol = getProtocol(url);
+      if (!protocol || BLOCKED_PROTOCOLS.includes(protocol)) {
+        return { status: 'error' as const, message: intl.formatMessage(i18n.invalidUrl) };
+      }
       if (isProtocolSafe(url)) {
         await window.electron.openExternal(url);
         return { status: 'success' as const };
-      }
-
-      const protocol = getProtocol(url);
-      if (!protocol) {
-        return { status: 'error' as const, message: intl.formatMessage(i18n.invalidUrl) };
       }
 
       const result = await window.electron.showMessageBox({

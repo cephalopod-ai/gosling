@@ -113,28 +113,35 @@ async function createMainFileIpc() {
   };
   const publish = (artifactFiles: string[]) =>
     invoke('set-artifact-routing-config', 7, { outputs: [], artifactFiles });
-  return { invoke, publish, reportPath, outputRoot, launchRoot, directoryGrants };
+  const pickReport = async () => {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [reportPath],
+    });
+    expect(await invoke('select-artifact-file', 7)).toBe(await fs.realpath(reportPath));
+  };
+  return { invoke, publish, pickReport, reportPath, outputRoot, launchRoot, directoryGrants };
 }
 
 describe('live main artifact authorization', () => {
   it('copies complete UTF-8 contents beyond the preview limit, including relative paths', async () => {
-    const { invoke, publish, reportPath, outputRoot } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath, outputRoot } = await createMainFileIpc();
     const contents = '# Report\n\n' + 'é — 😀\n'.repeat(220_000) + '\nFinal paragraph.';
     await fs.writeFile(reportPath, contents);
-    await publish([reportPath]);
+    await pickReport();
     expect(await invoke('read-artifact-file', 7, reportPath)).toMatchObject({ truncated: true });
     await invoke('copy-artifact-contents', 7, path.basename(reportPath), outputRoot);
     expect(clipboard.writeText).toHaveBeenCalledWith(contents);
-    expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+    expect(dialog.showOpenDialog).toHaveBeenCalledTimes(1);
   });
 
   it('blocks unauthorized copy contents requests without changing the clipboard', async () => {
-    const { invoke, publish, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
     const neighbor = path.join(outputRoot, 'private.md');
     await fs.writeFile(neighbor, 'Private');
     const link = path.join(launchRoot, 'escape.md');
     await fs.symlink(neighbor, link);
-    await publish([reportPath]);
+    await pickReport();
     for (const [windowId, file] of [
       [8, reportPath],
       [7, neighbor],
@@ -184,10 +191,10 @@ describe('live main artifact authorization', () => {
   });
 
   it('preserves split UTF-8 characters and rejects a malformed final chunk', async () => {
-    const { invoke, publish, reportPath } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath } = await createMainFileIpc();
     const content = 'a'.repeat(64 * 1024 - 1) + '😀é';
     await fs.writeFile(reportPath, content);
-    await publish([reportPath]);
+    await pickReport();
     await invoke('copy-artifact-contents', 7, reportPath);
     expect(clipboard.writeText).toHaveBeenCalledWith(content);
     vi.mocked(clipboard.writeText).mockClear();
@@ -200,16 +207,16 @@ describe('live main artifact authorization', () => {
   });
 
   it('copies an empty text file successfully', async () => {
-    const { invoke, publish, reportPath } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath } = await createMainFileIpc();
     await fs.writeFile(reportPath, '');
-    await publish([reportPath]);
+    await pickReport();
     await invoke('copy-artifact-contents', 7, reportPath);
     expect(clipboard.writeText).toHaveBeenCalledWith('');
   });
 
   it('returns filesystem creation and modification times and observes later file changes', async () => {
-    const { invoke, publish, reportPath } = await createMainFileIpc();
-    await publish([reportPath]);
+    const { invoke, pickReport, reportPath } = await createMainFileIpc();
+    await pickReport();
     const modified = new Date('2025-06-01T09:10:11.000Z');
     await fs.utimes(reportPath, modified, modified);
     const stats = await fs.stat(reportPath);
@@ -224,18 +231,18 @@ describe('live main artifact authorization', () => {
     expect(await invoke('get-artifact-file-timestamps', 7, [reportPath])).toMatchObject({
       [reportPath]: { modifiedAt: updated.toISOString() },
     });
-    expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+    expect(dialog.showOpenDialog).toHaveBeenCalledTimes(1);
     expect(shell.openPath).not.toHaveBeenCalled();
   });
 
   it('keeps missing, directory, neighboring, other-window and escaping-symlink timestamps unavailable', async () => {
-    const { invoke, publish, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
     const privatePath = path.join(outputRoot, 'private.md');
     const missingPath = path.join(launchRoot, 'missing.md');
     const escapedPath = path.join(launchRoot, 'escape.md');
     await fs.writeFile(privatePath, 'private');
     await fs.symlink(privatePath, escapedPath);
-    await publish([reportPath]);
+    await pickReport();
     expect(
       await invoke('get-artifact-file-timestamps', 7, [
         privatePath,
@@ -255,8 +262,8 @@ describe('live main artifact authorization', () => {
   });
 
   it('does not substitute ctime when filesystem creation time is unavailable', async () => {
-    const { invoke, publish, reportPath } = await createMainFileIpc();
-    await publish([reportPath]);
+    const { invoke, pickReport, reportPath } = await createMainFileIpc();
+    await pickReport();
     const stats = await fs.stat(reportPath);
     stats.birthtimeMs = 0;
     stats.birthtime = new Date(0);
@@ -310,11 +317,11 @@ describe('live main artifact authorization', () => {
   });
 
   it('guards repository classification with the exact per-window file capability', async () => {
-    const { invoke, publish, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
     await fs.mkdir(path.join(outputRoot, '.git'));
     const sibling = path.join(outputRoot, 'private.md');
     await fs.writeFile(sibling, 'private');
-    await publish([reportPath]);
+    await pickReport();
     expect(await invoke('classify-artifact-repositories', 7, [reportPath, sibling])).toEqual({
       repositoryPaths: [reportPath],
       unavailablePaths: [sibling],
@@ -343,20 +350,46 @@ describe('live main artifact authorization', () => {
     }
   });
 
-  it('previews a session document outside launch roots without a picker', async () => {
+  it('refuses renderer-only artifact access outside approved roots', async () => {
     const { invoke, publish, reportPath } = await createMainFileIpc();
-    expect(await publish([reportPath])).toBe(true);
+    expect(await publish([reportPath])).toBe(false);
     expect(await invoke('read-artifact-file', 7, reportPath)).toMatchObject({
-      content: '# Repair plan\n\nSession output.',
-      error: null,
-      found: true,
+      found: false,
+      error: expect.stringContaining('outside approved roots'),
     });
+    for (const action of ['open-artifact-file', 'reveal-artifact-file', 'copy-artifact-contents']) {
+      await expect(invoke(action, 7, reportPath)).rejects.toThrow('outside approved roots');
+    }
+    expect(await invoke('trash-artifact-files', 7, [reportPath])).toMatchObject([
+      { status: 'failed', error: expect.stringContaining('outside approved roots') },
+    ]);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder).not.toHaveBeenCalled();
+    expect(shell.trashItem).not.toHaveBeenCalled();
     expect(dialog.showOpenDialog).not.toHaveBeenCalled();
   });
 
+  it('reveals unsupported files instead of launching them', async () => {
+    const { invoke, launchRoot } = await createMainFileIpc();
+    for (const file of [
+      'script.command',
+      'run.bat',
+      'app.ps1',
+      'executable.app',
+      'link.desktop',
+      'run.EXE',
+    ]) {
+      const filePath = path.join(launchRoot, file);
+      await fs.writeFile(filePath, 'content');
+      expect(await invoke('open-artifact-file', 7, filePath)).toBe(false);
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(await fs.realpath(filePath));
+    }
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
+
   it('supports relative previews, document titles, open and reveal through the same capability', async () => {
-    const { invoke, publish, reportPath, outputRoot } = await createMainFileIpc();
-    await publish([reportPath]);
+    const { invoke, pickReport, reportPath, outputRoot } = await createMainFileIpc();
+    await pickReport();
     expect(
       await invoke('read-artifact-file', 7, path.basename(reportPath), outputRoot)
     ).toMatchObject({ error: null });
@@ -367,7 +400,7 @@ describe('live main artifact authorization', () => {
     await invoke('reveal-artifact-file', 7, reportPath);
     expect(shell.openPath).toHaveBeenCalledWith(await fs.realpath(reportPath));
     expect(shell.showItemInFolder).toHaveBeenCalledWith(await fs.realpath(reportPath));
-    expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+    expect(dialog.showOpenDialog).toHaveBeenCalledTimes(1);
   });
 
   it('previews a folder the user approved in an earlier run without asking again', async () => {
@@ -387,10 +420,10 @@ describe('live main artifact authorization', () => {
   });
 
   it('does not grant neighboring files, another window or generic file IPC', async () => {
-    const { invoke, publish, reportPath, outputRoot } = await createMainFileIpc();
+    const { invoke, pickReport, reportPath, outputRoot } = await createMainFileIpc();
     const sibling = path.join(outputRoot, 'private.md');
     await fs.writeFile(sibling, 'private');
-    await publish([reportPath]);
+    await pickReport();
     for (const [windowId, filePath] of [
       [7, sibling],
       [8, reportPath],
@@ -404,29 +437,32 @@ describe('live main artifact authorization', () => {
     });
   });
 
-  it('revokes the previous session capability when routing changes or clears', async () => {
-    const { invoke, publish, reportPath, outputRoot } = await createMainFileIpc();
+  it('never turns a routing change into a new grant or widens a native grant to trash access', async () => {
+    const { invoke, publish, pickReport, reportPath, outputRoot } = await createMainFileIpc();
     const nextReport = path.join(outputRoot, 'next.md');
     await fs.writeFile(nextReport, '# Next');
-    await publish([reportPath]);
-    await publish([nextReport]);
-    expect(await invoke('read-artifact-file', 7, reportPath)).toMatchObject({
-      error: expect.stringContaining('outside approved roots'),
-    });
-    expect(await invoke('read-artifact-file', 7, nextReport)).toMatchObject({ error: null });
+    await pickReport();
+    expect(await publish([nextReport])).toBe(false);
     await invoke('set-artifact-routing-config', 7, null);
+    expect(await invoke('read-artifact-file', 7, reportPath)).toMatchObject({ error: null });
     expect(await invoke('read-artifact-file', 7, nextReport)).toMatchObject({
       error: expect.stringContaining('outside approved roots'),
     });
+    expect(await invoke('trash-artifact-files', 7, [reportPath])).toMatchObject([
+      { status: 'failed' },
+    ]);
+    expect(shell.trashItem).not.toHaveBeenCalled();
   });
 
   it('trashes an authorized output once and reports each denied or failed file honestly', async () => {
-    const { invoke, publish, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
+    const { invoke, publish, outputRoot, launchRoot } = await createMainFileIpc();
+    const reportPath = path.join(launchRoot, 'authorized.md');
+    await fs.writeFile(reportPath, 'approved');
     const failedFile = path.join(launchRoot, 'failed.md');
     const deniedFile = path.join(outputRoot, 'private.md');
     await fs.writeFile(failedFile, 'keep');
     await fs.writeFile(deniedFile, 'private');
-    await publish([reportPath]);
+    expect(await publish([reportPath])).toBe(true);
     vi.mocked(shell.trashItem).mockImplementation(async (filePath) => {
       if (filePath === (await fs.realpath(failedFile))) {
         throw Object.assign(new Error('Trash is unavailable'), { code: 'ENOENT' });
@@ -454,8 +490,10 @@ describe('live main artifact authorization', () => {
   });
 
   it('does not trash folders, symlinks or another window’s session files', async () => {
-    const { invoke, publish, reportPath, launchRoot } = await createMainFileIpc();
-    await publish([reportPath]);
+    const { invoke, publish, launchRoot } = await createMainFileIpc();
+    const reportPath = path.join(launchRoot, 'authorized.md');
+    await fs.writeFile(reportPath, 'approved');
+    expect(await publish([reportPath])).toBe(true);
     const link = path.join(launchRoot, 'link.md');
     await fs.symlink(reportPath, link);
     expect(await invoke('trash-artifact-files', 7, [launchRoot, link])).toEqual([
@@ -506,7 +544,9 @@ describe('live main artifact authorization', () => {
   });
 
   it('does not grant the outside target of a workspace symlink named in the session inventory', async () => {
-    const { invoke, publish, reportPath, launchRoot } = await createMainFileIpc();
+    const { invoke, publish, launchRoot } = await createMainFileIpc();
+    const reportPath = path.join(launchRoot, 'authorized.md');
+    await fs.writeFile(reportPath, 'approved');
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-outside-secret-'));
     temporaryDirectories.push(outsideRoot);
     const secret = path.join(outsideRoot, 'outside-note.md');
@@ -548,32 +588,42 @@ describe('live main artifact authorization', () => {
     });
   });
 
-  it('reads the authorized file without following a symlink swapped in after the check', async () => {
-    const { invoke, publish, reportPath, outputRoot } = await createMainFileIpc();
-    await publish([reportPath]);
-    const secret = path.join(outputRoot, 'private.md');
-    await fs.writeFile(secret, 'SWAPPED-SECRET-MARKER');
-    const canonicalReport = await fs.realpath(reportPath);
-    const originalOpen = fs.open.bind(fs);
-    const open = vi.spyOn(fs, 'open').mockImplementation(async (filePath, ...rest) => {
-      if (filePath === canonicalReport) {
-        await fs.unlink(canonicalReport);
-        await fs.symlink(secret, canonicalReport);
+  it.each(['read-artifact-file', 'read-file', 'read-artifact-titles'])(
+    'blocks symlinks swapped into %s after authorization',
+    async (channel) => {
+      const { invoke, launchRoot, outputRoot } = await createMainFileIpc();
+      const reportPath = path.join(launchRoot, 'authorized.md');
+      await fs.writeFile(reportPath, '# Report');
+      const secret = path.join(outputRoot, 'private.md');
+      await fs.writeFile(secret, '# SWAPPED-SECRET-MARKER');
+      const canonicalReport = await fs.realpath(reportPath);
+      const originalOpen = fs.open.bind(fs);
+      const open = vi.spyOn(fs, 'open').mockImplementation(async (filePath, ...rest) => {
+        if (filePath === canonicalReport) {
+          await fs.unlink(canonicalReport);
+          await fs.symlink(secret, canonicalReport);
+        }
+        return originalOpen(filePath, ...rest);
+      });
+      try {
+        const result = await invoke(
+          channel,
+          7,
+          channel === 'read-artifact-titles' ? [{ filePath: reportPath }] : reportPath
+        );
+        expect(open).toHaveBeenCalledWith(canonicalReport, expect.any(Number));
+        if (channel === 'read-artifact-titles') expect(result).toEqual({});
+        else expect(result).toMatchObject({ found: false });
+        expect(JSON.stringify(result)).not.toContain('SWAPPED-SECRET-MARKER');
+      } finally {
+        open.mockRestore();
       }
-      return originalOpen(filePath, ...rest);
-    });
-    try {
-      const result = await invoke('read-artifact-file', 7, reportPath);
-      expect(result).toMatchObject({ found: false, content: '' });
-      expect(JSON.stringify(result)).not.toContain('SWAPPED-SECRET-MARKER');
-    } finally {
-      open.mockRestore();
     }
-  });
+  );
 
   it('rejects a symlink retargeted after validation and preserves ordinary directory access', async () => {
-    const { invoke, publish, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
-    await publish([reportPath]);
+    const { invoke, pickReport, reportPath, outputRoot, launchRoot } = await createMainFileIpc();
+    await pickReport();
     const otherFile = path.join(outputRoot, 'other.txt');
     await fs.writeFile(otherFile, 'private');
     await fs.unlink(reportPath);

@@ -510,7 +510,7 @@ impl GoslingAcpAgent {
             )
             .with_code_execution_runtime(config.resolve_gosling_code_execution_runtime())
             .with_workspace_service(Arc::clone(&workspace_service));
-            let agent_manager = Arc::new(AgentManager::new(agent_config, None).await?);
+            let agent_manager = AgentManager::shared(agent_config, None).await?;
 
             Ok(Self {
                 runtime_paths: agent_runtime_paths,

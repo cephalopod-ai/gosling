@@ -1,6 +1,8 @@
 import type { SaveDialogOptions, SaveDialogReturnValue } from 'electron';
 import { Buffer } from 'node:buffer';
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
+import { writeFileAtomic } from './atomicFile';
 import path from 'node:path';
 import type { ArtifactSaveRequest, ArtifactSaveResponse } from '../types/artifactRouter';
 
@@ -52,14 +54,27 @@ export async function saveArtifactWithDialog(
       request.source.baseDirectory
     );
     if (path.resolve(sourcePath) !== targetPath) {
-      await fs.copyFile(sourcePath, targetPath);
+      const source = await fs.open(
+        sourcePath,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+      );
+      try {
+        if (!(await source.stat()).isFile()) throw new Error('The selected output is not a file');
+        await writeFileAtomic(targetPath, async (file) => {
+          for await (const chunk of source.createReadStream({ autoClose: false })) {
+            await file.writeFile(chunk);
+          }
+        });
+      } finally {
+        await source.close();
+      }
     }
   } else {
     const content =
       request.source.encoding === 'base64'
         ? decodeBase64(request.source.content)
         : request.source.content;
-    await fs.writeFile(targetPath, content);
+    await writeFileAtomic(targetPath, (file) => file.writeFile(content));
   }
   return { canceled: false, filePath: targetPath };
 }

@@ -52,6 +52,7 @@
             var isDark = document.documentElement.style.colorScheme === "dark";
             mermaid.initialize({
                 startOnLoad: false,
+                securityLevel: "strict",
                 theme: isDark ? "dark" : "default",
                 themeVariables: isDark
                     ? {
@@ -135,7 +136,10 @@
             }).catch(function (err) {
                 // Remove any error artefacts mermaid injected (bomb-icon SVGs, etc.)
                 document.querySelectorAll('[id^="d' + uid + '"]').forEach(function (el) { el.remove(); });
-                output.innerHTML = '<div class="mermaid-error">' + (err.message || err) + "</div>";
+                var message = document.createElement("div");
+                message.className = "mermaid-error";
+                message.textContent = err.message || err;
+                output.replaceChildren(message);
                 setTimeout(McpAppBridge.reportSize, 80);
             });
         }

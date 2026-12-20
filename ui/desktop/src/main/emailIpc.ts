@@ -78,6 +78,10 @@ const OPERATIONS = new Set([
   'retryResearch',
 ]);
 
+type WorkerRequest =
+  | Exclude<EmailRequest, { op: 'send' }>
+  | (Extract<EmailRequest, { op: 'send' }> & { draft_digest: string });
+
 interface Options {
   isPackaged: boolean;
   resourcesPath: string;
@@ -144,19 +148,25 @@ export class DesktopEmailWorker {
     if (request.op === 'send') {
       const snapshot = await this.enqueue({ op: 'status' });
       const item = snapshot.activity.find((entry) => entry.id === request.id);
-      if (snapshot.revision !== request.revision || !item?.draft) {
+      if (snapshot.revision !== request.revision || !item?.draft?.digest || !item.draft.subject) {
         throw new Error('This reply changed. Refresh Email settings and try again');
       }
       const decision = await dialog.showMessageBox(window, {
         type: 'question',
         title: 'Send email reply',
         message: `Send a reply to ${item.draft.recipient}?`,
-        detail: item.draft.text.slice(0, 800),
+        detail: `Subject: ${item.draft.subject}\n\n${item.draft.text}`,
         buttons: ['Cancel', 'Send reply'],
         defaultId: 0,
         cancelId: 0,
       });
       if (decision.response !== 1) return snapshot;
+      return await this.enqueue({
+        op: 'send',
+        id: item.id,
+        revision: snapshot.revision,
+        draft_digest: item.draft.digest,
+      });
     }
     if (['save', 'pause', 'disconnect', 'forget'].includes(request.op)) {
       this.pollGeneration += 1;
@@ -165,7 +175,7 @@ export class DesktopEmailWorker {
     return await this.enqueue(request);
   }
 
-  private enqueue(request: EmailRequest): Promise<EmailSnapshot> {
+  private enqueue(request: WorkerRequest): Promise<EmailSnapshot> {
     const generation = this.pollGeneration;
     const result = this.pending.then(async () => {
       if (this.stopped) throw new Error('Email worker is stopping');
@@ -180,7 +190,7 @@ export class DesktopEmailWorker {
     return result;
   }
 
-  private async run(request: EmailRequest): Promise<EmailSnapshot> {
+  private async run(request: WorkerRequest): Promise<EmailSnapshot> {
     const payload = JSON.stringify(request);
     if (Buffer.byteLength(payload) >= MAX_REQUEST) throw new Error('Email request is too large');
     const binary = findGoslingBinaryPath(this.options);

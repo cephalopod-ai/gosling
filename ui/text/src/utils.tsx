@@ -32,6 +32,17 @@ export function interactiveTerminalError(
   );
 }
 
+export function centeredListStart(selected: number, total: number, rows: number) {
+  return Math.max(0, Math.min(total - rows, selected - Math.floor(rows / 2)));
+}
+
+export function selectorLayout(height: number) {
+  const gap = height >= 24 ? 1 : 0;
+  // Title, subtitle, bordered search, two scroll indicators and footer.
+  const contentRows = height - (1 + 1 + 3 + 2 + 1) - 8 * gap;
+  return { gap, contentRows: Math.max(1, contentRows) };
+}
+
 export function truncateTerminalText(value: string, maxCells: number): string {
   const normalized = value.replace(/\s+/gu, " ").trim();
   const budget = Math.max(0, Math.floor(maxCells));

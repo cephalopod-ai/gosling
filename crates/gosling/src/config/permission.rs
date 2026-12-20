@@ -278,21 +278,22 @@ impl PermissionManager {
                 mutating_tool_names.push(tool.name.to_string());
             }
         }
-        if !mutating_tool_names.is_empty() {
-            self.bulk_update_smart_approve_permissions(
-                &mutating_tool_names,
-                PermissionLevel::AskBefore,
-            );
+        if mutating_tool_names.is_empty() {
+            return;
         }
-    }
-
-    fn bulk_update_smart_approve_permissions(&self, tool_names: &[String], level: PermissionLevel) {
-        let updates = tool_names
-            .iter()
-            .cloned()
-            .map(|tool_name| (tool_name, level.clone()))
-            .collect::<Vec<_>>();
-        if let Err(e) = self.apply_permission_updates(SMART_APPROVE_PERMISSION, &updates) {
+        // Check the latest denials under the same lock as the annotation write.
+        if let Err(e) = self.mutate_permissions(|map| {
+            let policy = map.entry(SMART_APPROVE_PERMISSION.to_string()).or_default();
+            for name in mutating_tool_names {
+                if policy.never_allow.contains(&name) {
+                    continue;
+                }
+                policy.always_allow.retain(|tool| tool != &name);
+                if !policy.ask_before.contains(&name) {
+                    policy.ask_before.push(name);
+                }
+            }
+        }) {
             tracing::error!(
                 security.event_type = "permission_persist_failed",
                 error = %e,
@@ -571,6 +572,31 @@ mod tests {
 
         let permission = manager.get_smart_approve_permission("tool2");
         assert_eq!(permission, Some(PermissionLevel::AskBefore));
+    }
+
+    #[test]
+    fn mutating_annotations_only_tighten_existing_decisions() {
+        let (manager, _dir) = create_test_permission_manager();
+        manager
+            .update_smart_approve_permission("deny", PermissionLevel::NeverAllow)
+            .unwrap();
+        manager
+            .update_smart_approve_permission("allow", PermissionLevel::AlwaysAllow)
+            .unwrap();
+        let tools = ["allow", "deny"].map(|name| {
+            Tool::new(name, "", object!({"type": "object"}))
+                .annotate(ToolAnnotations::new().read_only(false))
+        });
+        manager.apply_tool_annotations(&tools);
+        manager.apply_tool_annotations(&tools);
+        assert_eq!(
+            manager.get_smart_approve_permission("deny"),
+            Some(PermissionLevel::NeverAllow)
+        );
+        assert_eq!(
+            manager.get_smart_approve_permission("allow"),
+            Some(PermissionLevel::AskBefore)
+        );
     }
 
     #[test]

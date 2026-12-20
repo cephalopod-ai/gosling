@@ -20,6 +20,38 @@ use gosling_providers::conversation::token_usage::Usage;
 use sqlx::Sqlite;
 use std::path::PathBuf;
 
+impl super::SessionManager {
+    /// Check the exact write (including database triggers) before contacting
+    /// the provider. Release the writer during its RPC, then require that the
+    /// stored mode hasn't changed before committing the acknowledged mode.
+    pub(crate) async fn prepare_mode_update(
+        &self,
+        session_id: &str,
+        mode: GoslingMode,
+    ) -> Result<SessionUpdateBuilder<'_>> {
+        let _write_guard = self.storage.acquire_write_guard().await;
+        let mut tx = self
+            .storage
+            .pool()
+            .await?
+            .begin_with("BEGIN IMMEDIATE")
+            .await?;
+        self.storage
+            .ensure_turn_write_in_tx(&mut tx, session_id)
+            .await?;
+        let previous: String = sqlx::query_scalar("SELECT gosling_mode FROM sessions WHERE id = ?")
+            .bind(session_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        SessionStorage::apply_update_in_tx(&mut tx, self.update(session_id).gosling_mode(mode))
+            .await?;
+        tx.rollback().await?;
+        let mut update = self.update(session_id).gosling_mode(mode);
+        update.expected_gosling_mode = Some(previous);
+        Ok(update)
+    }
+}
+
 impl SessionStorage {
     pub(super) async fn create_session(
         &self,
@@ -322,6 +354,9 @@ impl SessionStorage {
         if guard_on_user_set_name {
             query.push_str(" AND user_set_name = 0");
         }
+        if builder.expected_gosling_mode.is_some() {
+            query.push_str(" AND gosling_mode = ?");
+        }
 
         let mut q = sqlx::query(&query);
 
@@ -414,9 +449,16 @@ impl SessionStorage {
         }
 
         q = q.bind(&builder.session_id);
+        if let Some(expected) = &builder.expected_gosling_mode {
+            q = q.bind(expected);
+        }
         let result = q.execute(&mut **tx).await?;
 
         if result.rows_affected() == 0 {
+            anyhow::ensure!(
+                builder.expected_gosling_mode.is_none(),
+                "Session mode changed or session was removed. Reload the session before retrying."
+            );
             if guard_on_user_set_name {
                 // The guarded UPDATE matched zero rows because either the
                 // session doesn't exist, or it does but user_set_name was
@@ -475,6 +517,7 @@ impl SessionStorage {
         current_usage_estimated: bool,
         last_request_usage: Option<Usage>,
     ) -> Result<()> {
+        let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         self.ensure_turn_write_in_tx(&mut tx, session_id).await?;
@@ -695,6 +738,11 @@ impl SessionStorage {
         crate::authentication::validate_settings(settings)?;
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        anyhow::ensure!(
+            !Self::has_open_plan_in_tx(&mut tx, session_id).await?,
+            "provider or model transitions are blocked while session {session_id} has an open plan"
+        );
         let result = sqlx::query(
             r#"UPDATE sessions SET
             credential_profile_id = ?, credential_profile_name = ?, credential_binding_id = NULL,
@@ -705,11 +753,12 @@ impl SessionStorage {
         .bind(profile_name)
         .bind(serde_json::to_string(settings)?)
         .bind(session_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         if result.rows_affected() == 0 {
             return Err(super::SessionNotFound.into());
         }
+        tx.commit().await?;
         Ok(())
     }
 

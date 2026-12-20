@@ -2,10 +2,11 @@ use anyhow::Result;
 use gosling_providers::conversation::token_usage::{ProviderUsage, Usage};
 use gosling_providers::errors::ProviderError;
 use gosling_providers::formats::openai::{is_valid_function_name, sanitize_function_name};
+use gosling_providers::http_status::MAX_JSON_RESPONSE_BYTES;
 use gosling_providers::model::ModelConfig;
 use gosling_providers::thinking::ThinkingEffort;
 use rmcp::model::{
-    object, AnnotateAble, CallToolRequestParams, ErrorCode, ErrorData, RawContent, Role, Tool,
+    AnnotateAble, CallToolRequestParams, ErrorCode, ErrorData, RawContent, Role, Tool,
 };
 use serde::Serialize;
 use std::borrow::Cow;
@@ -282,21 +283,19 @@ fn process_response_part_impl(
             };
             Some(MessageContent::tool_request(id, Err(error)))
         } else {
-            let arguments = function_call
-                .get("args")
-                .map(|params| object(params.clone()));
+            let tool_call = match function_call.get("args") {
+                Some(args) => gosling_providers::json::tool_call_with_arguments(
+                    name.to_string(),
+                    args.clone(),
+                ),
+                None => Ok(CallToolRequestParams::new(name.to_string())),
+            };
             let effective_signature = signature.or(last_signature.as_deref());
             let metadata = effective_signature.map(metadata_with_signature);
 
             Some(MessageContent::tool_request_with_metadata(
                 id,
-                Ok({
-                    let mut params = CallToolRequestParams::new(name.to_string());
-                    if let Some(args) = arguments {
-                        params = params.with_arguments(args);
-                    }
-                    params
-                }),
+                tool_call,
                 metadata.as_ref(),
             ))
         }
@@ -377,58 +376,47 @@ where
         let mut final_usage: Option<ProviderUsage> = None;
         let mut last_signature: Option<String> = None;
         let stream_id = Uuid::new_v4().to_string();
-        let mut incomplete_data: Option<String> = None;
+        let mut incomplete_data = String::new();
+        let mut completed = false;
+        let mut interrupted = false;
+        // The agent can execute a tool as soon as it is yielded. Keep the tail
+        // from the first tool onward in order until the stream is complete.
+        let mut pending = Vec::new();
+        let mut pending_bytes = 0usize;
 
         while let Some(line_result) = stream.next().await {
             let line = line_result?;
 
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || line.starts_with(':') {
                 continue;
             }
 
-            let data_part = if line.starts_with("data: ") {
-                line.strip_prefix("data: ").unwrap()
+            let data_part = if let Some(data) = line.strip_prefix("data:") {
+                data.strip_prefix(' ').unwrap_or(data)
             } else if line.starts_with("event:") || line.starts_with("id:") || line.starts_with("retry:") {
                 continue;
-            } else if incomplete_data.is_some() {
+            } else if !incomplete_data.is_empty() {
                 &line
             } else {
                 continue;
             };
 
             if data_part.trim() == "[DONE]" {
+                completed = true;
                 break;
             }
 
-            let chunk: Value = if let Some(ref mut incomplete) = incomplete_data {
-                incomplete.push_str(data_part);
-                match serde_json::from_str(incomplete) {
-                    Ok(v) => {
-                        incomplete_data = None;
-                        v
-                    }
-                    Err(e) => {
-                        if e.is_eof() {
-                            continue;
-                        }
-                        tracing::warn!("Failed to parse streaming chunk: {}", e);
-                        incomplete_data = None;
-                        continue;
-                    }
-                }
-            } else {
-                match serde_json::from_str(data_part) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if e.is_eof() {
-                            incomplete_data = Some(data_part.to_string());
-                            continue;
-                        }
-                        tracing::warn!("Failed to parse streaming chunk: {}", e);
-                        continue;
-                    }
-                }
+            if incomplete_data.len().saturating_add(data_part.len()) > MAX_JSON_RESPONSE_BYTES {
+                Err(ProviderError::RequestFailed("Google streaming event exceeded the byte limit".into()))?;
+            }
+            incomplete_data.push_str(data_part);
+            let chunk: Value = match serde_json::from_str(&incomplete_data) {
+                Ok(v) => v,
+                Err(error) if error.is_eof() => continue,
+                Err(error) => Err(error)?,
             };
+            let event_bytes = incomplete_data.len();
+            incomplete_data.clear();
 
             if let Some(error) = chunk.get("error") {
                 let message = error
@@ -439,9 +427,17 @@ where
                     .get("status")
                     .and_then(|s| s.as_str())
                     .unwrap_or("UNKNOWN");
-                Err::<(), ProviderError>(ProviderError::RequestFailed(format!(
-                    "Google API error ({status}): {message}"
-                )))?;
+                let details = gosling_providers::secret_redaction::redact_secrets(
+                    &format!("Google API error ({status}): {message}"),
+                );
+                let error = match error.get("code").and_then(Value::as_u64) {
+                    Some(429) => ProviderError::RateLimitExceeded { details, retry_delay: None },
+                    Some(500..=599) => ProviderError::ServerError(details),
+                    None if status == "RESOURCE_EXHAUSTED" => ProviderError::RateLimitExceeded { details, retry_delay: None },
+                    None if matches!(status, "UNAVAILABLE" | "INTERNAL") => ProviderError::ServerError(details),
+                    _ => ProviderError::RequestFailed(details),
+                };
+                Err::<(), ProviderError>(error)?;
             }
 
             if let Ok(usage) = get_usage(&chunk) {
@@ -454,28 +450,51 @@ where
                 }
             }
 
-            let parts = chunk
-                .get("candidates")
-                .and_then(|v| v.as_array())
-                .and_then(|c| c.first())
-                .and_then(|c| c.get("content"))
+            let candidate = chunk.get("candidates").and_then(|v| v.as_array()).and_then(|c| c.first());
+            if let Some(reason) = candidate.and_then(|c| c.get("finishReason")).and_then(Value::as_str) {
+                if !matches!(reason, "" | "FINISH_REASON_UNSPECIFIED") {
+                    completed = true;
+                    interrupted |= reason != "STOP";
+                }
+            }
+            let parts = candidate.and_then(|c| c.get("content"))
                 .and_then(|c| c.get("parts"))
                 .and_then(|p| p.as_array());
 
             if let Some(parts) = parts {
                 for part in parts {
                     if let Some(content) = process_response_part_impl(part, &mut last_signature) {
+                        let is_tool = matches!(content, MessageContent::ToolRequest(_));
                         let message = Message::new(
                             Role::Assistant,
                             chrono::Utc::now().timestamp(),
                             vec![content],
                         ).with_id(stream_id.clone());
-                        yield (Some(message), None);
+                        if pending.is_empty() && !is_tool {
+                            yield (Some(message), None);
+                        } else {
+                            pending.push(message);
+                        }
+                    }
+                }
+                if !pending.is_empty() {
+                    pending_bytes = pending_bytes.saturating_add(event_bytes);
+                    if pending_bytes > MAX_JSON_RESPONSE_BYTES {
+                        Err(ProviderError::RequestFailed("Google tool response exceeded the byte limit".into()))?;
                     }
                 }
             }
         }
 
+        if !completed || !incomplete_data.is_empty() {
+            Err(ProviderError::NetworkError("Google stream ended before completion".into()))?;
+        }
+        if interrupted && !pending.is_empty() {
+            Err(ProviderError::RequestFailed("Google stopped before completing its tool calls".into()))?;
+        }
+        for message in pending {
+            yield (Some(message), None);
+        }
         if let Some(usage) = final_usage {
             yield (None, Some(usage));
         }
@@ -650,7 +669,7 @@ pub fn create_request(
 mod tests {
     use super::*;
     use crate::conversation::message::Message;
-    use rmcp::model::{CallToolRequestParams, CallToolResult};
+    use rmcp::model::{object, CallToolRequestParams, CallToolResult};
     use rmcp::{model::Content, object};
     use serde_json::json;
     use std::collections::HashMap;
@@ -909,6 +928,33 @@ mod tests {
     }
 
     #[test]
+    fn invalid_function_arguments_are_not_converted_to_empty_calls() {
+        let response = json!({"candidates":[{"content":{"parts":[
+            {"functionCall":{"name":"read","args":false}},
+            {"functionCall":{"name":"list"}}
+        ]}}]});
+        let message = response_to_message(response).unwrap();
+        assert_eq!(
+            message.content[0]
+                .as_tool_request()
+                .unwrap()
+                .tool_call
+                .as_ref()
+                .unwrap_err()
+                .code,
+            ErrorCode::INVALID_PARAMS
+        );
+        assert!(message.content[1]
+            .as_tool_request()
+            .unwrap()
+            .tool_call
+            .as_ref()
+            .unwrap()
+            .arguments
+            .is_none());
+    }
+
+    #[test]
     fn test_response_to_message_with_invalid_function_name() {
         let response = json!({
             "candidates": [{
@@ -1146,7 +1192,7 @@ mod tests {
         r#""parts": [{"text": " world"}]}}]}"#,
         "\n",
         r#"data: {"candidates": [{"content": {"role": "model", "#,
-        r#""parts": [{"text": "!"}]}}], "#,
+        r#""parts": [{"text": "!"}]}, "finishReason": "STOP"}], "#,
         r#""usageMetadata": {"promptTokenCount": 10, "#,
         r#""candidatesTokenCount": 3, "totalTokenCount": 13}}"#
     );
@@ -1154,7 +1200,7 @@ mod tests {
     const GOOGLE_FUNCTION_STREAM: &str = concat!(
         r#"data: {"candidates": [{"content": {"role": "model", "#,
         r#""parts": [{"functionCall": {"name": "test_tool", "#,
-        r#""args": {"param": "value"}}}]}}], "#,
+        r#""args": {"param": "value"}}}]}, "finishReason": "STOP"}], "#,
         r#""usageMetadata": {"promptTokenCount": 5, "#,
         r#""candidatesTokenCount": 2, "totalTokenCount": 7}}"#
     );
@@ -1235,13 +1281,17 @@ mod tests {
         use futures::StreamExt;
 
         async fn collect_streaming_text(raw: &str) -> (String, usize) {
-            let lines: Vec<Result<String, anyhow::Error>> =
-                raw.lines().map(|l| Ok(l.to_string())).collect();
+            let lines: Vec<Result<String, anyhow::Error>> = raw
+                .lines()
+                .chain(["data: [DONE]"])
+                .map(|l| Ok(l.to_string()))
+                .collect();
             let stream = Box::pin(futures::stream::iter(lines));
             let mut msg_stream = std::pin::pin!(response_to_streaming_message(stream));
             let mut text = String::new();
             let mut thinking = 0usize;
-            while let Some(Ok((message, _))) = msg_stream.next().await {
+            while let Some(item) = msg_stream.next().await {
+                let (message, _) = item.unwrap();
                 if let Some(msg) = message {
                     for c in &msg.content {
                         match c {
@@ -1304,6 +1354,82 @@ mod tests {
         .await;
         assert_eq!(thinking, 1);
         assert_eq!(text, "visible");
+    }
+
+    #[tokio::test]
+    async fn split_google_event_cannot_bypass_line_limit() {
+        use futures::StreamExt;
+        let lines = [
+            Ok("data:{\"text\":\"".to_owned()),
+            Ok(format!("data:{}", "x".repeat(MAX_JSON_RESPONSE_BYTES - 5))),
+        ];
+        let mut messages =
+            std::pin::pin!(response_to_streaming_message(futures::stream::iter(lines)));
+        let error = messages.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RequestFailed(message)) if message.contains("byte limit"))
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_google_streams_do_not_release_tools_or_usage() {
+        use futures::StreamExt;
+        for raw in [
+            r#"data:{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{}}}]}}],"usageMetadata":{"promptTokenCount":5}}"#,
+            "data:{\ndata:[DONE]",
+        ] {
+            let stream = futures::stream::iter(raw.lines().map(|line| Ok(line.to_owned())));
+            let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+            let error = messages.next().await.unwrap().unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<ProviderError>(),
+                Some(ProviderError::NetworkError(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn done_does_not_release_interrupted_google_tool_calls() {
+        use futures::StreamExt;
+        for reason in ["MAX_TOKENS", "SAFETY", "MALFORMED_FUNCTION_CALL"] {
+            let chunk = json!({"candidates":[{"finishReason":reason,"content":{"parts":[
+                {"functionCall":{"name":"read","args":{}}}
+            ]}}]});
+            let lines = [Ok(format!("data:{chunk}")), Ok("data:[DONE]".to_owned())];
+            let mut messages =
+                std::pin::pin!(response_to_streaming_message(futures::stream::iter(lines)));
+            let error = messages.next().await.unwrap().unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<ProviderError>(),
+                Some(ProviderError::RequestFailed(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn google_stream_accepts_compact_data_and_classifies_retryable_errors() {
+        use futures::{StreamExt, TryStreamExt};
+        let lines = [
+            r#"data:{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}"#,
+            "data:[DONE]",
+        ];
+        let stream = futures::stream::iter(lines.map(|line| Ok(line.to_owned())));
+        let items = response_to_streaming_message(stream)
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(items[0].0.as_ref().unwrap().as_concat_text(), "hello");
+        for code in [429, 503] {
+            let line = format!("data:{}", json!({"error":{"code":code,"message":"retry"}}));
+            let stream = futures::stream::iter([Ok(line)]);
+            let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+            let error = messages.next().await.unwrap().unwrap_err();
+            assert!(matches!(
+                (code, error.downcast_ref::<ProviderError>()),
+                (429, Some(ProviderError::RateLimitExceeded { .. }))
+                    | (503, Some(ProviderError::ServerError(_)))
+            ));
+        }
     }
 
     #[tokio::test]

@@ -100,6 +100,15 @@ impl Activity {
         }
     }
 
+    pub fn draft_digest(&self) -> Result<String> {
+        let draft = self
+            .draft
+            .as_ref()
+            .context("This reply is no longer available")?;
+        let content = serde_json::to_vec(&(&self.id, &self.subject, draft))?;
+        Ok(blake3::hash(&content).to_hex().to_string())
+    }
+
     fn retained(&self) -> bool {
         self.draft.is_some() || self.local_body.is_some() || self.trashed.is_some()
     }
@@ -229,12 +238,20 @@ impl Ledger {
                 "hasCredentials": account.secret_id.is_some(),
             })
         });
-        Ok(serde_json::json!({
+        let mut snapshot = serde_json::json!({
             "revision": self.revision,
             "account": account,
             "activity": self.activity,
             "lastStatus": self.last_status,
-        }))
+        });
+        for (index, item) in self.activity.iter().enumerate() {
+            if item.draft.is_some() {
+                let draft = &mut snapshot["activity"][index]["draft"];
+                draft["subject"] = super::submission::reply_subject(&item.subject).into();
+                draft["digest"] = item.draft_digest()?.into();
+            }
+        }
+        Ok(snapshot)
     }
 
     /// Records a failed classification of `message` and reports whether it should be retried on
