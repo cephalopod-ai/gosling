@@ -18,7 +18,6 @@ import log from './logger';
 import { desktopCommandChannels, rendererEventChannels } from '../ipc/channels';
 import type { UpdaterEvent } from '../ipc/channels';
 import { githubUpdater } from './githubUpdater';
-import { loadRecentDirs } from './recentDirs';
 import { errorMessage } from './conversionUtils';
 import {
   trackUpdateCheckStarted,
@@ -30,14 +29,14 @@ import {
 } from './analytics';
 
 let updateAvailable = false;
-let trayRef: Tray | null = null;
+type TrayRef = { tray: Tray; showWindow: () => Promise<void> };
+let trayRef: TrayRef | null = null;
 let isUsingGitHubFallback = false;
 let githubUpdateInfo: {
   latestVersion?: string;
   downloadUrl?: string;
   releaseUrl?: string;
   downloadPath?: string;
-  extractedPath?: string;
 } = {};
 
 // Store update state
@@ -231,6 +230,7 @@ export function registerUpdateIpcHandlers(targetIpcMain: Pick<IpcMain, 'handle'>
   targetIpcMain.handle(desktopCommandChannels.downloadUpdate, async () => {
     try {
       if (isUsingGitHubFallback && githubUpdateInfo.downloadUrl && githubUpdateInfo.latestVersion) {
+        const checkedUpdate = githubUpdateInfo;
         log.info('Using GitHub fallback for download...');
         lastReportedProgress = 0; // Reset progress tracking
         trackUpdateDownloadStarted(githubUpdateInfo.latestVersion, 'github-fallback');
@@ -239,6 +239,7 @@ export function registerUpdateIpcHandlers(targetIpcMain: Pick<IpcMain, 'handle'>
           githubUpdateInfo.downloadUrl,
           githubUpdateInfo.latestVersion,
           (percent) => {
+            if (checkedUpdate !== githubUpdateInfo) return;
             // Only send if progress increased (monotonic)
             if (percent > lastReportedProgress) {
               lastReportedProgress = percent;
@@ -248,9 +249,11 @@ export function registerUpdateIpcHandlers(targetIpcMain: Pick<IpcMain, 'handle'>
           }
         );
 
+        if (checkedUpdate !== githubUpdateInfo) {
+          return { success: false, error: 'Superseded by a newer update check' };
+        }
         if (result.success && result.downloadPath) {
           githubUpdateInfo.downloadPath = result.downloadPath;
-          githubUpdateInfo.extractedPath = result.extractedPath;
           trackUpdateDownloadCompleted(true, githubUpdateInfo.latestVersion, 'github-fallback');
           sendStatusToWindow('update-downloaded', { version: githubUpdateInfo.latestVersion });
           return { success: true, error: null };
@@ -289,31 +292,29 @@ export function registerUpdateIpcHandlers(targetIpcMain: Pick<IpcMain, 'handle'>
       log.info('Installing update from GitHub fallback...');
 
       try {
-        // Use the stored extracted path if available, otherwise download path
-        const updatePath = githubUpdateInfo.extractedPath || githubUpdateInfo.downloadPath;
+        const checkedUpdate = githubUpdateInfo;
+        const updatePath = checkedUpdate.downloadPath;
 
         if (!updatePath) {
           throw new Error('Update file path not found. Please download the update first.');
         }
 
-        // Check if the update path exists
-        try {
-          await fs.access(updatePath);
-        } catch {
+        const stats = await fs.lstat(updatePath).catch(() => null);
+        if (!stats?.isFile() || checkedUpdate !== githubUpdateInfo) {
           throw new Error('Update file not found. Please download the update first.');
         }
 
-        // Improved dialog with clearer instructions
         const dialogResult = (await dialog.showMessageBox({
           type: 'info',
           title: 'Update Ready to Install',
-          message: `Version ${githubUpdateInfo.latestVersion} is ready to install.`,
-          detail: `The update has been downloaded and extracted. To complete the installation:\n\n1. Click "Open Folder" to view the new Gosling.app\n2. Quit Gosling (this app will close)\n3. Drag the new Gosling.app to your Applications folder\n4. Replace the existing app when prompted\n\nThe update will be available the next time you launch Gosling.`,
-          buttons: ['Open Folder & Quit', 'Open Folder Only', 'Cancel'],
+          message: `Version ${checkedUpdate.latestVersion} is ready to install.`,
+          detail: `Show ${path.basename(updatePath)} in your downloads. Extract the ZIP, quit Gosling, and replace your installed application with the new version.`,
+          buttons: ['Show ZIP & Quit', 'Show ZIP Only', 'Cancel'],
           defaultId: 0,
           cancelId: 2,
         })) as unknown as { response: number };
 
+        if (checkedUpdate !== githubUpdateInfo) return;
         if (dialogResult.response === 0) {
           trackUpdateInstallInitiated(
             githubUpdateInfo.latestVersion || 'unknown',
@@ -368,11 +369,7 @@ export function registerUpdateIpcHandlers(targetIpcMain: Pick<IpcMain, 'handle'>
 }
 
 // Configure auto-updater
-export function setupAutoUpdater(tray?: Tray) {
-  if (tray) {
-    trayRef = tray;
-  }
-
+export function setupAutoUpdater() {
   log.info('Setting up auto-updater...');
   log.info(`Current app version: ${app.getVersion()}`);
   log.info(`Platform: ${process.platform}, Arch: ${process.arch}`);
@@ -717,6 +714,7 @@ async function githubAutoDownload(
   latestVersion: string,
   contextLabel = ''
 ): Promise<void> {
+  const checkedUpdate = githubUpdateInfo;
   // Reset progress tracking for new download
   lastReportedProgress = 0;
   trackUpdateDownloadStarted(latestVersion, 'github-fallback');
@@ -726,6 +724,7 @@ async function githubAutoDownload(
       downloadUrl,
       latestVersion,
       (percent) => {
+        if (checkedUpdate !== githubUpdateInfo) return;
         // Only send if progress increased (monotonic)
         if (percent > lastReportedProgress) {
           lastReportedProgress = percent;
@@ -735,9 +734,9 @@ async function githubAutoDownload(
       }
     );
 
+    if (checkedUpdate !== githubUpdateInfo) return;
     if (downloadResult.success && downloadResult.downloadPath) {
       githubUpdateInfo.downloadPath = downloadResult.downloadPath;
-      githubUpdateInfo.extractedPath = downloadResult.extractedPath;
       trackUpdateDownloadCompleted(true, latestVersion, 'github-fallback');
       sendStatusToWindow('update-downloaded', { version: latestVersion });
     } else {
@@ -778,7 +777,7 @@ function updateTrayIcon(hasUpdate: boolean) {
     } else {
       iconPath = path.join(process.resourcesPath, 'images', 'iconTemplateUpdate.png');
     }
-    trayRef.setToolTip('Gosling - Update Available');
+    trayRef.tray.setToolTip('Gosling - Update Available');
   } else {
     // Use normal icon
     if (isDev) {
@@ -786,7 +785,7 @@ function updateTrayIcon(hasUpdate: boolean) {
     } else {
       iconPath = path.join(process.resourcesPath, 'images', 'iconTemplate.png');
     }
-    trayRef.setToolTip('Gosling');
+    trayRef.tray.setToolTip('Gosling');
   }
 
   const icon = nativeImage.createFromPath(iconPath);
@@ -794,7 +793,7 @@ function updateTrayIcon(hasUpdate: boolean) {
     // Mark as template for macOS to handle dark/light mode
     icon.setTemplateImage(true);
   }
-  trayRef.setImage(icon);
+  trayRef.tray.setImage(icon);
 
   // Update tray menu when icon changes
   updateTrayMenu(hasUpdate);
@@ -829,54 +828,19 @@ export function updateTrayMenu(hasUpdate: boolean) {
   menuItems.push(
     {
       label: 'Show Window',
-      click: async () => {
-        const windows = BrowserWindow.getAllWindows();
-        if (windows.length === 0) {
-          log.info('No windows are open, creating a new one...');
-          // Get recent directories for the new window
-          const recentDirs = loadRecentDirs();
-          const openDir = recentDirs.length > 0 ? recentDirs[0] : null;
-
-          // Emit event to create new window (handled in main.ts)
-          ipcMain.emit(desktopCommandChannels.createChatWindow, {}, undefined, openDir);
-          return;
-        }
-
-        // Show all windows with offset
-        const initialOffsetX = 30;
-        const initialOffsetY = 30;
-
-        windows.forEach((win: BrowserWindow, index: number) => {
-          const currentBounds = win.getBounds();
-          const newX = currentBounds.x + initialOffsetX * index;
-          const newY = currentBounds.y + initialOffsetY * index;
-
-          win.setBounds({
-            x: newX,
-            y: newY,
-            width: currentBounds.width,
-            height: currentBounds.height,
-          });
-
-          if (!win.isVisible()) {
-            win.show();
-          }
-
-          win.focus();
-        });
-      },
+      click: trayRef.showWindow,
     },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() }
   );
 
   const contextMenu = Menu.buildFromTemplate(menuItems);
-  trayRef.setContextMenu(contextMenu);
+  trayRef.tray.setContextMenu(contextMenu);
 }
 
 // Export functions to manage tray reference
-export function setTrayRef(tray: Tray) {
-  trayRef = tray;
+export function setTrayRef(next: TrayRef | null) {
+  trayRef = next;
   // Update icon based on current update status
   updateTrayIcon(updateAvailable);
 }

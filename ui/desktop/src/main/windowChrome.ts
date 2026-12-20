@@ -16,10 +16,13 @@ import path from 'node:path';
 import { format as formatUrl } from 'node:url';
 import type logger from '../utils/logger';
 import { addRecentDir, loadRecentDirs } from '../utils/recentDirs';
-import type { RendererDirectoryGrantRegistry } from '../utils/rendererDirectoryGrants';
+import {
+  directoryForNativeSelection,
+  type RendererDirectoryGrantRegistry,
+} from '../utils/rendererDirectoryGrants';
 import { blockTopLevelNavigation } from '../utils/urlSecurity';
 import type { Settings } from '../utils/settings';
-import { getUpdateAvailable, setTrayRef, updateTrayMenu } from '../utils/autoUpdater';
+import { setTrayRef } from '../utils/autoUpdater';
 
 interface LauncherConfig {
   GOSLING_LOCALE?: string;
@@ -189,6 +192,7 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
 
   function destroyTray(): void {
     if (tray) {
+      setTrayRef(null);
       tray.destroy();
       tray = null;
     }
@@ -221,8 +225,7 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
 
     try {
       tray = new Tray(iconPath);
-      setTrayRef(tray);
-      updateTrayMenu(getUpdateAvailable());
+      setTrayRef({ tray, showWindow });
 
       if (process.platform === 'win32') {
         tray.on('click', showWindow);
@@ -230,7 +233,7 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
     } catch (error) {
       console.error('[Main] Tray creation failed. App will continue without system tray.', error);
       disableTray();
-      tray = null;
+      destroyTray();
     }
   }
 
@@ -274,6 +277,7 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
     return recentDirs.map((directory) => ({
       label: directory,
       click: async () => {
+        if (!rendererDirectoryGrants.isGrantedDirectory(0, directory)) return;
         await createChat(app, { dir: directory });
       },
     }));
@@ -294,28 +298,17 @@ export function createWindowChrome(dependencies: WindowChromeDependencies): Wind
       defaultPath,
     })) as unknown as OpenDialogReturnValue;
 
+    if (currentWindow?.isDestroyed()) return { canceled: true, filePaths: [] };
     if (!result.canceled && result.filePaths.length > 0) {
-      const selectedPath = result.filePaths[0];
-
-      // If a file was selected, use its parent directory
-      let dirToAdd = selectedPath;
+      let dirToAdd: string;
       try {
-        const stats = fsSync.lstatSync(selectedPath);
-
-        // Reject symlinks for security
-        if (stats.isSymbolicLink()) {
-          console.warn(`Selected path is a symlink, using parent directory for security`);
-          dirToAdd = path.dirname(selectedPath);
-        } else if (stats.isFile()) {
-          dirToAdd = path.dirname(selectedPath);
-        }
+        dirToAdd = directoryForNativeSelection(result.filePaths[0]);
       } catch {
-        console.warn(`Could not stat selected path, using parent directory`);
-        dirToAdd = path.dirname(selectedPath); // Fallback to parent directory
+        return { canceled: true, filePaths: [] };
       }
 
-      addRecentDir(dirToAdd);
       rendererDirectoryGrants.grantSelectedPath(currentWindow?.webContents.id ?? 0, dirToAdd);
+      addRecentDir(dirToAdd);
 
       await createChat(app, { nativeDirectorySelection: dirToAdd });
     }

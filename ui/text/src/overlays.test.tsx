@@ -47,8 +47,15 @@ async function terminal(t: TestContext, node: React.ReactNode, rows: number) {
   }
   await settle();
   return {
-    async key(input: string) {
-      stdin.write(input);
+    async dismiss() {
+      app.rerender(<></>);
+      await settle();
+    },
+    async key(...inputs: string[]) {
+      for (const input of inputs) {
+        stdin.write(input);
+        if (inputs.length > 1) stdin.emit("readable");
+      }
       await settle();
     },
     frame() {
@@ -90,6 +97,41 @@ const extensions: GoslingExtension[] = [
   { type: "platform", name: "platform", bundled: true },
   { type: "builtin", name: "builtin", available_tools: ["list"] },
 ];
+
+test("two toggle keys before the next frame cannot activate an extension twice", async (t) => {
+  let adds = 0;
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const client = {
+    gosling: {
+      configExtensionsList_unstable: async () => ({
+        extensions: [{ extension: extensions[0], enabled: false }],
+      }),
+      sessionExtensionsList_unstable: async () => ({
+        extensions: adds ? [extensions[0]] : [],
+      }),
+      sessionExtensionsAdd_unstable: async () => {
+        adds++;
+        await pending;
+      },
+    },
+  } as unknown as GoslingClient;
+  const app = await terminal(
+    t,
+    <ExtensionsManager
+      client={client}
+      sessionId="s"
+      height={10}
+      onClose={() => {}}
+    />,
+    10,
+  );
+  await app.key(" ", "\r");
+  finish();
+  assert.equal(adds, 1);
+});
 
 test("toggle passes each extension unchanged and recognizes active MCP servers", async (t) => {
   const added: GoslingExtension[] = [];
@@ -161,6 +203,55 @@ const provider: ProviderInventoryEntryDto = {
   refreshing: false,
   stale: false,
 };
+
+for (const dismiss of [false, true]) {
+  test(`model save runs once and completes only in the active picker (dismissed=${dismiss})`, async (t) => {
+    let saves = 0;
+    let completed = 0;
+    const options: string[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const client = {
+      gosling: {
+        providersList_unstable: async () => ({ entries: [provider] }),
+        defaultsRead_unstable: async () => ({
+          providerId: provider.providerId,
+        }),
+        providersConfigSave_unstable: async () => {
+          saves++;
+          await pending;
+        },
+      },
+      setSessionConfigOption: async ({ configId }: { configId: string }) => {
+        options.push(configId);
+      },
+    } as unknown as GoslingClient;
+    const app = await terminal(
+      t,
+      <ConfigureScreen
+        client={client}
+        sessionId="s"
+        width={40}
+        height={10}
+        initialIntent="model"
+        onComplete={() => {
+          completed++;
+        }}
+        onCancel={() => {}}
+      />,
+      10,
+    );
+    await app.key("\r", "\r");
+    if (dismiss) await app.dismiss();
+    finish();
+    await setImmediate();
+    assert.equal(completed, dismiss ? 0 : 1);
+    assert.equal(saves, 1);
+    assert.deepEqual(options, ["provider", "model"]);
+  });
+}
 
 for (const height of [10, 24]) {
   test(`provider cards, scroll indicators and footer fit ${height} rows`, async (t) => {

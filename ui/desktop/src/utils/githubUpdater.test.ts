@@ -73,12 +73,47 @@ describe('GitHub release downloads', () => {
     const progress = vi.fn();
     const result = await updater.downloadUpdate(downloadUrl, '2.0.0', progress);
     expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty('extractedPath');
     expect(await fs.readFile(result.downloadPath!, 'utf8')).toBe(contents);
     expect(progress).toHaveBeenLastCalledWith(100);
     expect(fetch).toHaveBeenCalledWith(downloadUrl, {
       signal: expect.any(globalThis.AbortSignal),
       redirect: 'manual',
     });
+  });
+
+  it('does not restore an obsolete approval when metadata requests finish out of order', async () => {
+    let finish!: (response: Response) => void;
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const pending = updater.checkForUpdates();
+    expect((await check({ digest: undefined })).updateAvailable).toBe(false);
+    finish(Response.json({ tag_name: 'v2.0.0', assets: [asset] }));
+    expect((await pending).updateAvailable).toBe(false);
+    expect((await updater.downloadUpdate(downloadUrl, '2.0.0')).success).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not publish an in-flight asset after the release approval changes', async () => {
+    await check();
+    let finish!: (response: Response) => void;
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const progress = vi.fn();
+    const pending = updater.downloadUpdate(downloadUrl, '2.0.0', progress);
+    expect((await check({ digest: undefined })).updateAvailable).toBe(false);
+    finish(new Response(contents));
+    expect((await pending).success).toBe(false);
+    expect(progress).not.toHaveBeenCalledWith(100);
+    expect(await fs.readdir(directory)).toEqual([]);
   });
 
   it('rejects invalid versions, origins, sizes and absent digests', async () => {

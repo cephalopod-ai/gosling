@@ -3,7 +3,11 @@ import { Switch } from '../../ui/switch';
 import { Input } from '../../ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
 import { AlertCircle } from 'lucide-react';
-import { ExternalGoslingdConfig, defaultSettings } from '../../../utils/settings';
+import {
+  ExternalGoslingdConfig,
+  defaultSettings,
+  sameExternalBackend,
+} from '../../../utils/settings';
 import { defineMessages, useIntl } from '../../../i18n';
 import { normalizeAcpHttpBaseUrl } from '../../../acp/url';
 import { errorMessage } from '../../../utils/conversionUtils';
@@ -149,7 +153,10 @@ export default function ExternalBackendSection() {
       const safeConfig = {
         ...newConfig,
         secret: '',
-        secretConfigured: newConfig.secretConfigured || newConfig.secret.length > 0,
+        secretConfigured:
+          newConfig.secret.length > 0 ||
+          (newConfig.secretConfigured === true &&
+            sameExternalBackend(lastSavedConfigRef.current, newConfig)),
       };
       lastSavedConfigRef.current = safeConfig;
       setConfig(safeConfig);

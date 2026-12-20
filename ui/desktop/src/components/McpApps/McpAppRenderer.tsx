@@ -421,11 +421,20 @@ function GoslingAppFrame({
   useEffect(() => {
     const bridge = bridgeRef.current;
     if (!connected || !bridge) return;
-    void Promise.resolve(bridge.sendSandboxResourceReady({ html, csp: sandbox.csp })).catch(
-      (error: unknown) => {
-        onErrorRef.current?.(error instanceof Error ? error : new Error(String(error)));
+    let cancelled = false;
+    const sendResource = async () => {
+      try {
+        await bridge.sendSandboxResourceReady({ html, csp: sandbox.csp });
+      } catch (error) {
+        if (!cancelled) {
+          onErrorRef.current?.(error instanceof Error ? error : new Error(String(error)));
+        }
       }
-    );
+    };
+    void sendResource();
+    return () => {
+      cancelled = true;
+    };
   }, [connected, html, sandbox.csp]);
 
   useEffect(() => {
@@ -484,10 +493,10 @@ type AppState =
 
 type AppAction =
   | { type: 'FETCH_RESOURCE' }
-  | { type: 'RESOURCE_LOADED'; html: string | null; meta: ResourceMeta }
+  | { type: 'RESOURCE_LOADED'; html: string; meta: ResourceMeta }
   | { type: 'RESOURCE_FAILED'; message: string }
   | { type: 'SANDBOX_READY'; sandboxUrl: string; sandboxCsp: McpUiResourceCsp | null }
-  | { type: 'SANDBOX_FAILED'; message: string }
+  | { type: 'SANDBOX_FAILED'; message: string; sandboxCsp: McpUiResourceCsp | null }
   | { type: 'ERROR'; message: string };
 
 function getMeta(state: AppState): ResourceMeta {
@@ -508,9 +517,6 @@ function appReducer(state: AppState, action: AppAction): AppState {
       return { status: 'loading_resource', html, meta };
 
     case 'RESOURCE_LOADED':
-      if (!action.html) {
-        return { status: 'loading_resource', html: null, meta: action.meta };
-      }
       if (state.status === 'ready' && state.sandboxCsp === action.meta.csp) {
         return { ...state, html: action.html, meta: action.meta };
       }
@@ -535,6 +541,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
       };
 
     case 'SANDBOX_FAILED':
+      if (state.status !== 'loading_sandbox' || meta.csp !== action.sandboxCsp) return state;
       return { status: 'error', message: action.message, html, meta };
 
     case 'ERROR':
@@ -709,7 +716,14 @@ function McpAppInstance({
                 }
               | undefined;
 
-            const resolvedHtml = content.text ?? cachedHtml ?? null;
+            const resolvedHtml = content.text.trim() ? content.text : cachedHtml;
+            if (!resolvedHtml) {
+              dispatch({
+                type: 'RESOURCE_FAILED',
+                message: intl.formatMessage(i18n.failedToLoadResource),
+              });
+              return;
+            }
             const resolvedMeta = {
               csp: rawMeta?.ui?.csp || null,
               // todo: pass permissions to SDK once it supports sendSandboxResourceReady
@@ -718,9 +732,7 @@ function McpAppInstance({
               prefersBorder: rawMeta?.ui?.prefersBorder ?? true,
             };
 
-            if (resolvedHtml) {
-              fetchedDataRef.current = { html: resolvedHtml, meta: resolvedMeta };
-            }
+            fetchedDataRef.current = { html: resolvedHtml, meta: resolvedMeta };
             dispatch({ type: 'RESOURCE_LOADED', html: resolvedHtml, meta: resolvedMeta });
             return;
           }
@@ -779,7 +791,11 @@ function McpAppInstance({
         sandboxUrlRef.current = { url, csp: pendingCsp };
         dispatch({ type: 'SANDBOX_READY', sandboxUrl: url, sandboxCsp: pendingCsp });
       } else {
-        dispatch({ type: 'SANDBOX_FAILED', message: intl.formatMessage(i18n.failedToInitSandbox) });
+        dispatch({
+          type: 'SANDBOX_FAILED',
+          sandboxCsp: pendingCsp,
+          message: intl.formatMessage(i18n.failedToInitSandbox),
+        });
       }
     });
     return () => {

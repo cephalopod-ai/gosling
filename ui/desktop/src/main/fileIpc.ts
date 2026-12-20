@@ -16,6 +16,7 @@ import { canOpenArtifact } from '../utils/artifactFileAccess';
 import { writeFileAtomic } from '../utils/atomicFile';
 import { saveArtifactWithDialog } from '../utils/artifactSave';
 import { canonicalizePotentialPath } from '../utils/rendererFileAccess';
+import { directoryForNativeSelection } from '../utils/rendererDirectoryGrants';
 import { errorMessage } from '../utils/conversionUtils';
 import { expandTilde } from '../utils/pathUtils';
 import { readBoundedSessionImportFile } from '../utils/sessionImport';
@@ -170,7 +171,7 @@ export function registerFileIpcHandlers(
       )) as unknown as OpenDialogReturnValue;
       if (!result.canceled && result.filePaths.length > 0) {
         const selectedPath = result.filePaths[0];
-        grantRendererDirectory(event.sender.id, selectedPath);
+        grantRendererDirectory(event.sender.id, directoryForNativeSelection(selectedPath));
         return selectedPath;
       }
       return null;

@@ -451,16 +451,18 @@ where
             }
 
             let candidate = chunk.get("candidates").and_then(|v| v.as_array()).and_then(|c| c.first());
+            let parts = candidate.and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.as_array());
+            if completed && parts.is_some_and(|parts| !parts.is_empty()) {
+                Err(ProviderError::RequestFailed("Google sent content after the finish reason".into()))?;
+            }
             if let Some(reason) = candidate.and_then(|c| c.get("finishReason")).and_then(Value::as_str) {
                 if !matches!(reason, "" | "FINISH_REASON_UNSPECIFIED") {
                     completed = true;
                     interrupted |= reason != "STOP";
                 }
             }
-            let parts = candidate.and_then(|c| c.get("content"))
-                .and_then(|c| c.get("parts"))
-                .and_then(|p| p.as_array());
-
             if let Some(parts) = parts {
                 for part in parts {
                     if let Some(content) = process_response_part_impl(part, &mut last_signature) {
@@ -1386,6 +1388,27 @@ mod tests {
                 Some(ProviderError::NetworkError(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn google_allows_usage_but_rejects_tools_after_finish() {
+        use futures::StreamExt;
+        let finish = r#"data:{"candidates":[{"finishReason":"STOP"}]}"#;
+        let tail = r#"data:{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{}}}]}}]}"#;
+        let stream = futures::stream::iter([finish, tail].map(|line| Ok(line.to_owned())));
+        let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+        let error = messages.next().await.unwrap().unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::RequestFailed(_))
+        ));
+        assert!(messages.next().await.is_none());
+
+        let usage = r#"data:{"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1,"totalTokenCount":6}}"#;
+        let stream = futures::stream::iter([finish, usage].map(|line| Ok(line.to_owned())));
+        let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+        assert!(messages.next().await.unwrap().unwrap().1.is_some());
+        assert!(messages.next().await.is_none());
     }
 
     #[tokio::test]

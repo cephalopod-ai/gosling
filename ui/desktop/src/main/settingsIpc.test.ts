@@ -13,13 +13,101 @@ import {
 } from './settingsIpc';
 import { desktopCommandChannels } from '../ipc/channels';
 import { RendererDirectoryGrantRegistry } from '../utils/rendererDirectoryGrants';
-import { defaultSettings } from '../utils/settings';
+import { defaultSettings, type Settings } from '../utils/settings';
 
 vi.mock('electron', () => ({
   dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn(async () => ({ response: 1 })) },
 }));
 
 describe('settings IPC registration', () => {
+  function settingsFixture(grants?: RendererDirectoryGrantRegistry) {
+    const handle = vi.fn();
+    const settings: Settings = { ...defaultSettings };
+    let secret = '';
+    const updateSettings = vi.fn((modifier: (settings: Settings) => void) => modifier(settings));
+    registerSettingsIpcHandlers(
+      { handle },
+      {
+        app: {} as never,
+        getSettings: () => settings,
+        updateSettings,
+        getExternalBackendSecret: () => secret,
+        setExternalBackendSecret: (value) => {
+          secret = value;
+        },
+        updateConfiguredLocale: vi.fn(),
+        registerGlobalShortcuts: vi.fn(),
+        setAutoDownloadDisabled: vi.fn(),
+        rendererDirectoryGrants: grants ?? ({} as never),
+      }
+    );
+    const invoke = (channel: string, id: number, ...args: unknown[]) =>
+      handle.mock.calls.find(([name]) => name === channel)![1]({ sender: { id } }, ...args);
+    return { settings, updateSettings, invoke, getSecret: () => secret };
+  }
+
+  it.each([{ url: 'https://new.example.com' }, { certFingerprint: 'ab'.repeat(32) }])(
+    'requires a new external secret after changing %o',
+    (change) => {
+      const { settings, invoke, getSecret } = settingsFixture();
+      const set = (value: Settings['externalGoslingd']) =>
+        invoke(desktopCommandChannels.setSetting, 7, 'externalGoslingd', value);
+      set({ enabled: true, url: 'https://old.example.com', secret: 'original' });
+      set({ ...settings.externalGoslingd, enabled: false });
+      expect(getSecret()).toBe('original');
+      expect(settings.externalGoslingd.secret).toBe('');
+      set({ ...settings.externalGoslingd, ...change, enabled: true });
+      expect(getSecret()).toBe('');
+      expect(settings.externalGoslingd.secretConfigured).toBe(false);
+    }
+  );
+
+  it('keeps the old backend secret if writing replacement settings fails', () => {
+    const { settings, updateSettings, invoke, getSecret } = settingsFixture();
+    const set = (secret: string) =>
+      invoke(desktopCommandChannels.setSetting, 7, 'externalGoslingd', {
+        enabled: true,
+        url: 'https://old.example.com',
+        secret,
+      });
+    set('original');
+    updateSettings.mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    expect(() => set('replacement')).toThrow('disk full');
+    expect(getSecret()).toBe('original');
+    expect(settings.externalGoslingd.secret).toBe('');
+  });
+
+  it('requires a live grant for a custom research library and lets the user choose again', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-research-'));
+    try {
+      const grants = new RendererDirectoryGrantRegistry(path.join(root, 'stored.json'));
+      const { settings, invoke } = settingsFixture(grants);
+      const custom = await fs.realpath(root);
+      settings.researchLibraryPath = custom;
+      grants.grantSelectedPath(7, custom, false);
+      await expect(invoke(desktopCommandChannels.getResearchLibraryPath, 7)).resolves.toBe(custom);
+      await expect(invoke(desktopCommandChannels.getResearchLibraryPath, 8)).rejects.toThrow(
+        'native folder chooser'
+      );
+      grants.clearTransient(7);
+      await expect(invoke(desktopCommandChannels.listResearchLibraryFiles, 7)).rejects.toThrow(
+        'native folder chooser'
+      );
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
+        canceled: false,
+        filePaths: [root],
+      });
+      await expect(invoke(desktopCommandChannels.chooseResearchLibraryPath, 8)).resolves.toBe(
+        custom
+      );
+      expect(grants.isGrantedDirectory(8, custom)).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('registers every original settings and research channel once', () => {
     const handle = vi.fn();
     registerSettingsIpcHandlers(
@@ -43,36 +131,17 @@ describe('settings IPC registration', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-archive-'));
     try {
       const grants = new RendererDirectoryGrantRegistry(path.join(root, 'stored.json'));
-      const handle = vi.fn();
-      const settings = { ...defaultSettings };
-      registerSettingsIpcHandlers(
-        { handle },
-        {
-          app: {} as never,
-          getSettings: () => settings,
-          updateSettings: (modifier) => modifier(settings),
-          getExternalBackendSecret: vi.fn(),
-          setExternalBackendSecret: vi.fn(),
-          updateConfiguredLocale: vi.fn(),
-          registerGlobalShortcuts: vi.fn(),
-          setAutoDownloadDisabled: vi.fn(),
-          rendererDirectoryGrants: grants,
-        }
-      );
-      const set = handle.mock.calls.find(
-        ([name]) => name === desktopCommandChannels.setSetting
-      )![1];
-      const event = { sender: { id: 7 } };
+      const { settings, invoke } = settingsFixture(grants);
+      const setArchive = (value: string | null) =>
+        invoke(desktopCommandChannels.setSetting, 7, 'archiveFolder', value);
       grants.grantSelectedPath(8, root, false);
-      expect(() => set(event, 'archiveFolder', root)).toThrow('native folder chooser');
-      expect(() => set(event, 'archiveFolder', path.parse(root).root)).toThrow(
-        'native folder chooser'
-      );
+      expect(() => setArchive(root)).toThrow('native folder chooser');
+      expect(() => setArchive(path.parse(root).root)).toThrow('native folder chooser');
       expect(settings.archiveFolder).toBeNull();
       grants.grantSelectedPath(7, root);
-      set(event, 'archiveFolder', root);
+      setArchive(root);
       expect(settings.archiveFolder).toBe(await fs.realpath(root));
-      set(event, 'archiveFolder', null);
+      setArchive(null);
       expect(settings.archiveFolder).toBeNull();
     } finally {
       await fs.rm(root, { recursive: true, force: true });

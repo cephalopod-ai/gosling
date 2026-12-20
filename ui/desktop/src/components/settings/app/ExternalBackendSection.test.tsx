@@ -188,4 +188,26 @@ describe('ExternalBackendSection', () => {
     });
     await waitFor(() => expect(secretInput).toHaveValue(''));
   });
+
+  it('removes the configured-secret indicator when the backend changes', async () => {
+    const user = userEvent.setup();
+    mockedGetSetting.mockResolvedValue({
+      enabled: true,
+      url: 'https://old.example.com',
+      secret: '',
+      secretConfigured: true,
+      certFingerprint: '',
+    });
+    renderWithIntl(<ExternalBackendSection />);
+    const input = await screen.findByLabelText('Backend Base URL');
+    await user.clear(input);
+    await user.type(input, 'https://new.example.com');
+    await user.tab();
+    await waitFor(() =>
+      expect(screen.getByLabelText('Secret Key')).toHaveAttribute(
+        'placeholder',
+        "Enter the server's secret key"
+      )
+    );
+  });
 });

@@ -1421,6 +1421,7 @@ async fn mode_change_waits_for_provider_and_preserves_concurrent_choice() -> Res
     let (started, resume) = provider.pending_change.as_ref().unwrap();
     let concurrent = async {
         started.notified().await;
+        assert!(futures::FutureExt::now_or_never(agent.provider()).is_none());
         assert_eq!(
             sessions
                 .get_session(&session.id, false)
@@ -2364,10 +2365,19 @@ async fn already_cancelled_reply_does_not_persist_a_user_message() -> Result<()>
     Ok(())
 }
 
-#[test_case::test_case(false; "successful result")]
-#[test_case::test_case(true; "cancellation while waiting")]
+enum FrontendCancellation {
+    None,
+    BeforeDispatch,
+    AfterDispatch,
+}
+
+#[test_case::test_case(FrontendCancellation::None; "successful result")]
+#[test_case::test_case(FrontendCancellation::BeforeDispatch; "cancellation during authorization")]
+#[test_case::test_case(FrontendCancellation::AfterDispatch; "cancellation while waiting")]
 #[tokio::test]
-async fn frontend_tool_execution_uses_the_durable_operation_ledger(cancel: bool) -> Result<()> {
+async fn frontend_tool_execution_uses_the_durable_operation_ledger(
+    cancel: FrontendCancellation,
+) -> Result<()> {
     let temp_dir = tempfile::tempdir()?;
     let session_manager = Arc::new(SessionManager::new(temp_dir.path().join("data")));
     let permission_manager = Arc::new(PermissionManager::new(temp_dir.path().join("config")));
@@ -2413,7 +2423,7 @@ async fn frontend_tool_execution_uses_the_durable_operation_ledger(cancel: bool)
             ),
         },
     );
-    if cancel {
+    if !matches!(cancel, FrontendCancellation::None) {
         let mut response = Message::user().with_generated_id();
         let token = CancellationToken::new();
         let mut stream = agent.handle_frontend_tool_request(
@@ -2423,6 +2433,30 @@ async fn frontend_tool_execution_uses_the_durable_operation_ledger(cancel: bool)
             &session,
             &crate::session::InteractionPolicy::Normal,
         );
+        if matches!(cancel, FrontendCancellation::BeforeDispatch) {
+            let guard = session_manager.storage().acquire_write_guard().await;
+            assert!(futures::poll!(stream.next()).is_pending());
+            token.cancel();
+            drop(guard);
+            assert!(stream.next().await.transpose()?.is_none());
+            drop(stream);
+            let result = response
+                .content
+                .iter()
+                .find_map(MessageContent::as_tool_response)
+                .unwrap();
+            assert!(result
+                .tool_result
+                .as_ref()
+                .unwrap_err()
+                .message
+                .contains("cancelled before dispatch"));
+            assert_eq!(
+                session_manager.recover_tool_operations(&session.id).await?,
+                0
+            );
+            return Ok(());
+        }
         assert!(stream.next().await.transpose()?.is_some());
         token.cancel();
         assert!(

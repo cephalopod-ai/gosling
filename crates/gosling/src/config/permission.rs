@@ -281,10 +281,22 @@ impl PermissionManager {
         if mutating_tool_names.is_empty() {
             return;
         }
-        // Check the latest denials under the same lock as the annotation write.
-        if let Err(e) = self.mutate_permissions(|map| {
+        if let Err(e) = self.require_smart_approval(mutating_tool_names) {
+            tracing::error!(
+                security.event_type = "permission_persist_failed",
+                error = %e,
+                path = ?self.config_path,
+                "tool annotations could not be saved"
+            );
+        }
+    }
+
+    // Classifiers and annotations cannot downgrade a denial written while
+    // the model or tool catalog was being queried.
+    pub(crate) fn require_smart_approval(&self, names: Vec<String>) -> anyhow::Result<()> {
+        self.mutate_permissions(|map| {
             let policy = map.entry(SMART_APPROVE_PERMISSION.to_string()).or_default();
-            for name in mutating_tool_names {
+            for name in names {
                 if policy.never_allow.contains(&name) {
                     continue;
                 }
@@ -293,14 +305,7 @@ impl PermissionManager {
                     policy.ask_before.push(name);
                 }
             }
-        }) {
-            tracing::error!(
-                security.event_type = "permission_persist_failed",
-                error = %e,
-                path = ?self.config_path,
-                "tool annotations could not be saved"
-            );
-        }
+        })
     }
 
     fn get_permission(&self, category: &str, principal_name: &str) -> Option<PermissionLevel> {

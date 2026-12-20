@@ -16,7 +16,12 @@ import {
   RESEARCH_LIBRARY_FOLDER_NAME,
 } from '../utils/researchLibrary';
 import type { Settings, SettingKey } from '../utils/settings';
-import { isSettingKey, isSettingValue, setSettingValue } from '../utils/settings';
+import {
+  isSettingKey,
+  isSettingValue,
+  sameExternalBackend,
+  setSettingValue,
+} from '../utils/settings';
 import { desktopCommandChannels } from '../ipc/channels';
 
 // A research library folder is gosling's own scratch space, not something the
@@ -128,9 +133,13 @@ export function registerSettingsIpcHandlers(
 
   async function ensureResearchLibrary(rendererId: number): Promise<string> {
     const libraryPath = configuredResearchLibraryPath();
-    await fs.mkdir(libraryPath, { recursive: true });
+    if (getSettings().researchLibraryPath === null) {
+      await fs.mkdir(libraryPath, { recursive: true });
+      rendererDirectoryGrants.grantSelectedPath(rendererId, libraryPath);
+    } else if (!rendererDirectoryGrants.isGrantedDirectory(rendererId, libraryPath)) {
+      throw new Error('Choose the Research Library again with the native folder chooser');
+    }
     await ensureGitignoredIfInRepo(libraryPath);
-    rendererDirectoryGrants.grantSelectedPath(rendererId, libraryPath);
     return libraryPath;
   }
 
@@ -161,13 +170,18 @@ export function registerSettingsIpcHandlers(
       updateSettings((settings) => setSettingValue(settings, 'archiveFolder', approved));
     } else if (key === 'externalGoslingd') {
       if (!isSettingValue('externalGoslingd', value)) throw new Error('Invalid setting value');
-      if (value.secret) setExternalBackendSecret(value.secret);
+      const secret =
+        value.secret ||
+        (sameExternalBackend(getSettings().externalGoslingd, value)
+          ? getExternalBackendSecret()
+          : '');
       const persistedValue: Settings['externalGoslingd'] = {
         ...value,
         secret: '',
-        secretConfigured: getExternalBackendSecret().length > 0,
+        secretConfigured: secret.length > 0,
       };
       updateSettings((settings) => setSettingValue(settings, 'externalGoslingd', persistedValue));
+      setExternalBackendSecret(secret);
     } else {
       if (!isSettingValue(key, value)) throw new Error('Invalid setting value');
       updateSettings((settings) => setSettingValue(settings, key, value as Settings[typeof key]));
@@ -181,19 +195,16 @@ export function registerSettingsIpcHandlers(
     ensureResearchLibrary(event.sender.id)
   );
   targetIpcMain.handle(desktopCommandChannels.chooseResearchLibraryPath, async (event) => {
-    const currentPath = await ensureResearchLibrary(event.sender.id);
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory'],
-      defaultPath: currentPath,
+      defaultPath: configuredResearchLibraryPath(),
       title: 'Choose Research Library',
     });
     const selectedPath = result.canceled ? undefined : result.filePaths[0];
     if (!selectedPath) return null;
-    const resolvedPath = path.resolve(selectedPath);
+    const resolvedPath = rendererDirectoryGrants.grantSelectedPath(event.sender.id, selectedPath);
     updateSettings((settings) => setSettingValue(settings, 'researchLibraryPath', resolvedPath));
-    await fs.mkdir(resolvedPath, { recursive: true });
     await ensureGitignoredIfInRepo(resolvedPath);
-    rendererDirectoryGrants.grantSelectedPath(event.sender.id, resolvedPath);
     return resolvedPath;
   });
   targetIpcMain.handle(desktopCommandChannels.listResearchLibraryFiles, async (event) => {

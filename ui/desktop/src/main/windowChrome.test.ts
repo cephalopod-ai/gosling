@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserWindow, dialog } from 'electron';
+import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
+import { loadRecentDirs } from '../utils/recentDirs';
 import { createWindowChrome, installMicrophonePermissions } from './windowChrome';
 
 vi.mock('electron', () => ({
@@ -28,17 +31,16 @@ vi.mock('../utils/recentDirs', () => ({ addRecentDir: vi.fn(), loadRecentDirs: v
 describe('window chrome ownership', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('carries an explicit native selection into the new window even for home', async () => {
+  function pickerFixture() {
     const createChat = vi.fn();
     const grantSelectedPath = vi.fn();
+    const isGrantedDirectory = vi.fn();
+    const isDestroyed = vi.fn(() => false);
     vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue({
       id: 42,
       webContents: { id: 6 },
-    } as BrowserWindow);
-    vi.mocked(dialog.showOpenDialog).mockResolvedValue({
-      canceled: false,
-      filePaths: [os.homedir()],
-    });
+      isDestroyed,
+    } as unknown as BrowserWindow);
     const app = {} as never;
     const chrome = createWindowChrome({
       app,
@@ -50,10 +52,18 @@ describe('window chrome ownership', () => {
       updateSettings: vi.fn(),
       createChat,
       firstGrantedRecentDirectory: vi.fn(),
-      rendererDirectoryGrants: { grantSelectedPath } as never,
+      rendererDirectoryGrants: { grantSelectedPath, isGrantedDirectory } as never,
       log: { info: vi.fn() } as never,
     });
+    return { app, chrome, createChat, grantSelectedPath, isGrantedDirectory, isDestroyed };
+  }
 
+  it('carries an explicit native selection into the new window even for home', async () => {
+    const { app, chrome, createChat, grantSelectedPath } = pickerFixture();
+    vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+      canceled: false,
+      filePaths: [os.homedir()],
+    });
     await chrome.openDirectoryDialog();
     expect(dialog.showOpenDialog).toHaveBeenCalledWith(
       expect.objectContaining({ defaultPath: os.tmpdir() })
@@ -61,6 +71,56 @@ describe('window chrome ownership', () => {
     expect(createChat).toHaveBeenCalledWith(app, { nativeDirectorySelection: os.homedir() });
     expect(grantSelectedPath).toHaveBeenCalledWith(6, os.homedir());
   });
+
+  it('drops a native selection when the owning window closes mid-dialog', async () => {
+    const { chrome, grantSelectedPath, isDestroyed, createChat } = pickerFixture();
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [os.homedir()],
+    });
+    const pending = chrome.openDirectoryDialog();
+    isDestroyed.mockReturnValue(true);
+    await expect(pending).resolves.toMatchObject({ canceled: true, filePaths: [] });
+    expect(grantSelectedPath).not.toHaveBeenCalled();
+    expect(createChat).not.toHaveBeenCalled();
+  });
+
+  it('only infers a parent grant from a real file selected in a mixed picker', async () => {
+    const { app, chrome, createChat, grantSelectedPath } = pickerFixture();
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-picker-'));
+    try {
+      const selected = path.join(directory, 'selected');
+      vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+        canceled: false,
+        filePaths: [selected],
+      });
+      expect(await chrome.openDirectoryDialog()).toMatchObject({ canceled: true, filePaths: [] });
+      if (process.platform !== 'win32') {
+        await fs.symlink(os.homedir(), selected, 'dir');
+        expect(await chrome.openDirectoryDialog()).toMatchObject({ canceled: true, filePaths: [] });
+        await fs.unlink(selected);
+      }
+      expect(grantSelectedPath).not.toHaveBeenCalled();
+      expect(createChat).not.toHaveBeenCalled();
+      await fs.writeFile(selected, 'ordinary file');
+      await chrome.openDirectoryDialog();
+      const root = await fs.realpath(directory);
+      expect(grantSelectedPath).toHaveBeenCalledWith(6, root);
+      expect(createChat).toHaveBeenCalledWith(app, { nativeDirectorySelection: root });
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rechecks a recent directory when the entry is clicked', async () => {
+    const { chrome, createChat, isGrantedDirectory } = pickerFixture();
+    vi.mocked(loadRecentDirs).mockReturnValueOnce([os.tmpdir()]);
+    isGrantedDirectory.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const [item] = chrome.buildRecentFilesMenu();
+    await item.click();
+    expect(createChat).not.toHaveBeenCalled();
+  });
+
   it.each(['file:///bundle/index.html', 'http://localhost:5173/'])(
     'only grants audio to the app top-level chat document at %s',
     (url) => {

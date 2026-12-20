@@ -235,3 +235,93 @@ behavior, physical microphones, real mail delivery, and power loss during writes
 remain unverified. A blocking OS filesystem call or an already launched browser
 may outlive cancellation. No automatic migration of legacy activation owners,
 archive permissions or conflicting fallback credentials was attempted.
+
+## Follow-up review of 1b96d9413
+
+On 2026-12-20 the operator requested a second review of the committed repairs.
+Compared `e73acf827..1b96d9413` in a clean checkout, then examined the new
+working-tree changes against `1b96d9413`. The original report and earlier
+results above are historical. For keyring recovery, the guidance below
+supersedes the earlier MED-11 entry.
+
+This was a non-blind review of the same 87 IDs with independent groups
+reassigned across reviewers. The counts below assign MED-12 to configuration
+and MED-17 to the renderer and mail group. Rechecked all groups by source.
+Follow-up changes touch 35 original IDs (3 critical, 14 high, 15 medium, 3 low).
+Several IDs share one fix. The other 52 needed no additional change in this
+review. Complexity describes the follow-up work per group. Original severity
+labels are retained. No fleet-wide or cross-platform assurance is implied.
+
+### Review order and results
+
+Checked host authority and resource ownership first, then caller behavior and
+persistence. Independent groups used isolated stores, fake transports and
+temporary files in parallel. Rust builds shared Cargo's target lock. The
+combined Desktop run covered both sides of the IPC changes.
+
+| Group | IDs reviewed | IDs with follow-up changes | Complexity | Repairs and checks |
+| --- | ---: | --- | --- | --- |
+| Host dispatch | 13 | HIGH-03, HIGH-04, HIGH-06 | high | `Agent::reply_stream`, `tool_execution` and the permission inspector now stop on cancellation even if the provider parks, retain saved extensions on rejected management calls and preserve denials made during classification. Tested genuine MCP errors, approval retries, nested Code Mode calls and ordinary frontend completion. |
+| Delegation and prompts | 6 | CRIT-05, MED-01 | high | `drain_managed_agent_reply` reports terminal errors with partial work and stops on unanswered requests for input. `subagent_handler` cancels matching questions. Dropping a synchronous Summon now aborts its task. Dropped elicitations release their registration, and ACP and Claude Code reject late approvals. Checked normal replies, a loopback request with no deadline and cancellation before and during a wait. Operator access to other sessions in the same store remains intentional. |
+| Sessions | 10 | MED-04, MED-13, MED-14, MED-15 | high | ACP activation fences working-directory edits and still supports dormant sessions. Provider mode changes serialize permission routing and bound RPCs and storage waits. New handoff checkpoints use a v3 source hash to check the current mode, credentials, provider, workspace and tool policy inside the transaction. Also check the target model. Valid transfers and old v2 revision checks still pass. No schema change. |
+| Secret storage and exports | 12 | MED-05, MED-07, MED-11 | high | `Config` records the selected backend before an automatic or required-keyring edit and watches peer changes. A known primary outage blocks access until retry. An automatic file edit stays on the file backend. A conflicting recovered keyring requires an explicit choice. No merge, copy or deletion. Full diagnostics, redacted exports and shares stop if stored secrets cannot be loaded. Tested simulated recovery, peer edits, explicit storage choices, summary reports and ordinary exports. |
+| Providers | 7 | HIGH-19, MED-18, MED-19, MED-20 | medium | The Anthropic and Snowflake decoders validate initial arguments even without deltas. Google rejects content after completion and accepts usage trailers. Gemini CLI drains output while writing. Direct HTTP handlers share a bounded reader, and Codex token errors omit response bodies. Tested malformed and normal tool events, a large local pipe fixture and synthetic HTTP responses. Snowflake's stream helper has no current production caller. |
+| Computer control and CLI | 7 | HIGH-18, LOW-03 | medium | The document path check handles trailing separators on dangling links. The CLI catches interrupts before creating temporary storage and waits for pending extension startup tasks on failure. Headless temporary sessions also handle Unix SIGTERM. Checked ordinary files, Ctrl+C before and during extension startup, errors, active cancellation and successful completion. |
+| Desktop main process | 14 | CRIT-01, CRIT-02, HIGH-23, HIGH-24, MED-29, MED-31, LOW-09 | high | Directory grants stay bound to the selected canonical folder after reload and replacement. Only a mixed native picker can translate a file to its parent. A closed window loses pending selections. The tray uses the approved window callback. Backend secrets follow the saved URL and pin. Shutdown coalesces quit requests and drains leases after an email stop error. Superseded GitHub results cannot replace the current offer. Installation reveals the verified ZIP for manual extraction. Tested native dialog, IPC, tray, updater and shutdown fixtures. |
+| Desktop renderer and mail | 10 | HIGH-27, HIGH-29, MED-36, LOW-11 | medium | Only chats on the active route handle events. Obsolete sandbox failures cannot remove the replacement frame. Empty resources finish with a result or an error. Pending microphone startup blocks submission, and late transcripts remain drafts after navigating away. Approval buttons reflect offered options without requiring explanatory text. Checked switching back, a fresh recording, single-option prompts and unchanged mail review. |
+| SDK and Ink | 8 | HIGH-25, HIGH-26, HIGH-30, HIGH-31, HIGH-32, MED-33 | high | The HTTP transport reacts to writer abort during pending GETs, releases readers, recognizes split CRLF boundaries and rejects explicit non-SSE responses. DELETE is best effort with a five-second timeout. Ink cancels foreign and late prompts, deduplicates rapid extension and model writes and ignores dismissed picker callbacks. Checked a pending ACP request, normal stream setup, FIFO approvals, overlay controls and small grids. |
+
+### Regression evidence
+
+Before the fixes, focused reproductions showed a managed terminal failure
+reported as success, an unanswered prompt hanging a turn, a request surviving
+its foreground delegate and a dropped ACP prompt accepting a late approval.
+Two handoffs accepted changed authority or a mismatched target. Two simulated
+keyring recoveries lost the effect of a fallback edit or deletion. A streamed
+Anthropic array became an empty tool call. The SDK abort and framing tests
+stalled. Desktop tests demonstrated a changed folder conferring access, an
+old backend secret crossing endpoints, a stale update result and a previous
+sandbox failure displacing the new frame.
+
+A local Unix probe originally left one temporary directory after early Ctrl+C
+and another after SIGTERM during an active headless request. The latter was
+also present before this review. After the changes, three runs of each probe
+left zero directories. The startup probe exited 130 and the active run returned
+the CLI's existing cancellation error. A synthetic terminal also checked two
+interrupted approvals and one successful reply. The Desktop IPC inventory test
+now includes the existing email registration. The shutdown test waits for the
+lease cleanup call across a rejected promise before checking call order.
+
+### Focused verification for the follow-up
+
+| Final selection | Passed |
+| --- | ---: |
+| gosling library with code-mode, rustls-tls and system-keyring, including real local V8 dispatch, approval routing, session modes, config, providers, planning, delegation and mail filters | 496 |
+| ACP and session handoff integration tests | 30 |
+| gosling-providers with rustls-tls, selected Anthropic, OpenAI, HTTP and error tests | 136 |
+| MCP computer control and autovisualiser | 98 |
+| CLI with rustls-tls and no default features, selected startup, cancellation, review worker, provider, diagnostics and export tests | 26 |
+| Desktop Vitest, 47 selected files in one run with two workers | 395 |
+| SDK HTTP and callbacks | 22 |
+| Ink permission, overlay, terminal and utility tests | 19 |
+| DOM templates and documentation map | 11 |
+| **Total excluding repeated runs and probes** | **1,233** |
+
+Hermit Rust tests used locked offline builds and isolated roots on macOS.
+Desktop, SDK and Ink typechecks passed. Scoped Desktop ESLint and Prettier,
+SDK formatting, `cargo fmt --all`, its check mode and `git diff --check`
+passed. The four Ink files with pre-existing Prettier differences show the
+same differences as the baseline. Updated the configuration, keyring,
+remote backend, workspaces, CLI and diagnostics guides. No dependency,
+lockfile or original report changes.
+
+Status is `completed_with_partial_verification`. The untouched findings
+include source-only checks. No broad suite, Clippy, packaged application,
+Windows or Linux host, live keychain, remote provider, physical microphone,
+actual mail delivery or production update was exercised. A legacy store
+without a `secrets.backend` marker cannot identify a previously unseen
+unavailable keyring on cold start. External keychain edits still have no
+file signal. The marker records selection only. Older checkpoints keep
+their existing coverage. Filesystem replacement after a check, forced
+process termination and failure during a real installation remain outside
+these tests.

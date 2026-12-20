@@ -180,6 +180,38 @@ async fn run_with_shutdown<T>(
     result
 }
 
+/// Delegated turns have no client polling their reply for interactive input.
+pub(super) async fn unattended_input_error(session_id: &str, message: &Message) -> Option<String> {
+    use crate::action_required_manager::{ActionRequiredManager, ElicitationOutcome};
+    use crate::conversation::message::ActionRequiredData;
+
+    for content in &message.content {
+        let reason = match content {
+            MessageContent::ActionRequired(action) => match &action.data {
+                ActionRequiredData::ToolConfirmation { tool_name, .. } => {
+                    format!("requires approval for tool `{tool_name}`")
+                }
+                ActionRequiredData::Elicitation { id, .. } => {
+                    if let Ok(claim) = ActionRequiredManager::global()
+                        .claim_response(session_id, id)
+                        .await
+                    {
+                        let _ = claim.submit(ElicitationOutcome::Cancel);
+                    }
+                    "requires a response from the user".into()
+                }
+                ActionRequiredData::ElicitationResponse { .. } => continue,
+            },
+            MessageContent::FrontendToolRequest(_) => "requires a frontend tool".into(),
+            _ => continue,
+        };
+        return Some(format!(
+            "Agent session '{session_id}' {reason}. Open the session to continue interactively."
+        ));
+    }
+    None
+}
+
 fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
     let agent = Arc::new(Agent::with_config(params.config.clone()));
     Box::pin(run_with_shutdown(agent.clone(), async move {
@@ -258,6 +290,12 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
             };
             match message_result {
                 Ok(AgentEvent::Message(msg)) => {
+                    if let Some(error) = unattended_input_error(&session_id, &msg).await {
+                        if let Some(token) = &cancellation_check {
+                            token.cancel();
+                        }
+                        return Err(anyhow!(error));
+                    }
                     if let Some(ref callback) = on_message {
                         callback(&msg);
                     }
@@ -429,6 +467,44 @@ mod tests {
     use rmcp::model::{CallToolRequestParams, ServerNotification};
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn approval_unavailable_error_names_session_and_tool() {
+        let message = Message::assistant().with_action_required(
+            "req",
+            "developer__shell".into(),
+            serde_json::Map::new(),
+            None,
+            None,
+            None,
+        );
+        let error = super::unattended_input_error("session-42", &message)
+            .await
+            .unwrap();
+        assert!(error.contains("session-42"));
+        assert!(error.contains("developer__shell"));
+        assert!(error.contains("approval"));
+    }
+
+    #[tokio::test]
+    async fn unattended_elicitation_cancels_the_session_request() {
+        use crate::action_required_manager::{ActionRequiredManager, ElicitationOutcome};
+        let manager = ActionRequiredManager::global();
+        let pending = manager.open_pending("child".into());
+        let message = Message::assistant().with_content(
+            MessageContent::action_required_elicitation(pending.id(), "Choose".into(), json!({})),
+        );
+        assert!(super::unattended_input_error("child", &message)
+            .await
+            .is_some());
+        assert_eq!(
+            manager
+                .wait_for_pending(pending, std::time::Duration::from_secs(1))
+                .await
+                .unwrap(),
+            ElicitationOutcome::Cancel
+        );
+    }
 
     #[tokio::test]
     async fn delegate_shutdown_drains_live_extensions_on_error_and_abort() {

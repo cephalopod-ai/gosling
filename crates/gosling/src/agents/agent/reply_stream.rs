@@ -493,13 +493,10 @@ impl Agent {
                     !planning_turn && active_provider.accepts_mid_turn_messages();
 
                 'provider_stream: loop {
-                    let wake = if forwards_steers_mid_turn {
-                        tokio::select! {
-                            next = stream.next() => ProviderStreamWake::Next(next),
-                            _ = self.steer_arrived.notified() => ProviderStreamWake::Steer,
-                        }
-                    } else {
-                        ProviderStreamWake::Next(stream.next().await)
+                    let wake = tokio::select! {
+                        _ = crate::utils::wait_for_cancellation(&cancel_token) => break,
+                        next = stream.next() => ProviderStreamWake::Next(next),
+                        _ = self.steer_arrived.notified(), if forwards_steers_mid_turn => ProviderStreamWake::Steer,
                     };
                     let next = match wake {
                         ProviderStreamWake::Next(Some(next)) => next,
@@ -872,15 +869,12 @@ impl Agent {
                                         &mut request_to_response_map,
                                     );
 
-                                    // Track extension requests
-                                    let mut enable_extension_request_ids = vec![];
-                                    for request in &remaining_requests {
-                                        if let Ok(tool_call) = &request.tool_call {
-                                            if tool_call.name == MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE {
-                                                enable_extension_request_ids.push(request.id.clone());
-                                            }
-                                        }
-                                    }
+                                    let extension_change_ids = remaining_requests.iter()
+                                        .filter(|request| request.tool_call.as_ref().is_ok_and(|call| {
+                                            call.name == MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE
+                                        }))
+                                        .map(|request| request.id.as_str())
+                                        .collect::<HashSet<_>>();
 
                                     let mut tool_futures = self.handle_approved_and_denied_tools(
                                         &permission_check_result,
@@ -915,7 +909,7 @@ impl Agent {
                                         .collect::<Vec<_>>();
 
                                     let mut combined = stream::select_all(with_id);
-                                    let mut all_install_successful = true;
+                                    let mut extension_state_changed = false;
                                     let mut tool_persistence_error = None;
                                     let mut planning_review_call_succeeded = false;
                                     let mut seen_subagent_tool_notifications = HashSet::new();
@@ -940,12 +934,13 @@ impl Agent {
                                                                 yield AgentEvent::Message(msg);
                                                             }
                                                             ToolStreamItem::Result(output) => {
-                                                                let review_call_succeeded =
-                                                                    planning_review_request_id.as_deref()
-                                                                        == Some(request_id.as_str())
-                                                                        && output.as_ref().is_ok_and(|result| {
-                                                                            result.is_error != Some(true)
-                                                                        });
+                                                                let succeeded = output.as_ref().is_ok_and(|result| {
+                                                                    result.is_error != Some(true)
+                                                                });
+                                                                extension_state_changed |= succeeded
+                                                                    && extension_change_ids.contains(request_id.as_str());
+                                                                let review_call_succeeded = succeeded
+                                                                    && planning_review_request_id.as_deref() == Some(request_id.as_str());
                                                                 if let Ok(ref call_result) = output {
                                                                     if let Some(ref meta) = call_result.meta {
                                                                         if let Some(notification_data) = meta.0.get("platform_notification") {
@@ -963,11 +958,6 @@ impl Agent {
                                                                     }
                                                                 }
 
-                                                                if enable_extension_request_ids.contains(&request_id)
-                                                                    && output.is_err()
-                                                                {
-                                                                    all_install_successful = false;
-                                                                }
                                                                 if let Some(response) = request_to_response_map.get_mut(&request_id) {
                                                                     let metadata = request_metadata.get(&request_id).and_then(|m| m.as_ref());
                                                                     response.add_tool_response_with_metadata(request_id.clone(), output, metadata);
@@ -1030,7 +1020,7 @@ impl Agent {
                                         );
                                     }
 
-                                    if all_install_successful && !enable_extension_request_ids.is_empty() {
+                                    if extension_state_changed {
                                         self.save_extension_state(&session_config).await
                                             .context("Runtime extensions changed, but the session extension state could not be saved")?;
                                         tools_updated = true;

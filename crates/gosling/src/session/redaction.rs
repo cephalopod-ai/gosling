@@ -2,21 +2,31 @@ use crate::config::Config;
 use gosling_providers::secret_redaction::{SecretRedactor, REDACTED};
 use serde_json::Value;
 
-/// Redactor for data that leaves this installation (diagnostics bundles,
-/// session exports and share links): every value in the secret store and every
-/// provider credential set in the environment is redacted verbatim, on top of
-/// the shape-based patterns. (GSL-PT-20260927-D05)
+/// Best-effort local redactor. Exports use `try_installation_secret_redactor`
+/// so an unreadable store cannot silently reduce the redaction coverage.
 pub async fn installation_secret_redactor() -> SecretRedactor {
+    let secrets = Config::global().all_secrets().unwrap_or_else(|_| {
+        tracing::warn!("Could not read stored secrets for local redaction");
+        Default::default()
+    });
+    redactor_for_secrets(secrets).await
+}
+
+/// Redact stored values and provider credentials before sharing data outside
+/// this installation. Parser errors can themselves contain secret literals.
+pub async fn try_installation_secret_redactor() -> anyhow::Result<SecretRedactor> {
+    let secrets = Config::global().all_secrets().map_err(|_| {
+        anyhow::anyhow!(
+            "Cannot safely redact this export. Restore access to the secret store and retry."
+        )
+    })?;
+    Ok(redactor_for_secrets(secrets).await)
+}
+
+async fn redactor_for_secrets(secrets: std::collections::HashMap<String, Value>) -> SecretRedactor {
     let mut values = Vec::new();
-    match Config::global().all_secrets() {
-        Ok(secrets) => {
-            for value in secrets.values() {
-                collect_secret_strings(value, &mut values);
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "Could not read stored secrets; redacting by pattern only");
-        }
+    for value in secrets.values() {
+        collect_secret_strings(value, &mut values);
     }
     for name in crate::providers::provider_secret_key_names().await {
         if let Ok(value) = std::env::var(&name) {
@@ -49,7 +59,7 @@ fn collect_secret_strings(value: &Value, out: &mut Vec<String>) {
 
 /// `SessionManager::export_session` output prepared to leave this installation.
 pub async fn redact_exported_session_json(exported: &str) -> anyhow::Result<String> {
-    let redactor = installation_secret_redactor().await;
+    let redactor = try_installation_secret_redactor().await?;
     let session = redact_session_export(serde_json::from_str(exported)?, &redactor);
     Ok(serde_json::to_string_pretty(&session)?)
 }

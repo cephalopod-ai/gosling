@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, Mutex, OwnedMutexGuard, RwLock};
+use tokio::sync::{mpsc, Mutex, OwnedMutexGuard};
 use tokio::time::timeout;
 use tracing::warn;
 use uuid::Uuid;
@@ -44,10 +44,24 @@ impl PendingResponseClaim {
     }
 }
 
+type PendingRequests = std::sync::Mutex<HashMap<String, Arc<Mutex<PendingRequest>>>>;
+
 pub(crate) struct PendingElicitation {
+    requests: Arc<PendingRequests>,
     id: String,
     request: Arc<Mutex<PendingRequest>>,
     rx: tokio::sync::oneshot::Receiver<ElicitationOutcome>,
+}
+
+// A provider may be dropped just after it yields a question, before
+// wait_for_pending is ever polled. The registration owns its cleanup.
+impl Drop for PendingElicitation {
+    fn drop(&mut self) {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 impl PendingElicitation {
@@ -57,14 +71,14 @@ impl PendingElicitation {
 }
 
 pub(crate) struct ActionRequiredManager {
-    pending: Arc<RwLock<HashMap<String, Arc<Mutex<PendingRequest>>>>>,
+    pending: Arc<PendingRequests>,
     action_required_senders: Mutex<HashMap<(String, String), mpsc::Sender<Message>>>,
 }
 
 impl ActionRequiredManager {
     fn new() -> Self {
         Self {
-            pending: Arc::new(RwLock::new(HashMap::new())),
+            pending: Arc::default(),
             action_required_senders: Mutex::new(HashMap::new()),
         }
     }
@@ -78,7 +92,7 @@ impl ActionRequiredManager {
     /// Opens a pending elicitation whose action-required message the caller
     /// delivers itself (a provider that streams its own messages, for
     /// example). The user's answer still arrives through `claim_response`.
-    pub(crate) async fn open_pending(&self, session_id: String) -> PendingElicitation {
+    pub(crate) fn open_pending(&self, session_id: String) -> PendingElicitation {
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = Arc::new(Mutex::new(PendingRequest {
@@ -86,22 +100,29 @@ impl ActionRequiredManager {
             response_tx: Some(tx),
         }));
         self.pending
-            .write()
-            .await
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.clone(), Arc::clone(&request));
-        PendingElicitation { id, request, rx }
+        PendingElicitation {
+            id,
+            request,
+            rx,
+            requests: Arc::clone(&self.pending),
+        }
     }
 
     pub(crate) async fn wait_for_pending(
         &self,
-        pending: PendingElicitation,
+        mut pending: PendingElicitation,
         timeout_duration: Duration,
     ) -> Result<ElicitationOutcome> {
-        let result = self
-            .wait_for_response(&pending.id, pending.request, pending.rx, timeout_duration)
-            .await;
-        self.pending.write().await.remove(&pending.id);
-        result
+        self.wait_for_response(
+            &pending.id,
+            &pending.request,
+            &mut pending.rx,
+            timeout_duration,
+        )
+        .await
     }
 
     pub(crate) async fn request_and_wait(
@@ -112,7 +133,7 @@ impl ActionRequiredManager {
         schema: Value,
         timeout_duration: Duration,
     ) -> Result<ElicitationOutcome> {
-        let pending = self.open_pending(session_id.clone()).await;
+        let pending = self.open_pending(session_id.clone());
 
         let action_required_message = Message::assistant().with_content(
             MessageContent::action_required_elicitation(pending.id.clone(), message, schema),
@@ -126,7 +147,6 @@ impl ActionRequiredManager {
             .cloned();
 
         let Some(sender) = sender else {
-            self.pending.write().await.remove(&pending.id);
             return Err(anyhow::anyhow!(
                 "Tool call request not found for elicitation: {}",
                 tool_call_request_id
@@ -134,7 +154,6 @@ impl ActionRequiredManager {
         };
 
         if sender.send(action_required_message).await.is_err() {
-            self.pending.write().await.remove(&pending.id);
             return Err(anyhow::anyhow!(
                 "Tool call action-required stream closed: {}",
                 tool_call_request_id
@@ -149,7 +168,7 @@ impl ActionRequiredManager {
         session_id: &str,
         request_id: &str,
     ) -> Result<PendingResponseClaim> {
-        let pending_arc = self.pending_request(request_id).await?;
+        let pending_arc = self.pending_request(request_id)?;
         let mut pending = pending_arc.lock_owned().await;
 
         if pending.session_id != session_id {
@@ -176,8 +195,11 @@ impl ActionRequiredManager {
         })
     }
 
-    async fn pending_request(&self, request_id: &str) -> Result<Arc<Mutex<PendingRequest>>> {
-        let pending = self.pending.read().await;
+    fn pending_request(&self, request_id: &str) -> Result<Arc<Mutex<PendingRequest>>> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending
             .get(request_id)
             .cloned()
@@ -187,11 +209,11 @@ impl ActionRequiredManager {
     async fn wait_for_response(
         &self,
         request_id: &str,
-        pending_request: Arc<Mutex<PendingRequest>>,
-        mut rx: tokio::sync::oneshot::Receiver<ElicitationOutcome>,
+        pending_request: &Mutex<PendingRequest>,
+        rx: &mut tokio::sync::oneshot::Receiver<ElicitationOutcome>,
         timeout_duration: Duration,
     ) -> Result<ElicitationOutcome> {
-        match timeout(timeout_duration, &mut rx).await {
+        match timeout(timeout_duration, &mut *rx).await {
             Ok(response) => Self::finish_waiting(request_id, response),
             Err(_) => {
                 let mut pending = pending_request.lock().await;
@@ -277,6 +299,23 @@ mod tests {
             .await
             .expect("timed out waiting for elicitation message")
             .expect("action-required stream closed")
+    }
+
+    #[tokio::test]
+    async fn abandoned_questions_release_their_registration_before_and_during_wait() {
+        let manager = ActionRequiredManager::new();
+        let pending = manager.open_pending("child".into());
+        let id = pending.id().to_owned();
+        drop(pending);
+        assert!(manager.pending_request(&id).is_err());
+
+        let pending = manager.open_pending("child".into());
+        let id = pending.id().to_owned();
+        let mut wait = Box::pin(manager.wait_for_pending(pending, Duration::from_secs(30)));
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert!(manager.pending_request(&id).is_ok());
+        drop(wait);
+        assert!(manager.pending_request(&id).is_err());
     }
 
     #[tokio::test]

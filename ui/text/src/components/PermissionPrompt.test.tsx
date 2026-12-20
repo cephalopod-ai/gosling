@@ -15,7 +15,14 @@ test("permissions advance in order, ignore stale keypresses and drain on cancel"
     options: [{ optionId: "once", kind: "allow_once" as const, name: "Once" }],
     toolCall: { toolCallId: "tool" },
   };
+  const cancelled = { outcome: { outcome: "cancelled" } };
+  assert.deepEqual(await queue.request(request), cancelled);
+  queue.beginTurn(request.sessionId);
   const first = queue.request(request);
+  assert.deepEqual(
+    await queue.request({ ...request, sessionId: "other" }),
+    cancelled,
+  );
   const second = queue.request(request);
   const third = queue.request(request);
   assert.equal(shown.length, 1);
@@ -27,8 +34,9 @@ test("permissions advance in order, ignore stale keypresses and drain on cancel"
   assert.notEqual(shown[0]!.id, shown[1]!.id);
   queue.cancelAll();
   assert.equal(shown.at(-1), null);
-  const cancelled = { outcome: { outcome: "cancelled" } };
   assert.deepEqual(await Promise.all([second, third]), [cancelled, cancelled]);
+  assert.deepEqual(await queue.request(request), cancelled);
+  queue.beginTurn(request.sessionId);
   assert.deepEqual(await queue.request({ ...request, options: [] }), cancelled);
   const next = queue.request(request);
   queue.respond(shown.at(-1)!, allow);

@@ -572,6 +572,56 @@ fn failed_no_session_run_leaves_no_prompt_bytes() {
 
 #[cfg(unix)]
 #[test]
+fn interrupted_no_session_run_removes_storage_before_extension_startup() {
+    use std::os::unix::ffi::OsStrExt;
+    let env = Env::new();
+    let root = env.root.path();
+    // No extensions to load. Keep the last startup step pending so the signal
+    // cannot race into the prompt or the provider request on a fast machine.
+    let prompt = root.join("system-prompt");
+    let name = std::ffi::CString::new(prompt.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut child = env
+        .command(
+            root,
+            &["run", "--no-session", "--no-profile", "-t", "startup check"],
+        )
+        .env("TMPDIR", root)
+        .env("GOSLING_SYSTEM_PROMPT_FILE_PATH", &prompt)
+        .spawn()
+        .unwrap();
+
+    let storage = (0..1000).find_map(|_| {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("child exited before creating temporary storage: {status}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        root.read_dir().unwrap().flatten().find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("gosling-no-session-")
+        })
+    });
+    if let Some(storage) = storage {
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+        for _ in 0..500 {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(130));
+                let dir = storage.path();
+                assert!(!dir.exists(), "startup left storage at {}", dir.display());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    panic!("timed out interrupting no-session startup");
+}
+
+#[cfg(unix)]
+#[test]
 fn interrupted_no_session_run_removes_storage_during_extension_startup() {
     let env = Env::new();
     let root = env.root.path();
@@ -631,10 +681,25 @@ fn interrupted_no_session_run_removes_storage_during_extension_startup() {
 #[cfg(unix)]
 #[test]
 fn cancelled_no_session_run_leaves_no_prompt_bytes() {
+    assert_headless_session_cleanup(libc::SIGINT);
+}
+
+#[cfg(unix)]
+#[test]
+fn terminated_no_session_run_removes_its_temporary_store() {
+    assert_headless_session_cleanup(libc::SIGTERM);
+}
+
+#[cfg(unix)]
+fn assert_headless_session_cleanup(signal: libc::c_int) {
     let env = Env::new();
     let marker = "CX07-NO-SESSION-CANCELLED-20260913";
     let mut child = env
-        .command(env.root.path(), &["run", "--no-session", "-t", marker])
+        .command(
+            env.root.path(),
+            &["run", "--no-session", "--no-profile", "-t", marker],
+        )
+        .env("TMPDIR", env.root.path())
         .spawn()
         .unwrap();
 
@@ -648,12 +713,28 @@ fn cancelled_no_session_run_leaves_no_prompt_bytes() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(env.mock.chat_requests.load(Ordering::SeqCst) > 0);
+    let storage = std::fs::read_dir(env.root.path())
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("gosling-no-session-")
+        })
+        .expect("an active --no-session run must have a temporary store")
+        .path();
     unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+        libc::kill(child.id() as libc::pid_t, signal);
     }
     let status = child.wait().unwrap();
 
     assert!(!status.success());
+    assert!(
+        !storage.exists(),
+        "cancelled run left {}",
+        storage.display()
+    );
     assert_eq!(
         files_containing(env.root.path(), marker.as_bytes()),
         Vec::<std::path::PathBuf>::new(),

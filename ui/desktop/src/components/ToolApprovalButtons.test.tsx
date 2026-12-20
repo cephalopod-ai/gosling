@@ -11,6 +11,7 @@ import ToolApprovalButtons from './ToolApprovalButtons';
 
 vi.mock('../acp/permissionRequests', () => ({
   isAcpPermissionRequestPending: vi.fn(),
+  isAcpPermissionOptionAvailable: () => true,
   resolveAcpPermissionRequest: vi.fn(),
   acpPermissionRequestIdentity: (session: string, id: string) => `${session}:${id}`,
   subscribeAcpPermissionRequests: () => () => {},

@@ -10,7 +10,7 @@ const temporaryDirectories: string[] = [];
 async function temporaryDirectory(): Promise<string> {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'gosling-artifact-access-'));
   temporaryDirectories.push(directory);
-  return directory;
+  return fs.realpath(directory);
 }
 
 afterEach(async () => {

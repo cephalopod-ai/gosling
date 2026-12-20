@@ -243,6 +243,10 @@ impl Agent {
             .session_manager
             .get_session(session_id, false)
             .await?;
+        let builder = crate::session::handoff::SessionHandoffBuilder::for_session(
+            &self.config.session_manager,
+            &session,
+        )?;
         let mut session = session;
         if let Some(change) = &account {
             anyhow::ensure!(
@@ -258,17 +262,16 @@ impl Agent {
         self.validate_session_provider_scope(&session, target_provider_name)?;
         let target_entry = crate::providers::get_from_registry(target_provider_name).await?;
         let target_model_config = target_entry.normalize_model_config(target_model_config)?;
-        let snapshot =
-            crate::session::handoff::SessionHandoffBuilder::new(&self.config.session_manager)
-                .build(
-                    session_id,
-                    target_provider_name,
-                    &target_model_config.model_name,
-                    target_model_config.context_limit(),
-                    target_entry.capabilities(),
-                    trigger,
-                )
-                .await?;
+        let snapshot = builder
+            .build(
+                session_id,
+                target_provider_name,
+                &target_model_config.model_name,
+                target_model_config.context_limit(),
+                target_entry.capabilities(),
+                trigger,
+            )
+            .await?;
         if let Some(expected_generation) = expected_current_generation {
             let current_generation = self
                 .config
@@ -335,10 +338,9 @@ impl Agent {
         };
         let mode = session.gosling_mode;
         if !reuses_provider {
-            if let Err(error) = candidate.update_mode(session_id, mode).await {
-                let message = format!("Provider rejected mode update: {error}");
-                activation.fail(&message).await;
-                anyhow::bail!(message);
+            if let Err(error) = request_provider_mode(&candidate, session_id, mode).await {
+                activation.fail(&error.to_string()).await;
+                return Err(error);
             }
         }
 
@@ -509,10 +511,7 @@ impl Agent {
             Err(_) => model_config,
         };
 
-        provider
-            .update_mode(session_id, mode)
-            .await
-            .map_err(|e| anyhow::anyhow!("Provider rejected mode update: {e}"))?;
+        request_provider_mode(&provider, session_id, mode).await?;
 
         let mut current_provider = self.provider.lock().await;
         self.config
@@ -537,25 +536,31 @@ impl Agent {
         let provider = self.provider.lock().await.clone();
         if let Some(provider) = provider {
             let update = manager.prepare_mode_update(session_id, mode).await?;
-            // The provider may have accepted the RPC even if the caller is
-            // cancelled. Keep it unavailable until the stored mode agrees.
-            *self.provider.lock().await = None;
+            // Readers (including pending permission replies) must wait for
+            // the bounded switch instead of observing a spurious disconnect.
+            // Cancellation still drops the slot empty if the RPC was accepted
+            // but the database did not confirm it.
+            let mut slot = self.provider.lock().await;
+            *slot = None;
             *current_mode = GoslingMode::Chat;
             let result = async {
                 request_provider_mode(&provider, session_id, mode).await?;
-                update
-                    .apply()
+                tokio::time::timeout(PROVIDER_MODE_UPDATE_TIMEOUT, update.apply())
                     .await
+                    .context("Timed out saving the session mode")?
                     .context("Failed to persist gosling_mode to session")
             }
             .await;
             if let Err(error) = result {
-                let stored = manager
-                    .get_session(session_id, false)
-                    .await
-                    .with_context(|| {
-                        format!("{error}. Unable to confirm the stored mode. Reload this session.")
-                    })?;
+                let stored = tokio::time::timeout(
+                    PROVIDER_MODE_UPDATE_TIMEOUT,
+                    manager.get_session_without_message_stats(session_id),
+                )
+                .await
+                .context("Timed out reading the session mode")?
+                .with_context(|| {
+                    format!("{error}. Unable to confirm the stored mode. Reload this session.")
+                })?;
                 request_provider_mode(&provider, session_id, stored.gosling_mode)
                     .await
                     .with_context(|| {
@@ -563,12 +568,12 @@ impl Agent {
                             "{error}. Provider rollback failed. Reload this session to reconnect."
                         )
                     })?;
-                *self.provider.lock().await = Some(provider);
+                *slot = Some(provider);
                 *current_mode = stored.gosling_mode;
                 let _ = self.gosling_mode_changes.send(*current_mode);
                 return Err(error);
             }
-            *self.provider.lock().await = Some(provider);
+            *slot = Some(provider);
         } else {
             manager
                 .update(session_id)
@@ -796,17 +801,19 @@ impl Agent {
             && (provider_changed || capabilities.context_ownership != ContextOwnership::Gosling);
 
         if requires_handoff {
-            let snapshot =
-                crate::session::handoff::SessionHandoffBuilder::new(&self.config.session_manager)
-                    .build(
-                        &session.id,
-                        &active_provider_name,
-                        &active_model_config.model_name,
-                        active_model_config.context_limit(),
-                        capabilities,
-                        SessionHandoffTriggerDto::SessionResume,
-                    )
-                    .await?;
+            let snapshot = crate::session::handoff::SessionHandoffBuilder::for_session(
+                &self.config.session_manager,
+                session,
+            )?
+            .build(
+                &session.id,
+                &active_provider_name,
+                &active_model_config.model_name,
+                active_model_config.context_limit(),
+                capabilities,
+                SessionHandoffTriggerDto::SessionResume,
+            )
+            .await?;
             anyhow::ensure!(
                 snapshot.continuity_class != SessionContinuityClassDto::NewContextOnly,
                 "Provider '{}' cannot safely resume this session; choose a provider with handoff support",
@@ -821,13 +828,11 @@ impl Agent {
                 HandoffActivation::begin(&self.config.session_manager, &snapshot.snapshot_id)
                     .await?;
 
-            if let Err(error) = provider
-                .update_mode(&session.id, session.gosling_mode)
-                .await
+            if let Err(error) =
+                request_provider_mode(&provider, &session.id, session.gosling_mode).await
             {
-                let message = format!("Provider rejected mode update: {error}");
-                activation.fail(&message).await;
-                anyhow::bail!(message);
+                activation.fail(&error.to_string()).await;
+                return Err(error);
             }
 
             if let Err(error) = self

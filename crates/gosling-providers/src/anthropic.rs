@@ -2,6 +2,7 @@ use crate::api_client::{AuthMethod, TlsConfig};
 use crate::base::ProviderDescriptor;
 use crate::declarative::{DeclarativeProviderConfig, KeyResolver};
 use crate::errors::ProviderError;
+use crate::http_status::{read_bounded_response_body, read_json_response};
 use crate::request_log::{start_log, LoggerHandleExt};
 use anyhow::Result;
 use async_stream::try_stream;
@@ -173,8 +174,8 @@ impl AnthropicProvider {
             let response = self.api_client.request(&models_path).response_get().await?;
 
             if response.status() == StatusCode::NOT_FOUND {
-                let body = response.text().await.unwrap_or_default();
-                let msg = serde_json::from_str::<Value>(&body)
+                let msg = read_json_response(response)
+                    .await
                     .ok()
                     .and_then(|p| {
                         p.get("error")
@@ -193,10 +194,8 @@ impl AnthropicProvider {
             // Read the response body. Network errors (timeouts, connection resets)
             // must propagate — only JSON decode failures indicate a non-models
             // endpoint (e.g. an HTML error page from a misconfigured base URL).
-            let body = response.text().await.map_err(|e| {
-                ProviderError::NetworkError(format!("Failed to read response body: {}", e))
-            })?;
-            let json: Value = serde_json::from_str(&body).map_err(|e| {
+            let body = read_bounded_response_body(response).await?;
+            let json: Value = serde_json::from_slice(&body).map_err(|e| {
                 ProviderError::EndpointNotFound(format!("Response body is not valid JSON: {}", e))
             })?;
 
@@ -543,6 +542,35 @@ mod tests {
             "expected EndpointNotFound, got: {:?}",
             err
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_model_responses_preserve_status_without_parsing_the_body() {
+        use crate::http_status::MAX_JSON_RESPONSE_BYTES;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for status in [200, 404] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "padding": "x".repeat(MAX_JSON_RESPONSE_BYTES),
+                    "error": {"message": "too long"}
+                })))
+                .mount(&server)
+                .await;
+
+            let provider = make_provider_with_custom_models(&server.uri(), vec![]);
+            let err = provider.fetch_models_from_api().await.unwrap_err();
+            if status == 404 {
+                assert!(matches!(err, ProviderError::EndpointNotFound(message)
+                    if message == "models endpoint not found"));
+            } else {
+                assert!(matches!(err, ProviderError::RequestFailed(message)
+                    if message.contains("byte limit")));
+            }
+        }
     }
 
     #[tokio::test]

@@ -138,6 +138,11 @@ impl ToolInspector for PermissionInspector {
                 // bypass a saved Never Allow. Autonomous mode never prompts, so a saved
                 // Ask Before is approved there; other inspectors keep their own gates.
                 // (AOC-ORCH-001)
+                let smart_level = if gosling_mode == GoslingMode::SmartApprove {
+                    permission_manager.get_smart_approve_permission(tool_name)
+                } else {
+                    None
+                };
                 let (action, reason) =
                     if let Some(level) = permission_manager.get_user_permission(tool_name) {
                         match level {
@@ -167,6 +172,11 @@ impl ToolInspector for PermissionInspector {
                             InspectionAction::Allow,
                             "Autonomous mode approves tools without prompting".to_string(),
                         )
+                    } else if smart_level == Some(PermissionLevel::NeverAllow) {
+                        (
+                            InspectionAction::Deny,
+                            "User permission denies this tool".to_string(),
+                        )
                     } else if tool_name == MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE {
                         (
                             InspectionAction::RequireApproval(Some(
@@ -175,16 +185,7 @@ impl ToolInspector for PermissionInspector {
                             "Extension management requires user approval".to_string(),
                         )
                     } else if gosling_mode == GoslingMode::SmartApprove
-                        && permission_manager.get_smart_approve_permission(tool_name)
-                            == Some(PermissionLevel::NeverAllow)
-                    {
-                        (
-                            InspectionAction::Deny,
-                            "User permission denies this tool".to_string(),
-                        )
-                    } else if gosling_mode == GoslingMode::SmartApprove
-                        && permission_manager.get_smart_approve_permission(tool_name)
-                            != Some(PermissionLevel::AskBefore)
+                        && smart_level != Some(PermissionLevel::AskBefore)
                     {
                         read_only_candidates.push(request);
                         continue;
@@ -223,56 +224,56 @@ impl ToolInspector for PermissionInspector {
                 };
 
             for candidate in &read_only_candidates {
-                let verified_non_mutating =
-                    match (self.extension_manager.upgrade(), &candidate.tool_call) {
-                        (Some(manager), Ok(call)) => manager
-                            .resolve_tool(session_id, &call.name)
-                            .await
-                            .ok()
-                            .is_some_and(|resolved| {
-                                crate::agents::interaction_policy::is_verified_non_mutating(
-                                    &resolved.host_identity,
-                                )
-                            }),
-                        _ => false,
-                    };
+                let Ok(call) = &candidate.tool_call else {
+                    continue;
+                };
+                let verified_non_mutating = match self.extension_manager.upgrade() {
+                    Some(manager) => manager
+                        .resolve_tool(session_id, &call.name)
+                        .await
+                        .ok()
+                        .is_some_and(|resolved| {
+                            crate::agents::interaction_policy::is_verified_non_mutating(
+                                &resolved.host_identity,
+                            )
+                        }),
+                    None => false,
+                };
                 // A model judgment can tighten policy, but cannot establish the
                 // effects of an arbitrary external tool or a familiar-looking name.
-                let can_auto_approve = candidate
-                    .tool_call
-                    .as_ref()
-                    .map(|tool_call| {
-                        judge_read_only_tool_names.contains(&tool_call.name.to_string())
-                            && verified_non_mutating
-                            && !tool_class::has_recognized_side_effects(&tool_call.name)
-                    })
-                    .unwrap_or(false);
+                let can_auto_approve = judge_read_only_tool_names.contains(call.name.as_ref())
+                    && verified_non_mutating
+                    && !tool_class::has_recognized_side_effects(&call.name);
 
                 // A negative result can safely tighten future calls. A positive
                 // result is argument-specific and must be recomputed every time.
                 if !can_auto_approve {
-                    if let Ok(tool_call) = &candidate.tool_call {
-                        // A failed cache write leaves this call gated and causes
-                        // classification to repeat next time. (STT-GOS-005)
-                        let _ = permission_manager.update_smart_approve_permission(
-                            &tool_call.name,
-                            PermissionLevel::AskBefore,
-                        );
-                    }
+                    // A failed cache write leaves this call gated. (STT-GOS-005)
+                    let _ = permission_manager.require_smart_approval(vec![call.name.to_string()]);
                 }
 
+                // Classification and resolution both await external work.
+                let user_level = permission_manager.get_user_permission(&call.name);
+                let smart_level = permission_manager.get_smart_approve_permission(&call.name);
+                let (action, reason) = if user_level == Some(PermissionLevel::NeverAllow)
+                    || smart_level == Some(PermissionLevel::NeverAllow)
+                {
+                    (InspectionAction::Deny, "User permission denies this tool")
+                } else if can_auto_approve
+                    && user_level != Some(PermissionLevel::AskBefore)
+                    && smart_level != Some(PermissionLevel::AskBefore)
+                {
+                    (InspectionAction::Allow, "LLM detected as read-only")
+                } else {
+                    (
+                        InspectionAction::RequireApproval(None),
+                        "Tool requires user approval",
+                    )
+                };
                 results.push(InspectionResult {
                     tool_request_id: candidate.id.clone(),
-                    action: if can_auto_approve {
-                        InspectionAction::Allow
-                    } else {
-                        InspectionAction::RequireApproval(None)
-                    },
-                    reason: if can_auto_approve {
-                        "LLM detected as read-only".to_string()
-                    } else {
-                        "Tool requires user approval".to_string()
-                    },
+                    action,
+                    reason: reason.to_string(),
                     confidence: 1.0,
                     inspector_name: self.name().to_string(),
                     finding_id: None,
@@ -330,6 +331,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(results[0].action, expected);
+    }
+
+    #[test_case(MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE, false; "extension management cannot prompt past a denial")]
+    #[test_case("tool", true; "classification cannot overwrite a concurrent denial")]
+    #[tokio::test]
+    async fn smart_approval_preserves_denials(
+        tool: &'static str,
+        deny_during_classification: bool,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let pm = Arc::new(PermissionManager::new(root.path().into()));
+        let inspector = new_inspector(pm.clone());
+        let requests = [ToolRequest {
+            id: "req".into(),
+            tool_call: Ok(CallToolRequestParams::new(tool)),
+            metadata: None,
+            tool_meta: None,
+        }];
+        let mut inspection = inspector.inspect(
+            gosling_test_support::TEST_SESSION_ID,
+            &requests,
+            &[],
+            GoslingMode::SmartApprove,
+        );
+        let guard = inspector.provider.lock().await;
+        if deny_during_classification {
+            assert!(futures::poll!(&mut inspection).is_pending());
+        }
+        pm.update_smart_approve_permission(tool, PermissionLevel::NeverAllow)
+            .unwrap();
+        drop(guard);
+        assert_eq!(inspection.await.unwrap()[0].action, InspectionAction::Deny);
+        assert_eq!(
+            pm.get_smart_approve_permission(tool),
+            Some(PermissionLevel::NeverAllow)
+        );
     }
 
     // AOC-ORCH-001 regression: subagents run in `GoslingMode::Auto`

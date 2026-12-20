@@ -110,6 +110,31 @@ fn handoff_session_returns_a_bounded_checkpoint_and_a_history_free_new_session()
 }
 
 #[test]
+fn handoff_session_can_use_a_dormant_checkpoint_without_loading_it_first() {
+    run_test(async {
+        let data_root = tempfile::tempdir().unwrap();
+        let mut conn = new_connection(data_root.path()).await;
+        let session = conn.new_session().await.unwrap();
+        let first = send_custom(
+            conn.cx(),
+            "_gosling/unstable/session/handoff",
+            serde_json::json!({ "sessionId": session.session.session_id().0 }),
+        )
+        .await
+        .unwrap();
+        let next = send_custom(
+            conn.cx(),
+            "_gosling/unstable/session/handoff",
+            serde_json::json!({ "sessionId": first["sessionId"] }),
+        )
+        .await
+        .unwrap();
+        assert_ne!(next["sessionId"], first["sessionId"]);
+        assert_eq!(next["snapshot"]["sourceSessionId"], first["sessionId"]);
+    });
+}
+
+#[test]
 fn handoff_session_rejects_an_empty_session_id() {
     run_test(async {
         let data_root = tempfile::tempdir().unwrap();

@@ -164,6 +164,8 @@ function ApprovalRequestButtons({
   );
 
   const extensionName = extensionNameFromToolName(toolName);
+  const offered = (action: Permission) => isAcpPermissionOptionAvailable(sessionId, id, action);
+  const canAllowTool = !prompt && offered('always_allow');
 
   const setResolvedDecision = (action: Permission, extension?: string) => {
     rememberResolvedApproval(requestIdentity, {
@@ -210,7 +212,10 @@ function ApprovalRequestButtons({
         permission: 'always_allow' as const,
       }));
       // Tool discovery can outlive a request; recheck before persisting grants.
-      if (!isAcpPermissionRequestPending(sessionId, id, requestIdentity)) {
+      if (
+        !isAcpPermissionRequestPending(sessionId, id, requestIdentity) ||
+        !offered('always_allow')
+      ) {
         setApprovalError(intl.formatMessage(i18n.staleApprovalRequest));
         return;
       }
@@ -267,21 +272,23 @@ function ApprovalRequestButtons({
         because those grants outlive this request. (WEB-GOS-001)
       */}
       <div className="flex items-center gap-2 mt-2 flex-wrap">
+        {offered('allow_once') && (
+          <Button
+            className="rounded-full"
+            variant="secondary"
+            onClick={() => handleAction('allow_once')}
+          >
+            {intl.formatMessage(i18n.allowOnce)}
+          </Button>
+        )}
         <Button
           className="rounded-full"
           variant="secondary"
-          onClick={() => handleAction('allow_once')}
-        >
-          {intl.formatMessage(i18n.allowOnce)}
-        </Button>
-        <Button
-          className="rounded-full"
-          variant="secondary"
-          onClick={() => handleAction('deny_once')}
+          onClick={() => handleAction(offered('deny_once') ? 'deny_once' : 'cancel')}
         >
           {intl.formatMessage(i18n.deny)}
         </Button>
-        {!prompt && (
+        {canAllowTool && (
           <Button
             className="rounded-full"
             variant="ghost"
@@ -290,7 +297,7 @@ function ApprovalRequestButtons({
             {intl.formatMessage(i18n.alwaysAllow)}
           </Button>
         )}
-        {prompt && domain && (
+        {prompt && domain && offered('always_allow_domain') && (
           <Button
             className="rounded-full"
             variant="ghost"
@@ -299,29 +306,25 @@ function ApprovalRequestButtons({
             {intl.formatMessage(i18n.alwaysAllowDomain, { domain })}
           </Button>
         )}
-        {prompt &&
-          folder &&
-          isAcpPermissionOptionAvailable(sessionId, id, 'allow_folder_for_session') && (
-            <Button
-              className="rounded-full"
-              variant="ghost"
-              onClick={() => handleAction('allow_folder_for_session')}
-            >
-              {intl.formatMessage(i18n.allowFolderForSession, { folder })}
-            </Button>
-          )}
-        {prompt &&
-          folder &&
-          isAcpPermissionOptionAvailable(sessionId, id, 'always_allow_folder') && (
-            <Button
-              className="rounded-full"
-              variant="ghost"
-              onClick={() => handleAction('always_allow_folder')}
-            >
-              {intl.formatMessage(i18n.alwaysAllowFolder, { folder })}
-            </Button>
-          )}
-        {!prompt && extensionName && (
+        {folder && offered('allow_folder_for_session') && (
+          <Button
+            className="rounded-full"
+            variant="ghost"
+            onClick={() => handleAction('allow_folder_for_session')}
+          >
+            {intl.formatMessage(i18n.allowFolderForSession, { folder })}
+          </Button>
+        )}
+        {folder && offered('always_allow_folder') && (
+          <Button
+            className="rounded-full"
+            variant="ghost"
+            onClick={() => handleAction('always_allow_folder')}
+          >
+            {intl.formatMessage(i18n.alwaysAllowFolder, { folder })}
+          </Button>
+        )}
+        {canAllowTool && extensionName && (
           <Button
             className="rounded-full"
             variant="ghost"

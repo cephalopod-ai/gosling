@@ -192,8 +192,12 @@ impl Agent {
                 let (confirmation, user_confirmed) = loop {
                     let mut mode_changes = self.gosling_mode_changes.subscribe();
                     let confirmation_rx = self.tool_confirmation_router.register(request.id.clone()).await;
-                    let auto_approve = self.gosling_mode().await == crate::config::GoslingMode::Auto
-                        && security_message.is_none();
+                    let auto_approve = tokio::select! {
+                        biased;
+                        _ = crate::utils::wait_for_cancellation(&cancellation_token) => return,
+                        mode = self.gosling_mode() => mode == crate::config::GoslingMode::Auto
+                            && security_message.is_none(),
+                    };
 
                     let action_required_msg = Message::assistant()
                         .with_action_required(
@@ -385,6 +389,9 @@ impl Agent {
         interaction_policy: &'a crate::session::InteractionPolicy,
     ) -> BoxStream<'a, anyhow::Result<Message>> {
         try_stream! {
+                if crate::utils::is_token_cancelled(&cancellation_token) {
+                    return;
+                }
                 if let Ok(tool_call) = tool_request.tool_call.clone() {
                     if self.is_frontend_tool(&tool_call.name).await {
                         let expected_request_id = tool_request.id.clone();
@@ -471,17 +478,24 @@ impl Agent {
                             self.config.session_manager.clone(),
                             operation_id.clone(),
                         );
-                        yield Message::assistant().with_frontend_tool_request(
-                            expected_request_id.clone(),
-                            Ok(tool_call.clone())
-                        );
+                        let outcome = if crate::utils::is_token_cancelled(&cancellation_token) {
+                            Some(Err(rmcp::model::ErrorData::invalid_request(
+                                "Frontend tool call cancelled before dispatch",
+                                None,
+                            )))
+                        } else {
+                            yield Message::assistant().with_frontend_tool_request(
+                                expected_request_id.clone(),
+                                Ok(tool_call.clone())
+                            );
 
-                        // A dispatched frontend action can still have taken effect. Let
-                        // the operation guard mark it in doubt if no result arrived.
-                        let outcome = tokio::select! {
-                            biased;
-                            result = self.wait_for_frontend_tool_result(expected_request_id.clone()) => result,
-                            _ = crate::utils::wait_for_cancellation(&cancellation_token) => return,
+                            // Once dispatched, a frontend action may have taken effect.
+                            // The guard marks it in doubt if no result arrived.
+                            tokio::select! {
+                                biased;
+                                result = self.wait_for_frontend_tool_result(expected_request_id.clone()) => result,
+                                _ = crate::utils::wait_for_cancellation(&cancellation_token) => return,
+                            }
                         };
                         if let Some(result) = outcome {
                             self.config.session_manager

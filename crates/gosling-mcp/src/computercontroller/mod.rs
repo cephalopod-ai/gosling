@@ -1782,7 +1782,9 @@ pub(crate) fn resolve_document_path(raw: &str) -> Result<PathBuf, ErrorData> {
         root.join(candidate)
     };
 
-    let mut existing = joined.clone();
+    // A trailing separator or "/." makes even symlink_metadata follow the final
+    // link. Inspect the same components we will return, preserving "..".
+    let mut existing: PathBuf = joined.components().collect();
     let mut remainder: Vec<std::ffi::OsString> = Vec::new();
     // A dangling link still exists as a directory entry. Canonicalization
     // must reject it before a document writer can create its target.
@@ -2067,6 +2069,10 @@ mod document_path_tests {
         std::os::unix::fs::symlink(outside.path().join("missing"), &link).unwrap();
         assert!(resolve_document_path(link.to_str().unwrap()).is_err());
         assert!(resolve_document_path(link.join("file.docx").to_str().unwrap()).is_err());
+        for suffix in ["/", "/.", "/./"] {
+            let path = format!("{}{suffix}", link.display());
+            assert!(resolve_document_path(&path).is_err(), "{path}");
+        }
     }
 
     #[test]

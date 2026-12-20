@@ -63,6 +63,7 @@ export interface PendingPermission {
 
 export class PermissionQueue {
   private nextId = 0;
+  private activeSession: string | null = null;
   private readonly pending: Array<
     PendingPermission & {
       resolve: (response: RequestPermissionResponse) => void;
@@ -73,10 +74,18 @@ export class PermissionQueue {
     private readonly show: (item: PendingPermission | null) => void,
   ) {}
 
+  beginTurn(sessionId: string) {
+    this.cancelAll();
+    this.activeSession = sessionId;
+  }
+
   request(
     request: RequestPermissionRequest,
   ): Promise<RequestPermissionResponse> {
-    if (request.options.length === 0) {
+    if (
+      request.sessionId !== this.activeSession ||
+      request.options.length === 0
+    ) {
       return Promise.resolve({ outcome: { outcome: "cancelled" } });
     }
     return new Promise((resolve) => {
@@ -94,6 +103,7 @@ export class PermissionQueue {
   }
 
   cancelAll() {
+    this.activeSession = null;
     if (!this.pending.length) return;
     for (const item of this.pending.splice(0)) {
       item.resolve({ outcome: { outcome: "cancelled" } });

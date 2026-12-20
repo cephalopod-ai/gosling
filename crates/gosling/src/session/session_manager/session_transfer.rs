@@ -413,8 +413,10 @@ impl SessionStorage {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         anyhow::ensure!(
             snapshot.session_id == source_session_id
-                && snapshot.target.provider_id.as_deref() == Some(provider_name.as_str()),
-            "The handoff checkpoint does not match the source session and target provider"
+                && snapshot.target.provider_id.as_deref() == Some(provider_name.as_str())
+                && snapshot.target.requested_model.as_deref()
+                    == Some(model_config.model_name.as_str()),
+            "The handoff checkpoint does not match the source session or target provider and model"
         );
         anyhow::ensure!(
             self.live_turn_owner(&mut tx, source_session_id)
@@ -422,9 +424,7 @@ impl SessionStorage {
                 .is_none(),
             "Cannot hand off while the source session has an active turn"
         );
-        Self::ensure_handoff_source_in_tx(&mut tx, &snapshot).await?;
-        let original_session =
-            Self::get_session_with_messages_in_tx(&mut tx, source_session_id).await?;
+        let original_session = Self::fetch_session_row(&mut *tx, source_session_id).await?;
         anyhow::ensure!(
             original_session.provider_name == snapshot.source.provider_id,
             "The source provider changed. Prepare a new handoff checkpoint."
@@ -438,6 +438,7 @@ impl SessionStorage {
                 "Switch to the target provider and explicitly choose its credentials before handing off this chat"
             );
         }
+        Self::ensure_handoff_source_in_tx(&mut tx, &snapshot, &original_session).await?;
         let new_session = Self::create_session_in_tx(
             &mut tx,
             original_session.working_dir.clone(),

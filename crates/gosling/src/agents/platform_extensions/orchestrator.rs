@@ -4,7 +4,7 @@ use crate::agents::tool_execution::ToolCallContext;
 use crate::agents::{AgentEvent, SessionConfig};
 use crate::config::{Config, GoslingMode};
 use crate::context_mgmt::format_message_for_compacting;
-use crate::conversation::message::{ActionRequiredData, Message};
+use crate::conversation::message::Message;
 use crate::execution::manager::AgentManager;
 use crate::providers::base::Provider;
 use crate::session::session_manager::SessionType;
@@ -708,23 +708,15 @@ async fn bounded_reply<T>(
     }
 }
 
-fn approval_unavailable_error(session_id: &str, tool_name: &str) -> String {
-    format!(
-        "Agent session '{session_id}' needs human approval to run tool '{tool_name}', but \
-        orchestrated agent sessions have no UI attached to answer approval requests. The call \
-        was aborted instead of hanging. Grant the managed agent a permission mode that does not \
-        require approval for this tool (e.g. auto) before delegating tasks that need it, or \
-        perform the tool call yourself."
-    )
+fn managed_failure(reason: &str, parts: &[String]) -> String {
+    let mut error = format!("Error during agent processing: {reason}");
+    if !parts.is_empty() {
+        error.push_str("\n\nPartial response (agent did not complete):\n");
+        error.push_str(&parts.join("\n\n"));
+    }
+    error
 }
 
-// Drives a managed agent's reply stream to completion, collecting response text.
-//
-// Any `ActionRequired::ToolConfirmation` message means the managed agent's tool call is
-// blocked waiting on `Agent::handle_confirmation`, which nothing will ever call for an
-// orchestrator-managed session — there is no UI attached to it. Rather than let the stream
-// hang forever on that unanswerable wait, cancel the managed agent's turn and fail closed
-// with an actionable error.
 async fn drain_managed_agent_reply<'a>(
     session_id: &str,
     stream: &mut BoxStream<'a, Result<AgentEvent>>,
@@ -732,6 +724,7 @@ async fn drain_managed_agent_reply<'a>(
     parent_cancel: &CancellationToken,
 ) -> Result<Vec<String>, String> {
     let mut response_parts: Vec<String> = Vec::new();
+    let mut terminal_error = None;
 
     loop {
         tokio::select! {
@@ -742,17 +735,15 @@ async fn drain_managed_agent_reply<'a>(
             event = stream.next() => {
                 match event {
                     Some(Ok(AgentEvent::Message(msg))) => {
-                        if let Some(action_required) =
-                            msg.content.iter().find_map(|c| c.as_action_required())
-                        {
-                            if let ActionRequiredData::ToolConfirmation { tool_name, .. } =
-                                &action_required.data
-                            {
-                                cancel_token.cancel();
-                                return Err(approval_unavailable_error(session_id, tool_name));
-                            }
+                        if let Some(error) = crate::agents::subagent_handler::unattended_input_error(session_id, &msg).await {
+                            cancel_token.cancel();
+                            return Err(error);
                         }
-
+                        // Drain the stream so the reply loop still finalizes its session.
+                        if let Some(error) = msg.metadata.terminal_error {
+                            terminal_error = Some(error);
+                            continue;
+                        }
                         let text = msg.as_concat_text();
                         if !text.is_empty() {
                             response_parts.push(text);
@@ -761,12 +752,7 @@ async fn drain_managed_agent_reply<'a>(
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
                         cancel_token.cancel();
-                        let partial = if response_parts.is_empty() {
-                            String::new()
-                        } else {
-                            format!("\n\nPartial response (agent did not complete):\n{}", response_parts.join("\n\n"))
-                        };
-                        return Err(format!("Error during agent processing: {e}{partial}"));
+                        return Err(managed_failure(&e.to_string(), &response_parts));
                     }
                     None => break,
                 }
@@ -774,7 +760,10 @@ async fn drain_managed_agent_reply<'a>(
         }
     }
 
-    Ok(response_parts)
+    match terminal_error {
+        Some(error) => Err(managed_failure(&error, &response_parts)),
+        None => Ok(response_parts),
+    }
 }
 
 #[cfg(test)]
@@ -802,6 +791,59 @@ mod tests {
         assert!(error.contains("Partial response"));
         assert!(error.contains("partial work"));
         assert!(cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn managed_reply_rejects_terminal_messages_even_after_partial_text() {
+        let cancel = CancellationToken::new();
+        let parent = CancellationToken::new();
+        let mut events = stream::iter(vec![
+            Ok(AgentEvent::Message(
+                Message::assistant().with_text("partial work"),
+            )),
+            Ok(AgentEvent::Message(
+                Message::assistant()
+                    .with_text("please retry")
+                    .with_terminal_error("provider refused"),
+            )),
+        ])
+        .boxed();
+        let error = drain_managed_agent_reply("child", &mut events, &cancel, &parent)
+            .await
+            .unwrap_err();
+        assert!(error.contains("provider refused"));
+        assert!(error.contains("partial work"));
+        assert!(!error.contains("please retry"));
+    }
+
+    #[tokio::test]
+    async fn managed_reply_cancels_unanswerable_input_requests() {
+        use crate::conversation::message::MessageContent;
+        let messages = [
+            Message::assistant().with_content(MessageContent::action_required_elicitation(
+                "question",
+                "Choose a value".into(),
+                serde_json::json!({}),
+            )),
+            Message::assistant().with_frontend_tool_request(
+                "save",
+                Ok(rmcp::model::CallToolRequestParams::new("frontend__save")),
+            ),
+        ];
+        for message in messages {
+            let cancel = CancellationToken::new();
+            let parent = CancellationToken::new();
+            let mut events = pending_forever_after(Ok(AgentEvent::Message(message)));
+            let err = timeout(
+                Duration::from_secs(1),
+                drain_managed_agent_reply("child", &mut events, &cancel, &parent),
+            )
+            .await
+            .expect("unattended reply waited on user input")
+            .unwrap_err();
+            assert!(err.contains("child"));
+            assert!(cancel.is_cancelled());
+        }
     }
 
     #[tokio::test]
@@ -1043,13 +1085,5 @@ mod tests {
 
         assert_eq!(result, Err("Cancelled by parent session".to_string()));
         assert!(cancel_token.is_cancelled());
-    }
-
-    #[test]
-    fn approval_unavailable_error_names_session_and_tool() {
-        let err = approval_unavailable_error("session-42", "developer__shell");
-        assert!(err.contains("session-42"));
-        assert!(err.contains("developer__shell"));
-        assert!(err.contains("approval"));
     }
 }

@@ -3,7 +3,7 @@ use crate::config::extensions::get_enabled_extensions;
 use crate::config::paths::Paths;
 use crate::prompt_template::list_templates;
 use crate::providers::utils::{LLM_LOG_SESSION_ID_KEY, LOGS_TO_KEEP};
-use crate::session::redaction::{installation_secret_redactor, redact_session_export};
+use crate::session::redaction::{redact_session_export, try_installation_secret_redactor};
 use crate::session::SessionManager;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -305,7 +305,7 @@ pub async fn generate_diagnostics(
     let is_full = matches!(level, DiagnosticsLevel::Full);
     let mut errors: Vec<DiagnosticsError> = Vec::new();
     let redactor = if is_full {
-        installation_secret_redactor().await
+        try_installation_secret_redactor().await?
     } else {
         Default::default()
     };
@@ -748,6 +748,39 @@ mod tests {
             assert_eq!(report.logs.llm.len(), 1, "{:?}", report.logs.llm);
             assert!(report.logs.llm[0].content.contains("[REDACTED]"));
             assert!(bundle.contains("tool echoed [REDACTED] and header [REDACTED]"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn full_report_and_redacted_export_stop_when_secret_store_is_unreadable() {
+        use crate::config::paths::RuntimePaths;
+
+        let root = TempDir::new().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("secrets.yaml"), "[opaque-fixture-secret]").unwrap();
+        let paths = RuntimePaths::new(config, root.path().join("data"), root.path().join("state"));
+        Paths::scope(paths, async {
+            let manager = SessionManager::new(root.path().join("sessions"));
+            crate::prompt_template::save_template("system.md", "opaque-fixture-secret").unwrap();
+            let full = generate_diagnostics(&manager, "missing", DiagnosticsLevel::Full)
+                .await
+                .unwrap_err();
+            let export = crate::session::redact_exported_session_json(
+                r#"{"message":"opaque-fixture-secret"}"#,
+            )
+            .await
+            .unwrap_err();
+            for error in [full, export] {
+                assert!(error.to_string().contains("secret store"));
+                assert!(!error.to_string().contains("opaque-fixture-secret"));
+            }
+            let summary = generate_diagnostics(&manager, "missing", DiagnosticsLevel::Summary)
+                .await
+                .unwrap();
+            assert!(summary.prompts.is_empty());
+            assert!(summary.session.is_none());
         })
         .await;
     }

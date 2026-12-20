@@ -309,23 +309,34 @@ pub async fn handle_response(response: Response) -> Result<Value, ProviderError>
     read_json_response(response).await
 }
 
-pub async fn read_json_response(response: Response) -> Result<Value, ProviderError> {
+pub async fn read_bounded_response_body(response: Response) -> Result<Vec<u8>, ProviderError> {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| {
-            ProviderError::RequestFailed("Failed to read JSON response".to_string())
-        })?;
+        let chunk = chunk
+            .map_err(|_| ProviderError::NetworkError("Failed to read response body".to_string()))?;
         if body.len().saturating_add(chunk.len()) > MAX_JSON_RESPONSE_BYTES {
             return Err(ProviderError::RequestFailed(format!(
-                "JSON response exceeded the {} byte limit",
+                "Response exceeded the {} byte limit",
                 MAX_JSON_RESPONSE_BYTES
             )));
         }
         body.extend_from_slice(&chunk);
     }
 
+    Ok(body)
+}
+
+pub async fn read_json_response(response: Response) -> Result<Value, ProviderError> {
+    let body = read_bounded_response_body(response)
+        .await
+        .map_err(|error| match error {
+            ProviderError::NetworkError(_) => {
+                ProviderError::RequestFailed("Failed to read JSON response".to_string())
+            }
+            other => other,
+        })?;
     serde_json::from_slice(&body).map_err(|error| {
         ProviderError::RequestFailed(format!("Response body is not valid JSON: {error}"))
     })

@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import BaseChat from './BaseChat';
 import { ChatType } from '../types/chat';
 import { sessionExperienceFrom, type ActiveSessionView } from '../types/sessionExperience';
@@ -18,6 +18,7 @@ export default function ChatSessionsContainer({
   activeSessions,
 }: ChatSessionsContainerProps) {
   const [searchParams] = useSearchParams();
+  const onChatRoute = useLocation().pathname === '/pair';
   const currentSessionId = searchParams.get('resumeSessionId') ?? undefined;
   const currentSessionExperience = sessionExperienceFrom(searchParams.get('sessionExperience'));
   const currentSessionCrashRecovery = searchParams.get('crashRecovery') === 'true';
@@ -45,7 +46,7 @@ export default function ChatSessionsContainer({
   return (
     <div className="relative w-full h-full">
       {sessionsToRender.map((session) => {
-        const isVisible = session.sessionId === currentSessionId;
+        const isVisible = onChatRoute && session.sessionId === currentSessionId;
 
         return (
           <div

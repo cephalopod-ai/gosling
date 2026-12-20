@@ -18,6 +18,7 @@ The configuration files allow you to set default behaviors, configure language m
 - **config.yaml** - Provider, model, extensions, and general settings
 - **permission.yaml** - Live tool and egress permission decisions, including levels configured via `gosling configure`. If this file cannot be read or parsed, gosling still starts but denies tool calls until it is fixed or removed; the CLI, `gosling doctor`, and each denial name the file
 - **secrets.yaml** - API keys and secrets (when gosling is using [file-based secret storage](#security-considerations))
+- **secrets.backend** - Records `file` or `keyring` when gosling selects a store for a secret edit with keyring support enabled. This marker contains no credentials. It helps detect [conflicting stores after an outage](/docs/troubleshooting/known-issues#keyring-cannot-be-accessed-automatic-fallback).
 - **permissions/tool_permissions.json** - Legacy public `ToolPermissionStore` API storage; the app does not read or write this file. Live decisions use `permission.yaml`
 - **prompts/** - Customized [prompt templates](/docs/guides/context-engineering/prompt-templates)
 - **data directory/workspaces/workspaces.json** - Versioned, non-secret Desktop [workspace metadata](/docs/guides/workspaces) and active selection (auto-managed)

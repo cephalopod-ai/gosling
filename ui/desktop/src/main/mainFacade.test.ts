@@ -93,35 +93,62 @@ describe('full Desktop compatibility facade', () => {
     expect(app.whenReady).not.toHaveBeenCalled();
   });
 
-  it('awaits pending last-window cleanup even with no active leases', async () => {
-    let resolve!: () => void;
-    const pending = new Promise<void>((done) => {
-      resolve = done;
-    });
-    const cleanupAll = vi.fn(() => pending);
+  it('schedules a single exit when quit events overlap', async () => {
     const bindings = {
-      desktopEmail: { stop: vi.fn() },
-      sessionRecoveryRegistry: { clearAll: vi.fn() },
-      goslingServeLeases: { activeLeaseCount: () => 0, cleanupAll },
-      cleanupRecordedBackendProcesses: vi.fn(),
-      BACKEND_PROCESS_REGISTRY_PATH: '',
-      log: {},
-      clearAllWakelocks: vi.fn(),
-      globalShortcut: { unregisterAll: vi.fn() },
-      runShutdownCleanup: undefined as unknown as () => Promise<void>,
+      shutdownCleanupComplete: false,
+      shutdownCleanupPromise: null as Promise<void> | null,
+      runShutdownCleanup: vi.fn(async () => {}),
+      app: { exit: vi.fn() },
+      scheduleShutdownCleanup: undefined as unknown as (event: {
+        preventDefault: () => void;
+      }) => void,
     };
     runStatement(
-      (s) => ts.isFunctionDeclaration(s) && s.name?.text === 'runShutdownCleanup',
+      (s) => ts.isFunctionDeclaration(s) && s.name?.text === 'scheduleShutdownCleanup',
       bindings
     );
-    const shutdown = bindings.runShutdownCleanup();
-    await Promise.resolve();
-    expect(cleanupAll).toHaveBeenCalledOnce();
-    expect(bindings.cleanupRecordedBackendProcesses).not.toHaveBeenCalled();
-    resolve();
-    await shutdown;
-    expect(bindings.cleanupRecordedBackendProcesses).toHaveBeenCalledOnce();
+    const preventDefault = vi.fn();
+    bindings.scheduleShutdownCleanup({ preventDefault });
+    bindings.scheduleShutdownCleanup({ preventDefault });
+    await bindings.shutdownCleanupPromise;
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    expect(bindings.runShutdownCleanup).toHaveBeenCalledOnce();
+    expect(bindings.app.exit).toHaveBeenCalledOnce();
   });
+
+  it.each([false, true])(
+    'awaits pending last-window cleanup with no active leases and email failure %s',
+    async (failed) => {
+      let resolve!: () => void;
+      const pending = new Promise<void>((done) => {
+        resolve = done;
+      });
+      const cleanupAll = vi.fn(() => pending);
+      const bindings = {
+        desktopEmail: {
+          stop: failed ? vi.fn().mockRejectedValue(new Error('stop failed')) : vi.fn(),
+        },
+        sessionRecoveryRegistry: { clearAll: vi.fn() },
+        goslingServeLeases: { activeLeaseCount: () => 0, cleanupAll },
+        cleanupRecordedBackendProcesses: vi.fn(),
+        BACKEND_PROCESS_REGISTRY_PATH: '',
+        log: { error: vi.fn() },
+        clearAllWakelocks: vi.fn(),
+        globalShortcut: { unregisterAll: vi.fn() },
+        runShutdownCleanup: undefined as unknown as () => Promise<void>,
+      };
+      runStatement(
+        (s) => ts.isFunctionDeclaration(s) && s.name?.text === 'runShutdownCleanup',
+        bindings
+      );
+      const shutdown = bindings.runShutdownCleanup();
+      await vi.waitFor(() => expect(cleanupAll).toHaveBeenCalledOnce());
+      expect(bindings.cleanupRecordedBackendProcesses).not.toHaveBeenCalled();
+      resolve();
+      await shutdown;
+      expect(bindings.cleanupRecordedBackendProcesses).toHaveBeenCalledOnce();
+    }
+  );
 
   it('keeps every extracted owner wired through the original entrypoint', () => {
     const mainSource = fs.readFileSync(path.join(process.cwd(), 'src', 'main.ts'), 'utf8');

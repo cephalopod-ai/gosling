@@ -24,6 +24,7 @@ function transport(t: TestContext, connectionStatus = 200) {
     openSession = resolve;
   });
   const sessionRequests: RequestInit[] = [];
+  const connectionRequests: RequestInit[] = [];
   const posts: string[] = [];
   const deletes: (string | null)[] = [];
   t.mock.method(
@@ -40,7 +41,11 @@ function transport(t: TestContext, connectionStatus = 200) {
           sessionRequests.push(init);
           return session;
         }
-        return new Response(events, { status: connectionStatus });
+        connectionRequests.push(init);
+        return new Response(events, {
+          status: connectionStatus,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
       }
       const message = JSON.parse(String(init.body));
       if (message.method === "initialize") {
@@ -91,6 +96,8 @@ function transport(t: TestContext, connectionStatus = 200) {
 
   return {
     connection,
+    events,
+    connectionRequests,
     openSession,
     sessionRequests,
     posts,
@@ -101,6 +108,123 @@ function transport(t: TestContext, connectionStatus = 200) {
     startSession,
   };
 }
+
+for (const scope of ["connection", "session"]) {
+  test(
+    `abort reaches an in-flight ${scope} GET before the write finishes`,
+    { timeout: 3000 },
+    async (t) => {
+      const http = transport(t);
+      let getSignal!: AbortSignal;
+      const fetch = globalThis.fetch;
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init: RequestInit) => {
+          if (
+            init.method === "GET" &&
+            new Headers(init.headers).has("Acp-Session-Id") ===
+              (scope === "session")
+          ) {
+            getSignal = init.signal!;
+            return new Promise<Response>((_, reject) => {
+              getSignal.addEventListener(
+                "abort",
+                () => reject(getSignal.reason),
+                { once: true },
+              );
+            });
+          }
+          return fetch(url, init);
+        },
+      );
+      if (scope === "session") {
+        await http.writer.write(initialize);
+        await http.reader.read();
+      }
+      const writing = http.writer.write(
+        scope === "connection" ? initialize : prompt,
+      );
+      await setImmediate();
+      const rejected = assert.rejects(writing, { name: "AbortError" });
+      const abort = http.writer.abort();
+      assert.equal(getSignal.aborted, true);
+      await Promise.all([abort, rejected]);
+      assert.deepEqual(http.posts, []);
+      assert.deepEqual(http.deletes, ["connection"]);
+      assert.equal((await http.reader.read()).done, true);
+    },
+  );
+}
+
+test("a non-SSE response cannot publish initialize or retain the ID", async (t) => {
+  const http = transport(t);
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) =>
+    init.method === "GET"
+      ? Response.json({ error: "wrong service" })
+      : fetch(url, init),
+  );
+  await assert.rejects(http.writer.write(initialize), /event-stream/);
+  await assert.rejects(http.reader.read(), /event-stream/);
+  assert.deepEqual(http.deletes, ["connection"]);
+});
+
+test("reader cancellation is independent of a stalled cleanup DELETE", async (t) => {
+  const http = transport(t);
+  await http.writer.write(initialize);
+  await http.reader.read();
+  let finish!: (response: Response) => void;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      assert.equal(init.method, "DELETE");
+      return new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    },
+  );
+  const completed = http.reader.cancel().then(() => true);
+  const settled = await Promise.race([
+    completed,
+    setImmediate().then(() => false),
+  ]);
+  finish(new Response(null, { status: 204 }));
+  assert.ok(settled);
+});
+
+test("cancelling the reader releases the connection and a late session GET", async (t) => {
+  const http = transport(t);
+  await http.startSession();
+  assert.ok(http.events.locked);
+  const lateBody = new ReadableStream<Uint8Array>();
+  await http.reader.cancel();
+  http.openSession(new Response(lateBody));
+  await setImmediate();
+  assert.ok(http.connectionRequests[0].signal?.aborted);
+  assert.ok(http.sessionRequests[0].signal?.aborted);
+  assert.equal(http.events.locked, false);
+  assert.equal(lateBody.locked, false);
+  assert.deepEqual(http.deletes, ["connection"]);
+});
+
+test(
+  "SSE events with split CRLF boundaries reach a pending reader before EOF",
+  { timeout: 3000 },
+  async (t) => {
+    const http = transport(t);
+    await http.writer.write(initialize);
+    await http.reader.read();
+    const message = { jsonrpc: "2.0", id: 2, result: {} };
+    http.connection.enqueue(
+      new TextEncoder().encode(`data: ${JSON.stringify(message)}\r\n\r`),
+    );
+    http.connection.enqueue(new TextEncoder().encode("\n"));
+    assert.deepEqual((await http.reader.read()).value, message);
+    await http.writer.close();
+  },
+);
 
 test(
   "connection EOF rejects outstanding ACP calls and settles closed",

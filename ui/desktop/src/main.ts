@@ -37,7 +37,10 @@ import { acpWebSocketUrlFromHttpBase, normalizeAcpHttpBaseUrl } from './acp/url'
 import { expandTilde } from './utils/pathUtils';
 import { assertPathWithinRoots } from './utils/rendererFileAccess';
 import { writeJsonFileAtomicSync, readJsonFileWithRecoverySync } from './utils/atomicJsonStore';
-import { RendererDirectoryGrantRegistry } from './utils/rendererDirectoryGrants';
+import {
+  directoryForNativeSelection,
+  RendererDirectoryGrantRegistry,
+} from './utils/rendererDirectoryGrants';
 import log from './utils/logger';
 import { ensureWinShims } from './utils/winShims';
 import { addRecentDir, loadRecentDirs } from './utils/recentDirs';
@@ -700,17 +703,9 @@ async function handleFileOpen(filePath: string) {
       return;
     }
 
-    const stats = fsSync.lstatSync(filePath);
-    let targetDir = filePath;
-
-    // If it's a file, use its parent directory
-    if (stats.isFile()) {
-      targetDir = path.dirname(filePath);
-    }
-
-    // Add to recent directories
-    addRecentDir(targetDir);
+    const targetDir = directoryForNativeSelection(filePath);
     rendererDirectoryGrants.grantSelectedPath(0, targetDir);
+    addRecentDir(targetDir);
 
     // Create new window for the directory
     const newWindow = await createChat(app, { nativeDirectorySelection: targetDir });
@@ -1910,7 +1905,11 @@ let shutdownCleanupPromise: Promise<void> | null = null;
 let shutdownCleanupComplete = false;
 
 async function runShutdownCleanup(): Promise<void> {
-  await desktopEmail.stop();
+  try {
+    await desktopEmail.stop();
+  } catch (error) {
+    log.error('Failed to stop the desktop email worker during quit:', error);
+  }
   try {
     sessionRecoveryRegistry.clearAll();
   } catch (error) {
@@ -1939,14 +1938,13 @@ function scheduleShutdownCleanup(event: { preventDefault: () => void }): void {
   }
 
   event.preventDefault();
-  if (!shutdownCleanupPromise) {
-    shutdownCleanupPromise = runShutdownCleanup();
-  }
-
-  void shutdownCleanupPromise.finally(() => {
-    shutdownCleanupComplete = true;
-    app.exit(0);
-  });
+  if (shutdownCleanupPromise) return;
+  shutdownCleanupPromise = runShutdownCleanup()
+    .catch((error) => log.error('Shutdown cleanup failed:', error))
+    .finally(() => {
+      shutdownCleanupComplete = true;
+      app.exit(0);
+    });
 }
 
 app.on('before-quit', scheduleShutdownCleanup);

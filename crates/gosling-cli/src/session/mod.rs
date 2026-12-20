@@ -198,7 +198,7 @@ pub struct CliSession {
     /// Text output carries only the model's reply (`run --quiet`).
     quiet: bool,
     persist_local_state: bool,
-    _ephemeral_state: Option<EphemeralSessionState>,
+    ephemeral_state: Option<EphemeralSessionState>,
 }
 
 struct EphemeralSessionState {
@@ -263,7 +263,7 @@ impl CliSession {
             stats,
             quiet: false,
             persist_local_state: true,
-            _ephemeral_state: None,
+            ephemeral_state: None,
         }
     }
 
@@ -273,7 +273,7 @@ impl CliSession {
         transcript_suppression: gosling::providers::utils::LocalTranscriptSuppressionGuard,
     ) {
         self.persist_local_state = false;
-        self._ephemeral_state = Some(EphemeralSessionState {
+        self.ephemeral_state = Some(EphemeralSessionState {
             _session_dir: session_dir,
             _transcript_suppression: transcript_suppression,
         });
@@ -1413,10 +1413,14 @@ impl CliSession {
         let turn_message_id = user_message.id.clone();
 
         let cancel_token_interrupt = cancel_token.clone();
+        let ephemeral_headless = !interactive && self.ephemeral_state.is_some();
         let handle = tokio::spawn(async move {
-            if ctrl_c().await.is_ok() {
-                cancel_token_interrupt.cancel();
+            if ephemeral_headless {
+                crate::signal::shutdown_signal().await;
+            } else if ctrl_c().await.is_err() {
+                return;
             }
+            cancel_token_interrupt.cancel();
         });
         let _drop_handle = AbortOnDropHandle::new(handle);
 

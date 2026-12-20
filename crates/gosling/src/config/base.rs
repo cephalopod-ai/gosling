@@ -271,9 +271,25 @@ pub struct Config {
 
 struct SecretSnapshot {
     values: HashMap<String, Value>,
-    file_stamp: Option<FileStamp>,
+    file_stamp: FileStamp,
     #[cfg(feature = "system-keyring")]
-    keyring_stamp: Option<FileStamp>,
+    backend: SecretBackend,
+    #[cfg(feature = "system-keyring")]
+    keyring_stamp: Option<(FileStamp, FileStamp)>,
+}
+
+#[cfg(feature = "system-keyring")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecretBackend {
+    File,
+    Keyring,
+}
+
+#[cfg(feature = "system-keyring")]
+#[derive(Clone, Copy, Default)]
+struct KeyringState {
+    backend: Option<SecretBackend>,
+    retry_after: Option<Instant>,
 }
 
 enum SecretStorage {
@@ -281,7 +297,7 @@ enum SecretStorage {
     Keyring {
         service: String,
         fallback_path: PathBuf,
-        retry_after: Mutex<Option<Instant>>,
+        state: Mutex<KeyringState>,
     },
     File {
         path: PathBuf,
@@ -560,7 +576,7 @@ fn secret_storage(config_dir: &Path, keyring_disabled: bool, service: &str) -> S
         SecretStorage::Keyring {
             service: service.to_string(),
             fallback_path: secrets_file_path_in(config_dir),
-            retry_after: Mutex::new(None),
+            state: Mutex::default(),
         }
     }
 }
@@ -683,10 +699,10 @@ impl Config {
     }
 
     #[cfg(feature = "system-keyring")]
-    fn keyring_retry_after(&self) -> Option<Instant> {
+    fn keyring_state(&self) -> KeyringState {
         match &self.secrets {
-            SecretStorage::Keyring { retry_after, .. } => *lock_ignoring_poison(retry_after),
-            SecretStorage::File { .. } => None,
+            SecretStorage::Keyring { state, .. } => *lock_ignoring_poison(state),
+            SecretStorage::File { .. } => KeyringState::default(),
         }
     }
 
@@ -695,24 +711,18 @@ impl Config {
             #[cfg(feature = "system-keyring")]
             SecretStorage::Keyring { .. } if Self::require_keyring() => "System keyring (required)",
             #[cfg(feature = "system-keyring")]
-            SecretStorage::Keyring { .. } if self.keyring_retry_after().is_some() => {
-                "Local file (keyring unavailable)"
+            SecretStorage::Keyring { .. } => {
+                let state = self.keyring_state();
+                match (state.backend, state.retry_after) {
+                    (Some(SecretBackend::File), Some(_)) => "Local file (keyring unavailable)",
+                    (Some(SecretBackend::File), None) => "Local file (no keyring entry)",
+                    (_, Some(_)) => "System keyring (temporarily unavailable)",
+                    _ if self.secrets_file_path().exists() => {
+                        "System keyring · local fallback file also present"
+                    }
+                    _ => "System keyring",
+                }
             }
-            #[cfg(feature = "system-keyring")]
-            SecretStorage::Keyring { .. }
-                if lock_ignoring_poison(&self.secrets_cache)
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.file_stamp.as_ref())
-                    .is_some_and(|stamp| stamp.len.is_some()) =>
-            {
-                "Local file (no keyring entry)"
-            }
-            #[cfg(feature = "system-keyring")]
-            SecretStorage::Keyring { .. } if self.secrets_file_path().exists() => {
-                "System keyring · local fallback file also present"
-            }
-            #[cfg(feature = "system-keyring")]
-            SecretStorage::Keyring { .. } => "System keyring",
             SecretStorage::File { .. } => "Local file",
         }
     }
@@ -720,17 +730,14 @@ impl Config {
     /// Where secrets are stored, for messages shown to the user. Secrets never
     /// go to the file `path()` names.
     pub fn secret_storage_location(&self) -> String {
-        match &self.secrets {
-            #[cfg(feature = "system-keyring")]
-            SecretStorage::Keyring { .. }
-                if Self::require_keyring() || self.keyring_retry_after().is_none() =>
-            {
-                "the system keyring".to_string()
-            }
-            #[cfg(feature = "system-keyring")]
-            SecretStorage::Keyring { .. } => self.secrets_file_path().display().to_string(),
-            SecretStorage::File { path } => path.display().to_string(),
+        #[cfg(feature = "system-keyring")]
+        if matches!(self.secrets, SecretStorage::Keyring { .. })
+            && (Self::require_keyring()
+                || self.keyring_state().backend != Some(SecretBackend::File))
+        {
+            return "the system keyring".to_string();
         }
+        self.secrets_file_path().display().to_string()
     }
 
     /// Reads skip a config file that fails to parse, so a caller about to act on
@@ -1004,63 +1011,63 @@ impl Config {
     }
 
     #[cfg(feature = "system-keyring")]
-    fn keyring_stamp(&self) -> Option<FileStamp> {
-        matches!(self.secrets, SecretStorage::Keyring { .. })
-            .then(|| stamp_file(&self.secrets_file_path().with_extension("lock")))
+    fn keyring_stamp(&self) -> Option<(FileStamp, FileStamp)> {
+        matches!(self.secrets, SecretStorage::Keyring { .. }).then(|| {
+            let path = self.secrets_file_path();
+            (
+                stamp_file(&path.with_extension("lock")),
+                stamp_file(&path.with_extension("backend")),
+            )
+        })
     }
 
     fn snapshot_current(&self, snapshot: &SecretSnapshot) -> bool {
         #[cfg(feature = "system-keyring")]
         if self
-            .keyring_retry_after()
+            .keyring_state()
+            .retry_after
             .is_some_and(|deadline| Instant::now() >= deadline)
-            || (Self::require_keyring() && snapshot.file_stamp.is_some())
+            || (Self::require_keyring() && snapshot.backend == SecretBackend::File)
             || snapshot.keyring_stamp != self.keyring_stamp()
         {
             return false;
         }
-        snapshot
-            .file_stamp
-            .as_ref()
-            .is_none_or(|stamp| *stamp == stamp_file(self.secrets_file_path()))
+        snapshot.file_stamp == stamp_file(self.secrets_file_path())
     }
 
     fn read_secrets_snapshot(&self) -> Result<SecretSnapshot, ConfigError> {
         let path = self.secrets_file_path();
+        // A peer can create or edit the fallback even when the keyring is reachable.
+        let file_stamp = stamp_file(path);
         #[cfg(feature = "system-keyring")]
         let keyring_stamp = self.keyring_stamp();
         #[cfg(feature = "system-keyring")]
-        if let SecretStorage::Keyring {
-            service,
-            retry_after,
-            ..
-        } = &self.secrets
-        {
-            let primary =
-                self.read_keyring_secrets(retry_after, Self::require_keyring(), || {
-                    self.handle_keyring_operation(
-                        |entry| match entry.get_password() {
-                            Ok(content) => Ok(Some(content)),
-                            Err(keyring::Error::NoEntry) => Ok(None),
-                            Err(error) => Err(error),
-                        },
-                        service,
-                    )
-                })?;
+        if let SecretStorage::Keyring { service, state, .. } = &self.secrets {
+            let primary = self.read_keyring_secrets(state, Self::require_keyring(), || {
+                self.handle_keyring_operation(
+                    |entry| match entry.get_password() {
+                        Ok(content) => Ok(Some(content)),
+                        Err(keyring::Error::NoEntry) => Ok(None),
+                        Err(error) => Err(error),
+                    },
+                    service,
+                )
+            })?;
             if let Some(values) = primary {
                 return Ok(SecretSnapshot {
                     values,
-                    file_stamp: None,
+                    file_stamp,
+                    backend: SecretBackend::Keyring,
                     keyring_stamp,
                 });
             }
         }
 
-        // Stamp before reading so a concurrent rename at worst forces another read.
-        let stamp = stamp_file(path);
         Ok(SecretSnapshot {
             values: self.read_secrets_from_file(path)?,
-            file_stamp: Some(stamp),
+            file_stamp,
+            #[cfg(feature = "system-keyring")]
+            backend: SecretBackend::File,
             #[cfg(feature = "system-keyring")]
             keyring_stamp,
         })
@@ -1351,14 +1358,48 @@ impl Config {
         Ok(result)
     }
 
-    fn write_all_secrets(&self, values: &HashMap<String, Value>) -> Result<(), ConfigError> {
+    #[cfg(feature = "system-keyring")]
+    fn recorded_backend(&self) -> Result<Option<SecretBackend>, ConfigError> {
+        let path = self.secrets_file_path().with_extension("backend");
+        match std::fs::read_to_string(&path) {
+            Ok(value) => match value.as_str() {
+                "keyring" => Ok(Some(SecretBackend::Keyring)),
+                "file" => Ok(Some(SecretBackend::File)),
+                _ => Err(ConfigError::KeyringError(format!(
+                    "Unrecognized secret storage marker in {}",
+                    path.display()
+                ))),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(feature = "system-keyring")]
+    fn record_backend(&self, backend: SecretBackend) -> Result<(), ConfigError> {
+        // Publish the selection under secrets.lock before the first edit. A peer
+        // recovering from an outage must never silently revive a deleted value.
+        if self.recorded_backend()? != Some(backend) {
+            let value = match backend {
+                SecretBackend::File => "file",
+                SecretBackend::Keyring => "keyring",
+            };
+            write_secrets_file(&self.secrets_file_path().with_extension("backend"), value)?;
+        }
+        Ok(())
+    }
+
+    fn write_all_secrets(&self, snapshot: &SecretSnapshot) -> Result<(), ConfigError> {
         self.enforce_secret_storage()?;
         #[cfg(feature = "system-keyring")]
         if let SecretStorage::Keyring { service, .. } = &self.secrets {
-            // Never switch stores mid-transaction. In particular, a failed keyring
-            // write must not export the keyring contents over an existing file.
-            if self.keyring_retry_after().is_none() {
-                let json_value = serde_json::to_string(values)?;
+            // The read determines the write target, even when a reachable
+            // keyring has no entry and this installation already uses a file.
+            if snapshot.backend == SecretBackend::Keyring {
+                let json_value = serde_json::to_string(&snapshot.values)?;
+                self.record_backend(SecretBackend::Keyring)?;
                 return self
                     .handle_keyring_operation(|entry| entry.set_password(&json_value), service);
             }
@@ -1367,8 +1408,12 @@ impl Config {
                     "Keyring unavailable. File fallback is disabled.".into(),
                 ));
             }
+            self.record_backend(SecretBackend::File)?;
         }
-        write_secrets_file(self.secrets_file_path(), &serde_yaml::to_string(values)?)?;
+        write_secrets_file(
+            self.secrets_file_path(),
+            &serde_yaml::to_string(&snapshot.values)?,
+        )?;
         Ok(())
     }
 
@@ -1400,15 +1445,13 @@ impl Config {
         let _storage_guard = self.lock_secret_transaction()?;
         let mut cache = lock_ignoring_poison(&self.secrets_cache);
         *cache = None;
-        let mut values = self.read_secrets_snapshot()?.values;
-        mutate(&mut values);
-        self.write_all_secrets(&values)?;
+        let mut snapshot = self.read_secrets_snapshot()?;
+        mutate(&mut snapshot.values);
+        self.write_all_secrets(&snapshot)?;
         // A keyring update changes no YAML file. Signal other processes using
         // the same config directory without persisting credential material.
         #[cfg(feature = "system-keyring")]
-        if matches!(self.secrets, SecretStorage::Keyring { .. })
-            && self.keyring_retry_after().is_none()
-        {
+        if snapshot.backend == SecretBackend::Keyring {
             _storage_guard.set_modified(SystemTime::now())?;
         }
         Ok(())
@@ -1535,24 +1578,50 @@ impl Config {
     #[cfg(feature = "system-keyring")]
     fn read_keyring_secrets(
         &self,
-        retry_after: &Mutex<Option<Instant>>,
+        state: &Mutex<KeyringState>,
         required: bool,
         read: impl FnOnce() -> Result<Option<String>, ConfigError>,
     ) -> Result<Option<HashMap<String, Value>>, ConfigError> {
-        let mut retry = lock_ignoring_poison(retry_after);
-        if retry.is_none_or(|deadline| Instant::now() >= deadline) {
+        let mut state = lock_ignoring_poison(state);
+        let recorded = self.recorded_backend()?;
+        let known_primary = recorded.or(state.backend) == Some(SecretBackend::Keyring);
+        if state
+            .retry_after
+            .is_none_or(|deadline| Instant::now() >= deadline)
+        {
             match read() {
                 Ok(content) => {
-                    *retry = None;
+                    state.retry_after = None;
                     if let Some(content) = content {
-                        return Ok(Some(serde_json::from_str(&content)?));
+                        let primary = serde_json::from_str(&content)?;
+                        if !required
+                            && recorded == Some(SecretBackend::File)
+                            && primary != self.read_secrets_from_file(self.secrets_file_path())?
+                        {
+                            return Err(ConfigError::KeyringError(
+                                "The local secrets file and system keyring differ. Reconcile them or explicitly select GOSLING_DISABLE_KEYRING or GOSLING_REQUIRE_KEYRING.".into(),
+                            ));
+                        }
+                        state.backend = Some(SecretBackend::Keyring);
+                        return Ok(Some(primary));
+                    }
+                    if !self.secrets_file_path().try_exists()?
+                        && recorded != Some(SecretBackend::File)
+                    {
+                        state.backend = known_primary.then_some(SecretBackend::Keyring);
+                        return Ok(Some(HashMap::new()));
+                    }
+                    if required || known_primary {
+                        return Err(ConfigError::KeyringError(
+                            "Keyring entry missing. File fallback is disabled.".into(),
+                        ));
                     }
                 }
                 Err(ConfigError::KeyringError(error))
                     if self.is_keyring_availability_error(&error) =>
                 {
-                    *retry = Some(Instant::now() + KEYRING_RETRY_DELAY);
-                    if !required {
+                    state.retry_after = Some(Instant::now() + KEYRING_RETRY_DELAY);
+                    if !required && !known_primary {
                         tracing::warn!(
                             "Keyring unavailable. Temporarily using file storage for secrets."
                         );
@@ -1561,14 +1630,16 @@ impl Config {
                 Err(error) => return Err(error),
             }
         }
-        if required {
-            if retry.is_some() || self.secrets_file_path().try_exists()? {
-                return Err(ConfigError::KeyringError(
-                    "Keyring unavailable or missing entry. File fallback is disabled.".into(),
-                ));
+        if required || known_primary {
+            if known_primary {
+                state.backend = Some(SecretBackend::Keyring);
             }
-            return Ok(Some(HashMap::new()));
+            return Err(ConfigError::KeyringError(
+                "Keyring temporarily unavailable. Retry in 30 seconds. File fallback is disabled."
+                    .into(),
+            ));
         }
+        state.backend = Some(SecretBackend::File);
         Ok(None)
     }
 
@@ -2559,11 +2630,15 @@ mod tests {
         let temp = TempDir::new()?;
         let path = temp.path().join("secrets.yaml");
         let config = Config::new_with_file_secrets(temp.path().join("config.yaml"), &path)?;
-        let retry = Mutex::new(None);
+        let retry = Mutex::default();
         let empty = config.read_keyring_secrets(&retry, true, || Ok(None))?;
         assert!(empty.unwrap().is_empty());
+        assert!(!path.with_extension("backend").exists());
 
         std::fs::write(&path, "fixture: local")?;
+        assert!(config
+            .read_keyring_secrets(&retry, false, || Ok(None))?
+            .is_none());
         assert!(config
             .read_keyring_secrets(&retry, true, || Ok(None))
             .is_err());
@@ -2578,13 +2653,127 @@ mod tests {
             .read_keyring_secrets(&retry, false, || panic!("unexpected retry"))?
             .is_none());
 
-        *lock_ignoring_poison(&retry) = Some(Instant::now());
+        lock_ignoring_poison(&retry).retry_after = Some(Instant::now());
         let restored = config.read_keyring_secrets(&retry, false, || {
             Ok(Some(r#"{"fixture":"primary"}"#.to_string()))
         })?;
         assert_eq!(restored.unwrap()["fixture"], "primary");
-        assert!(lock_ignoring_poison(&retry).is_none());
+        assert!(lock_ignoring_poison(&retry).retry_after.is_none());
         assert_eq!(std::fs::read_to_string(&path)?, "fixture: local");
+        assert!(!path.with_extension("backend").exists());
+        Ok(())
+    }
+
+    #[cfg(feature = "system-keyring")]
+    #[test]
+    fn secret_automatic_file_edits_survive_keyring_recovery_and_restart() -> Result<(), ConfigError>
+    {
+        let temp = TempDir::new()?;
+        let path = temp.path().join("secrets.yaml");
+        let file = Config::new_with_file_secrets(temp.path().join("config.yaml"), &path)?;
+        file.set_secret("removed", &"old")?;
+        let mut config = Config::new(temp.path().join("config.yaml"), "test")?;
+        config.secrets = secret_storage(temp.path(), false, "test");
+        let SecretStorage::Keyring { state, .. } = &config.secrets else {
+            unreachable!()
+        };
+        config.read_keyring_secrets(state, false, || {
+            Err(ConfigError::KeyringError("No secret service".into()))
+        })?;
+        config.delete_secret("removed")?;
+        config.set_secret("added", &"new")?;
+        let edited = std::fs::read_to_string(&path)?;
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("backend"))?,
+            "file"
+        );
+        let stale = || Ok(Some(r#"{"removed":"old"}"#.to_string()));
+        lock_ignoring_poison(state).retry_after = Some(Instant::now());
+        assert!(config.read_keyring_secrets(state, false, stale).is_err());
+        let retry = Mutex::default();
+        assert!(file.read_keyring_secrets(&retry, false, stale).is_err());
+        assert_eq!(
+            file.read_keyring_secrets(&retry, true, stale)?.unwrap()["removed"],
+            "old"
+        );
+        assert!(file
+            .read_keyring_secrets(&retry, false, || Ok(None))?
+            .is_none());
+        assert!(file
+            .read_keyring_secrets(&retry, true, || Ok(None))
+            .is_err());
+        assert!(file
+            .read_keyring_secrets(&retry, false, || Ok(Some(r#"{"added":"new"}"#.into())))?
+            .is_some());
+        assert_eq!(std::fs::read_to_string(&path)?, edited);
+        assert!(!file.all_secrets()?.contains_key("removed"));
+        assert_eq!(file.all_secrets()?["added"], "new");
+        Ok(())
+    }
+
+    #[cfg(feature = "system-keyring")]
+    #[test]
+    fn secret_peer_backend_change_invalidates_fallback_during_cooldown() -> Result<(), ConfigError>
+    {
+        let temp = TempDir::new()?;
+        let path = temp.path().join("secrets.yaml");
+        let file = Config::new_with_file_secrets(temp.path().join("config.yaml"), &path)?;
+        file.set_secret("fixture", &"local")?;
+        let mut config = Config::new(temp.path().join("config.yaml"), "test")?;
+        config.secrets = secret_storage(temp.path(), false, "test");
+        let SecretStorage::Keyring { state, .. } = &config.secrets else {
+            unreachable!()
+        };
+        lock_ignoring_poison(state).retry_after =
+            Some(Instant::now() + Duration::from_secs(86_400));
+        assert_eq!(config.all_secrets()?["fixture"], "local");
+        {
+            let _guard = file.lock_secret_transaction()?;
+            file.record_backend(SecretBackend::Keyring)?;
+        }
+        assert!(config.all_secrets().is_err());
+        assert!(config.delete_secret("fixture").is_err());
+        assert_eq!(config.secret_storage_location(), "the system keyring");
+        assert_eq!(file.all_secrets()?["fixture"], "local");
+
+        let marker = path.with_extension("backend");
+        std::fs::write(&marker, "unknown")?;
+        assert!(config.set_secret("fixture", &"new").is_err());
+        assert_eq!(std::fs::read_to_string(marker)?, "unknown");
+        assert_eq!(file.all_secrets()?["fixture"], "local");
+        Ok(())
+    }
+
+    #[cfg(feature = "system-keyring")]
+    #[test]
+    fn secret_known_primary_outage_blocks_stale_file_until_retry() -> Result<(), ConfigError> {
+        let temp = TempDir::new()?;
+        let path = temp.path().join("secrets.yaml");
+        std::fs::write(&path, "fixture: stale")?;
+        let mut config = Config::new(temp.path().join("config.yaml"), "test")?;
+        config.secrets = secret_storage(temp.path(), false, "test");
+        let SecretStorage::Keyring { state, .. } = &config.secrets else {
+            unreachable!()
+        };
+        let primary = || Ok(Some(r#"{"fixture":"current"}"#.to_string()));
+        assert_eq!(
+            config.read_keyring_secrets(state, false, primary)?.unwrap()["fixture"],
+            "current"
+        );
+        assert!(config
+            .read_keyring_secrets(state, false, || {
+                Err(ConfigError::KeyringError("No secret service".into()))
+            })
+            .is_err());
+        assert!(config.all_secrets().is_err());
+        assert!(config.delete_secret("fixture").is_err());
+        assert!(config.set_secret("added", &"new").is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, "fixture: stale");
+        lock_ignoring_poison(state).retry_after = Some(Instant::now());
+        assert_eq!(
+            config.read_keyring_secrets(state, false, primary)?.unwrap()["fixture"],
+            "current"
+        );
         Ok(())
     }
 
@@ -2596,10 +2785,11 @@ mod tests {
         let file = Config::new_with_file_secrets(temp.path().join("config.yaml"), &path)?;
         let mut config = Config::new(temp.path().join("config.yaml"), "test")?;
         config.secrets = secret_storage(temp.path(), false, "test");
-        let SecretStorage::Keyring { retry_after, .. } = &config.secrets else {
+        let SecretStorage::Keyring { state, .. } = &config.secrets else {
             unreachable!()
         };
-        *lock_ignoring_poison(retry_after) = Some(Instant::now() + Duration::from_secs(86_400));
+        lock_ignoring_poison(state).retry_after =
+            Some(Instant::now() + Duration::from_secs(86_400));
         assert_eq!(config.secrets_file_path(), path);
         let guard = config.lock_secret_transaction()?;
         let lock_file = OpenOptions::new()
@@ -2617,13 +2807,13 @@ mod tests {
         let cache = lock_ignoring_poison(&config.secrets_cache);
         let snapshot = cache.as_ref().unwrap();
         assert!(config.snapshot_current(snapshot));
-        *lock_ignoring_poison(retry_after) = Some(Instant::now());
+        lock_ignoring_poison(state).retry_after = Some(Instant::now());
         assert!(!config.snapshot_current(snapshot));
-        *lock_ignoring_poison(retry_after) = None;
+        lock_ignoring_poison(state).retry_after = None;
         assert!(config.snapshot_current(snapshot));
         lock_file.set_modified(SystemTime::UNIX_EPOCH)?;
         assert!(!config.snapshot_current(snapshot));
-        assert!(file.keyring_retry_after().is_none());
+        assert!(file.keyring_state().retry_after.is_none());
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, useStdout } from "ink";
 import { TextInput } from "@inkjs/ui";
 import type {
@@ -82,6 +82,7 @@ export default function ExtensionsManager({
   const columns = stdout?.columns ?? 80;
 
   const [phase, setPhase] = useState<Phase>("loading");
+  const saving = useRef(false);
   const [spinIdx, setSpinIdx] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
   const [entries, setEntries] = useState<ExtEntry[]>([]);
@@ -135,17 +136,26 @@ export default function ExtensionsManager({
 
   useEffect(() => {
     reload();
+    return () => {
+      saving.current = false;
+    };
   }, [reload]);
 
   const withSaving = useCallback(
     async (fn: () => Promise<void>) => {
+      // Ink may deliver more keys before committing the saving screen.
+      if (saving.current) return;
+      saving.current = true;
       setPhase("saving");
       try {
         await fn();
-        await reload();
+        if (saving.current) await reload();
       } catch (e: unknown) {
+        if (!saving.current) return;
         setErrorMsg(e instanceof Error ? e.message : String(e));
         setPhase("error");
+      } finally {
+        saving.current = false;
       }
     },
     [reload],

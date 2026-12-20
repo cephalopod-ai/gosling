@@ -311,21 +311,24 @@ impl GoslingAcpAgent {
 
         if session_needs_update {
             let session_id = session.id.clone();
-            builder
-                .apply()
-                .await
-                .internal_err_ctx("Failed to update session")?;
-
-            self.agent_manager
-                .remove_session_if_loaded(&session_id)
-                .await
-                .internal_err_ctx("Failed to remove in-memory agent")?;
-
+            // A load can replace the working directory, tools or permission
+            // mode. It must not evict an agent in the middle of another turn.
             session = self
-                .session_manager
-                .get_session(&session_id, include_messages_on_reload)
-                .await
-                .internal_err_ctx("Failed to reload session")?;
+                .with_idle_session_edit(&session_id, async {
+                    builder
+                        .apply()
+                        .await
+                        .internal_err_ctx("Failed to update session")?;
+                    self.agent_manager
+                        .remove_session_if_loaded(&session_id)
+                        .await
+                        .internal_err_ctx("Failed to remove in-memory agent")?;
+                    self.session_manager
+                        .get_session(&session_id, include_messages_on_reload)
+                        .await
+                        .internal_err_ctx("Failed to reload session")
+                })
+                .await?;
         }
 
         Ok(session)

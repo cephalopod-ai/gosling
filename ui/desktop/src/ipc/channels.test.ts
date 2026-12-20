@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import type { IpcMain } from 'electron';
 import { APP_IPC_HANDLE_CHANNELS, APP_IPC_ON_CHANNELS } from '../main/appIpc';
+import { DesktopEmailWorker } from '../main/emailIpc';
 import { FILE_IPC_CHANNELS } from '../main/fileIpc';
 import { RENDERER_IPC_HANDLE_CHANNELS, RENDERER_IPC_ON_CHANNELS } from '../main/rendererIpc';
 import { SETTINGS_IPC_CHANNELS } from '../main/settingsIpc';
@@ -30,6 +32,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('electron-updater', () => ({ autoUpdater: {} }));
+vi.mock('../goslingServe', () => ({ findGoslingBinaryPath: vi.fn() }));
 vi.mock('../utils/logger', () => ({ default: { info: vi.fn() } }));
 
 type PayloadContractComplete =
@@ -58,6 +61,10 @@ describe('Desktop IPC contract', () => {
   });
 
   it('matches every preload command kind to exactly one main registration', () => {
+    const emailHandle = vi.fn();
+    new DesktopEmailWorker({ isPackaged: false, resourcesPath: '' }).register({
+      handle: emailHandle,
+    } as unknown as IpcMain);
     const mainOnChannels = [...APP_IPC_ON_CHANNELS, ...RENDERER_IPC_ON_CHANNELS];
     const mainHandleChannels = [
       ...APP_IPC_HANDLE_CHANNELS,
@@ -66,6 +73,7 @@ describe('Desktop IPC contract', () => {
       ...SETTINGS_IPC_CHANNELS,
       ...SYSTEM_IPC_CHANNELS,
       ...UPDATE_IPC_CHANNELS,
+      ...emailHandle.mock.calls.map(([channel]) => channel),
     ];
 
     expect(new Set(mainOnChannels).size).toBe(mainOnChannels.length);
