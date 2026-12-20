@@ -1,6 +1,6 @@
 import type { GoslingToolCallResponse_unstable } from '@repo-makeover/gosling-sdk';
 import { getAcpClient } from './acpConnection';
-import { isRecord } from './adapter/shared';
+import { getGoslingActiveRunId, isRecord } from './adapter/shared';
 import { describeAcpError } from './errors';
 import {
   toolResultText,
@@ -21,6 +21,7 @@ export interface BackgroundTaskStatus extends BackgroundTaskReference {
 export interface SessionRunStatus {
   checkedAt: number;
   backendResponded: boolean;
+  activeRunId?: string | null;
   error: string | null;
   tasks: BackgroundTaskStatus[];
 }
@@ -62,7 +63,7 @@ async function readSessionRunStatus(
   tasks: BackgroundTaskReference[]
 ): Promise<SessionRunStatus> {
   const client = await getAcpClient();
-  const results = await Promise.allSettled([
+  const [backend, ...checks] = await Promise.allSettled([
     client.gosling.sessionInfo_unstable({ sessionId }),
     ...tasks.map((task) =>
       client.gosling.toolsCall_unstable({
@@ -73,19 +74,16 @@ async function readSessionRunStatus(
     ),
   ]);
   const checkedAt = Date.now();
-  const backend = results[0];
   return {
     checkedAt,
     backendResponded: backend.status === 'fulfilled',
+    activeRunId:
+      backend.status === 'fulfilled' ? getGoslingActiveRunId(backend.value.session) : undefined,
     error: backend.status === 'rejected' ? describeAcpError(backend.reason) : null,
     tasks: tasks.map((task, index) => {
-      const result = results[index + 1];
+      const result = checks[index];
       if (result.status === 'fulfilled') {
-        return parseBackgroundTaskStatus(
-          task,
-          result.value as GoslingToolCallResponse_unstable,
-          checkedAt
-        );
+        return parseBackgroundTaskStatus(task, result.value, checkedAt);
       }
       return {
         ...task,

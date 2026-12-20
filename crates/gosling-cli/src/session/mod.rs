@@ -1538,7 +1538,8 @@ impl CliSession {
                                 output::hide_thinking();
                                 let _ = progress_bars.hide();
 
-                                match elicitation::collect_elicitation_input(&elicitation_message, &schema) {
+                                let requester = gosling::elicitation::elicitation_requester(&self.session_id, &elicitation_id).await;
+                                match elicitation::collect_elicitation_input(requester.as_ref(), &elicitation_message, &schema) {
                                     Ok(input) => {
                                         match &input.action {
                                             ElicitationAction::Decline => {
@@ -3092,6 +3093,7 @@ mod tests {
 
         let current_model_config = gosling_providers::model::ModelConfig {
             model_name: "gpt-4o".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(128_000),
             temperature: Some(0.25),
             max_tokens: Some(16_384),

@@ -1,12 +1,5 @@
-/// Build canonical models from models.dev API
-///
-/// This script fetches models from models.dev and converts them to canonical format.
-/// By default, it also checks which models from top providers are properly mapped.
-///
-/// Usage:
-///   cargo run --bin build_canonical_models              # Build and check (default)
-///   cargo run --bin build_canonical_models --no-check   # Build only, skip checker
-///
+/// Build canonical models from the models.dev API. Pass `--do-check` to also
+/// check provider mappings against configured providers.
 use anyhow::{Context, Result};
 use clap::Parser;
 use gosling::providers::create_with_named_model;
@@ -53,7 +46,7 @@ fn normalize_provider_name(provider: &str) -> &str {
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Skip the canonical model checker (only build models)
+    /// Check provider mappings after rebuilding the snapshot
     #[arg(long)]
     do_check: bool,
 }
@@ -401,20 +394,7 @@ fn process_model(
         output: parse_modalities(model_data, "output"),
     };
 
-    let cost = match model_data.get("cost") {
-        Some(c) if !c.is_null() => Pricing {
-            input: c.get("input").and_then(|v| v.as_f64()),
-            output: c.get("output").and_then(|v| v.as_f64()),
-            cache_read: c.get("cache_read").and_then(|v| v.as_f64()),
-            cache_write: c.get("cache_write").and_then(|v| v.as_f64()),
-        },
-        _ => Pricing {
-            input: None,
-            output: None,
-            cache_read: None,
-            cache_write: None,
-        },
-    };
+    let cost = Pricing::from_models_dev(&model_data["cost"]);
 
     let limit = Limit {
         context: model_data

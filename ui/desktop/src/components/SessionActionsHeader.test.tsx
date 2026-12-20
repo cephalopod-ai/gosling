@@ -3,9 +3,15 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { IntlTestWrapper } from '../i18n/test-utils';
 import type { Session } from '../types/session';
+import { saveSessionArtifactExport } from '../utils/sessionArtifactExport';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import SessionActionsHeader from './SessionActionsHeader';
 
+const saveArtifact = vi.fn();
+vi.mock('../utils/sessionArtifactExport', () => ({ saveSessionArtifactExport: vi.fn() }));
+vi.mock('../contexts/ArtifactRouterContext', () => ({
+  useArtifactRouter: () => ({ saveArtifact }),
+}));
 vi.mock('../contexts/WorkspaceContext', () => ({ useWorkspace: vi.fn() }));
 const { readCheckpoint } = vi.hoisted(() => ({ readCheckpoint: vi.fn() }));
 vi.mock('../acp/providers', () => ({
@@ -120,6 +126,26 @@ describe('SessionActionsHeader workspace badge', () => {
     for (const badge of [screen.getByText('Annual Meeting'), screen.getByText('G1 Fixture B')]) {
       expect(badge).toHaveClass('min-w-0', 'truncate');
     }
+  });
+
+  it('exports the selected session using its own workspace from the actions menu', async () => {
+    vi.mocked(useWorkspace).mockReturnValue({
+      activeWorkspace: null,
+      workspaces: [],
+    } as unknown as ReturnType<typeof useWorkspace>);
+    vi.mocked(saveSessionArtifactExport).mockResolvedValue({ canceled: true });
+    const user = userEvent.setup();
+    render(<SessionActionsHeader session={session} onSessionChange={vi.fn()} />, {
+      wrapper: IntlTestWrapper,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Session actions' }));
+    await user.click(await screen.findByText('Export session as HTML'));
+    expect(saveSessionArtifactExport).toHaveBeenCalledWith(
+      { id: session.id, name: session.name, workspaceId: session.workspace_id },
+      saveArtifact,
+      'html'
+    );
   });
 
   it('opens the latest durable handoff checkpoint from session actions', async () => {

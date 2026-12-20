@@ -352,6 +352,7 @@ mod tests {
     fn model_config(model_name: &str) -> ModelConfig {
         ModelConfig {
             model_name: model_name.to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,

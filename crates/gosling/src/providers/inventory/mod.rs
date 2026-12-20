@@ -297,11 +297,24 @@ impl ProviderInventoryService {
             .read()
             .unwrap_or_else(|poisoned| recover_poisoned_read(poisoned, "refreshing_keys"))
             .contains(&descriptor.identity.inventory_key);
-        let models = inventory_models_from_snapshot(
+        let mut models = inventory_models_from_snapshot(
             snapshot.as_ref(),
             &descriptor.identity.provider_family,
             &descriptor.static_models,
         );
+        if descriptor.provider_type == ProviderType::Custom {
+            let configured: HashMap<_, _> = descriptor
+                .static_models
+                .iter()
+                .filter(|model| model.context_limit > 0)
+                .map(|model| (model.name.as_str(), model.context_limit))
+                .collect();
+            for model in &mut models {
+                if let Some(limit) = configured.get(model.id.as_str()) {
+                    model.context_limit = Some(*limit);
+                }
+            }
+        }
 
         Ok(Some(ProviderInventoryEntry {
             provider_id: descriptor.provider_id,
@@ -448,7 +461,8 @@ impl ProviderInventoryService {
         model_ids: &[String],
     ) -> Result<()> {
         let descriptor = self.require_provider(provider_id).await?;
-        self.store_refreshed_models_for_identity(&descriptor.identity, model_ids)
+        let models: Vec<_> = model_ids.iter().map(|id| ModelInfo::new(id, 0)).collect();
+        self.store_refreshed_models_for_identity(&descriptor.identity, &models)
             .await?;
         self.clear_refreshing_many(std::slice::from_ref(&descriptor.identity));
         Ok(())
@@ -457,9 +471,24 @@ impl ProviderInventoryService {
     pub(crate) async fn store_refreshed_models_for_identity(
         &self,
         identity: &InventoryIdentity,
-        model_ids: &[String],
+        discovered: &[ModelInfo],
     ) -> Result<()> {
-        let models = enrich_model_ids_with_canonical(&identity.provider_family, model_ids);
+        let ids: Vec<_> = discovered.iter().map(|model| model.name.clone()).collect();
+        let by_id: HashMap<_, _> = discovered
+            .iter()
+            .map(|model| (model.name.as_str(), model))
+            .collect();
+        let mut models = enrich_model_ids_with_canonical(&identity.provider_family, &ids);
+        for model in &mut models {
+            if let Some(info) = by_id.get(model.id.as_str()) {
+                if info.context_limit > 0 {
+                    model.context_limit = Some(info.context_limit);
+                }
+                if info.reasoning {
+                    model.reasoning = Some(true);
+                }
+            }
+        }
         let now = Utc::now();
         let pool = self.storage.pool().await?;
         // BEGIN IMMEDIATE, matching the session storage convention: a deferred
@@ -625,12 +654,12 @@ impl ProviderInventoryService {
                     .find(|job| job.provider_id == provider_id);
                 if let Some(refresh_job) = refresh_job {
                     let mut refresh_guard = self.refresh_guard(&refresh_job.identity);
-                    let fetch_result: Result<Vec<String>> =
+                    let fetch_result: Result<Vec<ModelInfo>> =
                         match ensure_refresh_identity_current(&provider_id, &refresh_job.identity)
                             .await
                         {
                             Ok(()) => {
-                                match AssertUnwindSafe(provider.fetch_recommended_models(
+                                match AssertUnwindSafe(provider.fetch_recommended_model_info(
                                     crate::model_config::global_toolshim(),
                                 ))
                                 .catch_unwind()
@@ -1141,7 +1170,7 @@ fn enriched_model(
     model_id: &str,
     fallback_context_limit: Option<usize>,
 ) -> InventoryModel {
-    let registry = CanonicalModelRegistry::bundled().ok();
+    let registry = CanonicalModelRegistry::current().ok();
     let canonical = registry.as_ref().and_then(|registry| {
         let canonical_id = map_to_canonical_model(provider_family, model_id, registry)?;
         let (provider, model) = canonical_id.split_once('/')?;
@@ -1311,6 +1340,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn route_context_reaches_inventory_and_auto_compaction() -> Result<()> {
+        use crate::conversation::message::Message;
+        use crate::conversation::Conversation;
+        use crate::providers::api_client::{ApiClient, AuthMethod};
+        use crate::providers::openai::OpenAiProvider;
+        use gosling_providers::conversation::token_usage::Usage;
+        use gosling_providers::model::ModelConfig;
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data":[{"id":"gpt-4o","context_window":10000}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = OpenAiProvider::new(ApiClient::new_with_tls(
+            server.uri(),
+            AuthMethod::NoAuth,
+            None,
+        )?);
+        let temp = tempfile::tempdir()?;
+        let service =
+            ProviderInventoryService::new(Arc::new(SessionStorage::new(temp.path().to_owned())));
+        let identity = test_identity("openai", "scoped-context");
+        let models = provider.fetch_recommended_model_info(false).await?;
+        service
+            .store_refreshed_models_for_identity(&identity, &models)
+            .await?;
+        let snapshot = service.read_snapshot(&identity).await?.unwrap();
+        assert_eq!(snapshot.models[0].context_limit, Some(10000));
+        let model = ModelConfig::new("gpt-4o").with_canonical_limits("openai");
+        let mut session = crate::session::Session {
+            usage: Usage::new(Some(9000), Some(0), Some(9000)),
+            model_config: Some(model.clone()),
+            ..Default::default()
+        };
+        let history = Conversation::new_unvalidated(vec![Message::user().with_text("hello")]);
+        let check = crate::context_mgmt::auto_compaction_check(
+            &provider,
+            &history,
+            &session,
+            Some(0.8),
+            Some(0.25),
+        )
+        .await?
+        .unwrap();
+        assert_eq!(check.usage.context_limit, 10000);
+        assert_eq!(check.plan.unwrap().tokens_to_remove, Some(3000));
+        session.model_config = Some(model.with_context_limit(Some(128000)));
+        let check = crate::context_mgmt::auto_compaction_check(
+            &provider,
+            &history,
+            &session,
+            Some(0.8),
+            Some(0.25),
+        )
+        .await?
+        .unwrap();
+        assert_eq!(check.usage.context_limit, 128000);
+        assert!(check.plan.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn identity_store_writes_to_captured_inventory_key() {
         let temp_dir = tempfile::tempdir().unwrap();
         let service = ProviderInventoryService::new(Arc::new(SessionStorage::new(
@@ -1323,7 +1422,7 @@ mod tests {
         service
             .store_refreshed_models_for_identity(
                 &plan_time_identity,
-                std::slice::from_ref(&sentinel_model),
+                &[ModelInfo::new(&sentinel_model, 32768)],
             )
             .await
             .unwrap();
@@ -1336,7 +1435,7 @@ mod tests {
         assert!(plan_time_snapshot
             .models
             .iter()
-            .any(|model| model.id == sentinel_model));
+            .any(|model| model.id == sentinel_model && model.context_limit == Some(32768)));
         assert!(service
             .read_snapshot(&current_identity)
             .await

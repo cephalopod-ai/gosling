@@ -1,7 +1,9 @@
+import { createRef } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acpListProviderDetails } from '../acp/providers';
 import { IntlTestWrapper } from '../i18n/test-utils';
+import { useFileDrop } from '../hooks/useFileDrop';
 import { ChatState } from '../types/chatState';
 import type { ProviderDetails } from '../types/providers';
 import type { Alert } from './alerts';
@@ -62,7 +64,11 @@ vi.mock('../hooks/useAudioRecorder', () => ({
 }));
 
 describe('ChatInput attach button', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  const electron = window.electron;
+  afterEach(() => {
+    window.electron = electron;
+    vi.unstubAllGlobals();
+  });
 
   beforeEach(() => {
     vi.stubGlobal(
@@ -89,6 +95,119 @@ describe('ChatInput attach button', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Attach file' })).toBeInTheDocument();
+  });
+
+  it('keeps the draft while picking mixed files and removes just one transcript drop', async () => {
+    const handleSubmit = vi.fn();
+    const getPathForFile = vi.fn((file: File) => `/fixture/${file.name}`);
+    window.electron = { ...window.electron, getPathForFile };
+    function Chat() {
+      const attachments = useFileDrop();
+      return (
+        <TooltipProvider>
+          <div data-testid="transcript" onDrop={attachments.handleDrop} />
+          <ChatInput
+            sessionId="session"
+            handleSubmit={handleSubmit}
+            chatState={ChatState.Idle}
+            initialValue="draft"
+            attachments={attachments}
+            setView={vi.fn()}
+          />
+        </TooltipProvider>
+      );
+    }
+    const { container } = render(<Chat />, { wrapper: IntlTestWrapper });
+    const picker = container.querySelector('input[type=file]')!;
+    expect(picker).toHaveAttribute('multiple');
+    const files = [
+      new File(['a'], 'short.txt'),
+      new File(['image'], 'image.png', { type: 'image/png' }),
+      new File(['b'], 'two words.md'),
+    ];
+    fireEvent.change(picker, { target: { files } });
+    fireEvent.drop(screen.getByTestId('transcript'), {
+      dataTransfer: { files: [new File(['c'], 'third.txt'), new File(['d'], 'fourth.txt')] },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove file' })[2]);
+    expect(screen.queryByText('third.txt')).toBeNull();
+    expect(screen.getByText('fourth.txt')).toBeVisible();
+    expect(await screen.findByAltText('image.png')).toBeVisible();
+    expect(getPathForFile).toHaveBeenCalledTimes(4);
+    const textbox = screen.getByRole('textbox');
+    expect(textbox).toHaveValue('draft');
+    fireEvent.submit(textbox.closest('form')!);
+    await act(async () => {});
+    expect(handleSubmit).toHaveBeenCalledWith({
+      msg: 'draft /fixture/short.txt /fixture/two words.md /fixture/fourth.txt',
+      images: [{ data: 'aW1hZ2U=', mimeType: 'image/png' }],
+    });
+    expect(screen.queryByText('fourth.txt')).toBeNull();
+  });
+
+  it('keeps invalid paths out of prompts and enforces the image cap across sources', () => {
+    const handleSubmit = vi.fn();
+    window.electron = { ...window.electron, getPathForFile: () => '' };
+    const { container } = render(
+      <TooltipProvider>
+        <ChatInput
+          sessionId="session"
+          initialValue="draft"
+          handleSubmit={handleSubmit}
+          chatState={ChatState.Idle}
+          setView={vi.fn()}
+        />
+      </TooltipProvider>,
+      { wrapper: IntlTestWrapper }
+    );
+    const picker = container.querySelector('input[type=file]')!;
+    fireEvent.change(picker, { target: { files: [new File(['a'], 'fake.txt')] } });
+    expect(screen.getByRole('alert')).toHaveTextContent('fake.txt');
+    const textbox = screen.getByRole('textbox');
+    fireEvent.submit(textbox.closest('form')!);
+    expect(handleSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }));
+    const image = new File(['a'], 'image.png', { type: 'image/png' });
+    fireEvent.paste(textbox, { clipboardData: { files: [image] } });
+    fireEvent.change(picker, { target: { files: Array(10).fill(image) } });
+    expect(screen.getByRole('alert')).toHaveTextContent('10 images');
+    expect(screen.getAllByRole('button', { name: 'Remove image' })).toHaveLength(1);
+  });
+
+  it('quotes only active transcript text, leaving multiline drafts and submission under user control', () => {
+    const transcriptRef = createRef<HTMLDivElement>();
+    const handleSubmit = vi.fn();
+    const chat = (inactive: boolean) => (
+      <TooltipProvider>
+        <div ref={transcriptRef}>first line{'\n'}second line</div>
+        <div>outside</div>
+        <ChatInput
+          sessionId="session"
+          inactive={inactive}
+          initialValue="draft"
+          handleSubmit={handleSubmit}
+          chatState={ChatState.Streaming}
+          transcriptRef={transcriptRef}
+          setView={vi.fn()}
+        />
+      </TooltipProvider>
+    );
+    const { rerender } = render(chat(true), { wrapper: IntlTestWrapper });
+    const select = (element: HTMLElement) => {
+      window.getSelection()!.selectAllChildren(element);
+      fireEvent(document, new Event('selectionchange'));
+    };
+    select(transcriptRef.current!);
+    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull();
+    rerender(chat(false));
+    select(screen.getByText('outside'));
+    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull();
+    select(transcriptRef.current!);
+    fireEvent.click(screen.getByRole('button', { name: 'Quote selection' }));
+    expect(screen.getByRole('textbox')).toHaveValue('draft\n\n> first line\n> second line\n\n');
+    expect(screen.getByRole('textbox')).toHaveFocus();
+    expect(handleSubmit).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull();
   });
 
   it('keeps context usage visible and offers compaction only for a host-managed provider', async () => {
@@ -381,8 +500,9 @@ describe('ChatInput submit guards', () => {
       const imageReader = {
         onload: undefined as ((event: { target: { result: string } }) => Promise<void>) | undefined,
         readAsDataURL: vi.fn(),
+        abort: vi.fn(),
       };
-      if (pending === 'image') {
+      if (pending === 'image' || pending === 'file') {
         vi.stubGlobal(
           'FileReader',
           class {
@@ -392,33 +512,24 @@ describe('ChatInput submit guards', () => {
           }
         );
       }
-      render(
+      const { container } = render(
         <TooltipProvider>
           <ChatInput
             sessionId="guard"
             handleSubmit={handleSubmit}
             chatState={pending === 'restarting' ? ChatState.RestartingAgent : ChatState.Idle}
             setView={vi.fn()}
-            droppedFiles={
-              pending === 'file'
-                ? [
-                    {
-                      id: 'loading',
-                      name: 'file.txt',
-                      path: '/fixture/file.txt',
-                      type: 'text/plain',
-                      isImage: false,
-                      isLoading: true,
-                    },
-                  ]
-                : []
-            }
             initialPrompt="keep this draft"
           />
         </TooltipProvider>,
         { wrapper: IntlTestWrapper }
       );
       const textbox = screen.getByRole('textbox');
+      if (pending === 'file') {
+        fireEvent.change(container.querySelector('input[type=file]')!, {
+          target: { files: [new File(['image'], 'image.png', { type: 'image/png' })] },
+        });
+      }
       if (pending === 'image') {
         fireEvent.paste(textbox, {
           clipboardData: {

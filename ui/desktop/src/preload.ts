@@ -17,6 +17,7 @@ import type {
 } from './ipc/channels';
 import type { Settings, SettingKey } from './utils/settings';
 import type { EmailRequest, EmailSnapshot } from './types/email';
+import type { RegistryCandidate } from './utils/mcpRegistry';
 import { defaultSettings } from './utils/settings';
 import type {
   ArtifactRoutingConfig,
@@ -121,6 +122,7 @@ type ElectronAPI = {
   getResearchLibraryPath: () => Promise<string>;
   chooseResearchLibraryPath: () => Promise<string | null>;
   listResearchLibraryFiles: () => Promise<ResearchLibraryListing>;
+  searchMcpRegistry: (query: string) => Promise<RegistryCandidate[]>;
   importResearchLibraryFiles: () => Promise<ResearchLibraryImportResult>;
   grantSessionDirectories: (directories: string[]) => Promise<string[]>;
   createChatWindow: (options?: CreateChatWindowOptions) => void;
@@ -179,8 +181,6 @@ type ElectronAPI = {
   openNotificationsSettings: () => Promise<boolean>;
   isAnyWindowFocused: () => Promise<boolean>;
   getIsFullScreen: () => Promise<boolean>;
-  onMouseBackButtonClicked: (callback: () => void) => void;
-  offMouseBackButtonClicked: (callback: () => void) => void;
   /** Returns the only way to remove the listener; see the implementation. */
   on: <T extends RendererEventChannel>(
     channel: T,
@@ -216,7 +216,21 @@ type AppConfigAPI = {
   getAll: () => Record<string, unknown>;
 };
 
-const mouseBackButtonListeners = new WeakMap<() => void, () => void>();
+// Each registration owns one wrapper, including repeated subscriptions with
+// the same callback. contextBridge cannot preserve callback identity across calls.
+function subscribeRendererEvent<T extends RendererEventChannel>(
+  channel: T,
+  callback: RendererEventCallback<T>
+) {
+  if (!Object.values(rendererEventChannels).includes(channel)) {
+    throw new TypeError('Unknown renderer event channel');
+  }
+  const listener: RendererEventCallback<T> = (event, ...args) => callback(event, ...args);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
 
 const electronAPI: ElectronAPI = {
   platform: process.platform,
@@ -235,6 +249,7 @@ const electronAPI: ElectronAPI = {
   getResearchLibraryPath: () => invokeMain(desktopCommandChannels.getResearchLibraryPath),
   chooseResearchLibraryPath: () => invokeMain(desktopCommandChannels.chooseResearchLibraryPath),
   listResearchLibraryFiles: () => invokeMain(desktopCommandChannels.listResearchLibraryFiles),
+  searchMcpRegistry: (query: string) => invokeMain(desktopCommandChannels.searchMcpRegistry, query),
   importResearchLibraryFiles: () => invokeMain(desktopCommandChannels.importResearchLibraryFiles),
   grantSessionDirectories: (directories: string[]) =>
     invokeMain(desktopCommandChannels.grantSessionDirectories, directories),
@@ -360,28 +375,7 @@ const electronAPI: ElectronAPI = {
   openNotificationsSettings: () => invokeMain(desktopCommandChannels.openNotificationsSettings),
   isAnyWindowFocused: () => invokeMain(desktopCommandChannels.isAnyWindowFocused),
   getIsFullScreen: () => invokeMain(desktopCommandChannels.getIsFullScreen),
-  onMouseBackButtonClicked: (callback: () => void) => {
-    const wrappedCallback = () => callback();
-    mouseBackButtonListeners.set(callback, wrappedCallback);
-    ipcRenderer.on(rendererEventChannels.mouseBackButtonClicked, wrappedCallback);
-  },
-  offMouseBackButtonClicked: (callback: () => void) => {
-    const wrappedCallback = mouseBackButtonListeners.get(callback);
-    if (wrappedCallback) {
-      ipcRenderer.removeListener(rendererEventChannels.mouseBackButtonClicked, wrappedCallback);
-      mouseBackButtonListeners.delete(callback);
-    }
-  },
-  // contextBridge hands this world a new proxy of the renderer's function on every call, so an
-  // `off(channel, callback)` never matched the listener `on` added and each effect re-run leaked
-  // one (MaxListenersExceededWarning after a few chats). The returned function removes the exact
-  // proxy that was registered.
-  on: <T extends RendererEventChannel>(channel: T, callback: RendererEventCallback<T>) => {
-    ipcRenderer.on(channel, callback);
-    return () => {
-      ipcRenderer.removeListener(channel, callback);
-    };
-  },
+  on: subscribeRendererEvent,
   broadcastThemeChange: (themeData: ThemeChangePayload) => {
     sendToMain(desktopCommandChannels.broadcastThemeChange, themeData);
   },
@@ -406,11 +400,8 @@ const electronAPI: ElectronAPI = {
   restartApp: (): void => {
     sendToMain(desktopCommandChannels.restartApp);
   },
-  onUpdaterEvent: (callback: (event: UpdaterEvent) => void): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: UpdaterEvent) => callback(data);
-    ipcRenderer.on(rendererEventChannels.updaterEvent, handler);
-    return () => ipcRenderer.removeListener(rendererEventChannels.updaterEvent, handler);
-  },
+  onUpdaterEvent: (callback: (event: UpdaterEvent) => void) =>
+    subscribeRendererEvent(rendererEventChannels.updaterEvent, (_event, data) => callback(data)),
   getUpdateState: (): Promise<{ updateAvailable: boolean; latestVersion?: string } | null> => {
     return invokeMain(desktopCommandChannels.getUpdateState);
   },

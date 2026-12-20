@@ -26,6 +26,7 @@ export interface ExtensionFormData {
   envVars: {
     key: string;
     value: string;
+    inputType?: 'password';
     isEdited?: boolean;
   }[];
   headers: {

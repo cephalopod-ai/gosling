@@ -228,6 +228,8 @@ import type {
   SteerSessionResponse_unstable,
   SummarizerModelsListRequest_unstable,
   SummarizerModelsListResponse_unstable,
+  TestExtensionConnectionRequest_unstable,
+  TestExtensionConnectionResponse_unstable,
   TransitionSessionProviderRequest_unstable,
   TransitionSessionProviderResponse_unstable,
   TruncateSessionConversationRequest_unstable,
@@ -350,6 +352,7 @@ import {
   zShellProvisioningValidateResponse_unstable,
   zSteerSessionResponse_unstable,
   zSummarizerModelsListResponse_unstable,
+  zTestExtensionConnectionResponse_unstable,
   zTransitionSessionProviderResponse_unstable,
   zUpdateSourceResponse_unstable,
   zWebsiteLoginListResponse_unstable,
@@ -872,6 +875,18 @@ export class GoslingExtClient {
       "_gosling/unstable/config/extensions/add",
       params,
     );
+  }
+
+  async configExtensionsTest_unstable(
+    params: TestExtensionConnectionRequest_unstable,
+  ): Promise<TestExtensionConnectionResponse_unstable> {
+    const raw = await this.conn.extMethod(
+      "_gosling/unstable/config/extensions/test",
+      params,
+    );
+    return zTestExtensionConnectionResponse_unstable.parse(
+      raw,
+    ) as TestExtensionConnectionResponse_unstable;
   }
 
   async configExtensionsRemove_unstable(

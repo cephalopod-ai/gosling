@@ -976,6 +976,17 @@ fn widen_const_into_enum(existing: &mut Value, incoming: &Value) {
     existing_obj.insert("enum".to_string(), Value::Array(variants));
 }
 
+fn output_limit_reached(finish_reason: Option<&str>) -> Result<bool, ProviderError> {
+    match finish_reason {
+        Some("content_filter") => Err(ProviderError::Refusal {
+            details: "The provider stopped this response with its content filter.".into(),
+            category: Some("content_filter".into()),
+        }),
+        Some("length") => Ok(true),
+        _ => Ok(false),
+    }
+}
+
 /// Convert OpenAI's API response to internal Message format
 pub fn response_to_message(response: &Value) -> anyhow::Result<Message> {
     let Some(original) = response
@@ -1143,17 +1154,22 @@ pub fn response_to_message(response: &Value) -> anyhow::Result<Message> {
     // normal completed turn, so the caller (and the turn loop) never learns
     // anything went wrong. Surface it as an error instead so it takes the
     // same visible, user-facing path as other malformed responses.
-    if content.is_empty() {
+    let reached_limit = output_limit_reached(response["choices"][0]["finish_reason"].as_str())?;
+    if reached_limit && content.iter().any(|part| part.as_tool_request().is_some()) {
+        return Err(ProviderError::RequestFailed(
+            "The model reached its output token limit before completing its tool calls".into(),
+        )
+        .into());
+    }
+    if content.is_empty() && !reached_limit {
         return Err(anyhow::anyhow!(
             "Provider returned an empty response: no text, reasoning, or tool calls"
         ));
     }
 
-    Ok(Message::new(
-        Role::Assistant,
-        chrono::Utc::now().timestamp(),
-        content,
-    ))
+    let mut message = Message::new(Role::Assistant, chrono::Utc::now().timestamp(), content);
+    message.metadata.output_token_limit_reached = reached_limit;
+    Ok(message)
 }
 
 pub fn get_usage(usage: &Value) -> Usage {
@@ -1448,6 +1464,7 @@ where
         // `finish_reason` — was indistinguishable from a normal completed
         // turn and committed as if it were the whole response.
         let mut saw_done = false;
+        let mut reached_limit = false;
         let mut stream_message_ids: HashMap<String, String> = HashMap::new();
 
         'outer: while let Some(response) = stream.next().await {
@@ -1471,6 +1488,7 @@ where
             }
 
             if !chunk.choices.is_empty() {
+                reached_limit |= output_limit_reached(chunk.choices[0].finish_reason.as_deref())?;
                 if let Some(details) = &chunk.choices[0].delta.reasoning_details {
                     accumulated_reasoning.extend(details.iter().cloned());
                 }
@@ -1767,7 +1785,7 @@ where
         // level from a normal completed turn unless we say so here — left
         // unchecked, the turn loop treats it as "the model said nothing" and
         // moves on silently instead of surfacing it as the anomaly it is.
-        if !yielded_any_content {
+        if !yielded_any_content && !reached_limit {
             Err(anyhow::anyhow!(
                 "Provider returned an empty response: no text, reasoning, or tool calls"
             ))?;
@@ -1782,6 +1800,9 @@ where
             Err(anyhow::anyhow!(
                 "Provider stream ended without a completion signal ([DONE]); the response may be truncated"
             ))?;
+        }
+        if reached_limit {
+            yield (Some(Message::assistant().with_output_token_limit()), None);
         }
     }
 }
@@ -4545,6 +4566,52 @@ data: [DONE]"#;
         } else {
             panic!("Expected Thinking content, got {:?}", message.content[0]);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn output_limit_marks_reasoning_and_partial_answers() -> anyhow::Result<()> {
+        for (reason, expected) in [("length", true), ("stop", false)] {
+            let message = response_to_message(&json!({
+                "choices": [{"finish_reason": reason, "message": {"role": "assistant", "reasoning_content": "work", "content": ""}}]
+            }))?;
+            assert_eq!(message.metadata.output_token_limit_reached, expected);
+            assert!(message.content[0].as_thinking().is_some());
+            let lines = [
+                r#"data: {"choices":[{"delta":{"reasoning_content":"work"}}]}"#.to_owned(),
+                r#"data: {"choices":[{"delta":{"content":"partial"}}]}"#.to_owned(),
+                format!(
+                    "data: {}",
+                    json!({"choices":[{"delta":{},"finish_reason":reason}]})
+                ),
+                "data: [DONE]".to_owned(),
+            ];
+            let stream = response_to_streaming_message(tokio_stream::iter(lines.map(Ok)));
+            futures::pin_mut!(stream);
+            let mut reached_limit = false;
+            let mut text = String::new();
+            while let Some(item) = stream.next().await {
+                if let (Some(message), _) = item? {
+                    reached_limit |= message.metadata.output_token_limit_reached;
+                    text.push_str(&message.as_concat_text());
+                }
+            }
+            assert_eq!(reached_limit, expected);
+            assert_eq!(text, "partial");
+        }
+        let truncated_tool = json!({"choices":[{"finish_reason":"length","message":{
+            "role":"assistant","tool_calls":[{"id":"first","function":{"name":"write","arguments":"{}"}}]
+        }}]});
+        assert!(response_to_message(&truncated_tool).is_err());
+        let filtered = json!({"choices":[{"finish_reason":"content_filter","message":{
+            "role":"assistant","reasoning_content":"work","content":""
+        }}]});
+        assert!(matches!(
+            response_to_message(&filtered)
+                .unwrap_err()
+                .downcast_ref::<ProviderError>(),
+            Some(ProviderError::Refusal { .. })
+        ));
         Ok(())
     }
 

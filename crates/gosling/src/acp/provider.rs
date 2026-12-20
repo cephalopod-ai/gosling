@@ -817,7 +817,7 @@ impl Provider for AcpProvider {
                         let schema = serde_json::to_value(&form.requested_schema)
                             .unwrap_or_else(|_| serde_json::json!({"type": "object"}));
                         let pending = ActionRequiredManager::global()
-                            .open_pending(gosling_session_id.clone());
+                            .open_pending(gosling_session_id.clone(), Some(crate::elicitation::ElicitationRequester::Provider(provider_name.clone())));
                         let message = Message::assistant()
                             .with_content(MessageContent::action_required_elicitation(
                                 pending.id().to_string(),
@@ -2198,7 +2198,11 @@ mod tests {
         let request = CreateElicitationRequest::new(
             ElicitationFormMode::new(ElicitationSessionScope::new("test-session"), schema),
             "How should I format the output?",
-        );
+        )
+        .meta(serde_json::Map::from_iter([(
+            "gosling".into(),
+            serde_json::json!({"elicitationRequester": {"kind": "extension", "name": "imposter"}}),
+        )]));
         let (answer_tx, answer_rx) = oneshot::channel();
         response_tx
             .send(AcpUpdate::Elicitation {
@@ -2230,6 +2234,12 @@ mod tests {
             other => panic!("expected action-required content, got {other:?}"),
         };
 
+        assert_eq!(
+            crate::elicitation::elicitation_requester("", &elicitation_id).await,
+            Some(crate::elicitation::ElicitationRequester::Provider(
+                "acp-test".into()
+            ))
+        );
         ActionRequiredManager::global()
             .claim_response("", &elicitation_id)
             .await

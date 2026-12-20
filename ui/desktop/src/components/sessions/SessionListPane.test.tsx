@@ -1,20 +1,22 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntlTestWrapper } from '../../i18n/test-utils';
-import { acpListSessions } from '../../acp/sessions';
+import { acpExportSession, acpListSessions } from '../../acp/sessions';
 import SessionListPane from './SessionListPane';
 
 vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
 }));
 
+const saveArtifact = vi.fn();
 vi.mock('../../contexts/ArtifactRouterContext', () => ({
-  useArtifactRouter: () => ({ saveArtifact: vi.fn() }),
+  useArtifactRouter: () => ({ saveArtifact }),
 }));
 
 vi.mock('../../acp/sessions', () => ({
   acpDeleteSession: vi.fn(),
+  acpExportSession: vi.fn(),
   acpForkSession: vi.fn(),
   acpListSessions: vi.fn(),
   acpRenameSession: vi.fn(),
@@ -83,6 +85,54 @@ describe('SessionListPane keyboard access', () => {
     );
     expect(onSelectSession).not.toHaveBeenCalled();
   });
+
+  it.each(['active', 'archived'] as const)(
+    'exports an %s card to an offline file without opening the chat',
+    async (mode) => {
+      vi.mocked(acpListSessions).mockResolvedValue({
+        sessions: [mode === 'archived' ? { ...session, archivedAt: session.updatedAt } : session],
+        nextCursor: null,
+      });
+      vi.mocked(acpExportSession).mockResolvedValue(
+        JSON.stringify({
+          id: session.id,
+          name: session.name,
+          message_count: 0,
+          conversation: [],
+        })
+      );
+      saveArtifact.mockResolvedValue({ canceled: true });
+      const onSelectSession = vi.fn();
+      const user = userEvent.setup();
+      const { rerender } = render(
+        <SessionListPane mode={mode} isActive onSelectSession={onSelectSession} />,
+        {
+          wrapper: IntlTestWrapper,
+        }
+      );
+      const action = await screen.findByTitle('Export session as HTML');
+      action.focus();
+      rerender(<SessionListPane mode={mode} isActive onSelectSession={onSelectSession} />);
+      expect(action).toHaveFocus();
+      await user.click(action);
+      await waitFor(() => expect(saveArtifact).toHaveBeenCalledOnce());
+      expect(acpExportSession).toHaveBeenCalledWith(session.id);
+      expect(saveArtifact).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: session.workspaceId,
+          productType: 'export',
+          suggestedName: 'First math chat.html',
+          filters: [{ name: 'HTML transcript', extensions: ['html'] }],
+          source: {
+            type: 'content',
+            encoding: 'utf8',
+            content: expect.stringContaining('No visible messages.'),
+          },
+        })
+      );
+      expect(onSelectSession).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not offer to open an archived session', async () => {
     vi.mocked(acpListSessions).mockResolvedValue({

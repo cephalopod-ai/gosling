@@ -629,7 +629,10 @@ impl GoslingAcpAgent {
         let mut meta = info.meta.take().unwrap_or_default();
         meta.insert(
             "gosling".to_string(),
-            serde_json::json!({ "resumeIntegrity": resume_integrity }),
+            serde_json::json!({
+                "resumeIntegrity": resume_integrity,
+                "activeRunId": self.prompt_run_shutdown.active_id(session_id),
+            }),
         );
         info.meta = Some(meta);
 

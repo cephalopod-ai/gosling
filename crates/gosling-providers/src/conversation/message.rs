@@ -718,6 +718,10 @@ pub struct MessageMetadata {
     /// guard, so clients report that stop distinctly from a finished turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_limit: Option<TurnLimit>,
+    /// The provider explicitly stopped at its output limit. A final stream
+    /// event can carry this signal without repeating the answer text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_token_limit_reached: bool,
     /// Saved while the reply was still streaming. The final save of a reply
     /// clears it, so a stored message that keeps it was cut off (process
     /// stopped, client gone, or cancelled) and may be missing its end.
@@ -736,6 +740,7 @@ impl Default for MessageMetadata {
             imported_untrusted: false,
             terminal_error: None,
             turn_limit: None,
+            output_token_limit_reached: false,
             incomplete: false,
         }
     }
@@ -1119,6 +1124,11 @@ impl Message {
 
     pub fn with_steer(mut self) -> Self {
         self.metadata.steer = true;
+        self
+    }
+
+    pub fn with_output_token_limit(mut self) -> Self {
+        self.metadata.output_token_limit_reached = true;
         self
     }
 

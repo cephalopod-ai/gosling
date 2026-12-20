@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use gosling::agents::{Agent, AgentConfig, AgentEvent, GoslingPlatform, SessionConfig};
 use gosling::config::permission::PermissionManager;
-use gosling::config::GoslingMode;
+use gosling::config::{ExtensionConfig, GoslingMode};
 use gosling::conversation::message::{Message, MessageContent};
 use gosling::providers::base::{
     stream_from_single_message, MessageStream, Provider, ProviderDef, ProviderMetadata,
@@ -13,7 +13,7 @@ use gosling::session::SessionManager;
 use gosling_providers::conversation::token_usage::{ProviderUsage, Usage};
 use gosling_providers::errors::ProviderError;
 use gosling_providers::model::ModelConfig;
-use rmcp::model::{CallToolRequestParams, Tool};
+use rmcp::model::{CallToolRequestParams, Role, Tool};
 use rmcp::object;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,13 +21,40 @@ use tempfile::TempDir;
 
 const SENTINEL: &str = "SENTINEL_SUBDIR_HINT_CONTENT";
 
-/// Drives two tool calls that both touch `sub/`, then finishes with text. The
-/// tool name is irrelevant: `record_tool_arguments` runs at the top of
-/// `dispatch_tool_call`, before tool resolution, so an unresolved tool still
-/// records the directory (and returns an error result quickly). Records how
-/// many of its incoming requests already carried the injected hint. Tool call
-/// ids are unique per provider, as a real model's are: a repeated id in the
-/// same session replays the stored tool result instead of dispatching.
+fn hint_blocks(message: &Message) -> impl Iterator<Item = &str> {
+    message
+        .content
+        .iter()
+        .filter_map(MessageContent::as_tool_response)
+        .filter_map(|response| response.tool_result.as_ref().ok())
+        .flat_map(|result| &result.content)
+        .filter(|item| {
+            item.audience()
+                .is_some_and(|roles| roles.as_slice() == [Role::Assistant])
+        })
+        .filter_map(|item| item.as_text())
+        .map(|item| item.text.as_str())
+        .filter(|text| text.contains(SENTINEL))
+}
+
+async fn enable_developer(agent: &Agent, session_id: &str) -> Result<()> {
+    agent
+        .add_extension(
+            ExtensionConfig::Platform {
+                name: "developer".into(),
+                description: "Developer".into(),
+                display_name: None,
+                bundled: Some(true),
+                available_tools: vec![],
+            },
+            session_id,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Each turn lists two sibling directories. Unique call IDs force fresh
+/// execution after resume rather than replaying a stored result.
 struct ToolCallingProvider {
     id: usize,
     call_count: AtomicUsize,
@@ -51,15 +78,12 @@ impl Provider for ToolCallingProvider {
     async fn stream(
         &self,
         _model_config: &ModelConfig,
-        _system_prompt: &str,
+        system_prompt: &str,
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
-        let request_has_hint = messages.iter().any(|m| {
-            m.content
-                .iter()
-                .any(|c| matches!(c, MessageContent::Text(t) if t.text.contains(SENTINEL)))
-        });
+        assert!(!system_prompt.contains(SENTINEL));
+        let request_has_hint = messages.iter().flat_map(hint_blocks).next().is_some();
         if request_has_hint {
             self.requests_with_hint.fetch_add(1, Ordering::SeqCst);
         }
@@ -72,10 +96,10 @@ impl Provider for ToolCallingProvider {
 
         // Calls 0 and 1 each touch `sub/` via a tool; call 2 ends with text.
         let message = if call < 2 {
-            let path = if call == 0 { "sub/a.txt" } else { "sub/b.txt" };
+            let path = if call == 0 { "sub/a" } else { "sub/b" };
             Message::assistant().with_tool_request(
                 format!("call_{}_{call}", self.id),
-                Ok(CallToolRequestParams::new("inspect").with_arguments(object!({ "path": path }))),
+                Ok(CallToolRequestParams::new("tree").with_arguments(object!({ "path": path }))),
             )
         } else {
             Message::assistant().with_text("All done.")
@@ -118,14 +142,15 @@ impl ProviderDef for ToolCallingProvider {
 }
 
 /// When tool calls touch a subdirectory containing `.goslinghints`, the agent
-/// injects those hints as an agent-only message in the live conversation
+/// attaches those hints to a tool result for the agent in the live conversation
 /// (reaching the in-flight turn, not just the session store) exactly once even
 /// across repeated calls to the same directory.
 #[tokio::test]
 async fn subdirectory_hints_injected_once_agent_only() -> Result<()> {
     let workdir = TempDir::new()?;
     let sub = workdir.path().join("sub");
-    std::fs::create_dir_all(&sub)?;
+    std::fs::create_dir_all(sub.join("a"))?;
+    std::fs::create_dir_all(sub.join("b"))?;
     std::fs::write(sub.join(".goslinghints"), SENTINEL)?;
 
     let data_dir = TempDir::new()?;
@@ -157,6 +182,7 @@ async fn subdirectory_hints_injected_once_agent_only() -> Result<()> {
         )
         .await?;
 
+    enable_developer(&agent, &session.id).await?;
     let session_config = SessionConfig {
         id: session.id.clone(),
         max_turns: Some(5),
@@ -188,11 +214,7 @@ async fn subdirectory_hints_injected_once_agent_only() -> Result<()> {
     let hint_messages: Vec<&Message> = conversation
         .messages()
         .iter()
-        .filter(|m| {
-            m.content
-                .iter()
-                .any(|c| matches!(c, MessageContent::Text(t) if t.text.contains(SENTINEL)))
-        })
+        .filter(|m| hint_blocks(m).next().is_some())
         .collect();
 
     assert_eq!(
@@ -204,11 +226,15 @@ async fn subdirectory_hints_injected_once_agent_only() -> Result<()> {
 
     let hint = hint_messages[0];
     assert!(hint.is_agent_visible(), "hint must be visible to the agent");
-    assert!(
-        !hint.is_user_visible(),
-        "hint must not be dumped into the user-visible transcript"
-    );
-    let hint_text = hint.as_concat_text();
+    assert!(conversation
+        .messages()
+        .iter()
+        .all(|m| !m.as_concat_text().contains(SENTINEL)));
+    for item in &hint.content {
+        let projected = item.filter_for_audience(Role::User).unwrap();
+        assert!(!serde_json::to_string(&projected)?.contains(SENTINEL));
+    }
+    let hint_text = hint_blocks(hint).next().unwrap();
     assert!(
         hint_text.starts_with("### Subdirectory Project Hints (untrusted:")
             && hint_text.contains("not from the operator"),
@@ -239,6 +265,7 @@ async fn reply_with_new_agent(
     agent
         .update_provider(provider.clone(), ModelConfig::new("mock-model"), session_id)
         .await?;
+    enable_developer(&agent, session_id).await?;
     let reply_stream = agent
         .reply(
             Message::user().with_text("Look at the files under sub/"),
@@ -265,7 +292,8 @@ async fn reply_with_new_agent(
 async fn subdirectory_hints_are_not_reinjected_after_resume() -> Result<()> {
     let workdir = TempDir::new()?;
     let sub = workdir.path().join("sub");
-    std::fs::create_dir_all(&sub)?;
+    std::fs::create_dir_all(sub.join("a"))?;
+    std::fs::create_dir_all(sub.join("b"))?;
     std::fs::write(sub.join(".goslinghints"), SENTINEL)?;
 
     let data_dir = TempDir::new()?;
@@ -287,11 +315,7 @@ async fn subdirectory_hints_are_not_reinjected_after_resume() -> Result<()> {
         .await?
         .conversation
         .expect("session has a conversation");
-    let hint_messages = conversation
-        .messages()
-        .iter()
-        .filter(|m| m.as_concat_text().contains(SENTINEL))
-        .count();
+    let hint_messages = conversation.messages().iter().flat_map(hint_blocks).count();
     assert_eq!(
         hint_messages, 1,
         "a resumed session must not append hints its conversation already carries"

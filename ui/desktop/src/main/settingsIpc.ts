@@ -7,6 +7,7 @@ import { dialog } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getGitRepoRoot, isPathGitIgnored } from './gitIpc';
+import { searchMcpRegistry } from './mcpRegistry';
 import { withProcessFileLock } from '../utils/processFileLock';
 import type { RendererDirectoryGrantRegistry } from '../utils/rendererDirectoryGrants';
 import {
@@ -91,6 +92,7 @@ export const SETTINGS_IPC_CHANNELS = [
   desktopCommandChannels.getResearchLibraryPath,
   desktopCommandChannels.chooseResearchLibraryPath,
   desktopCommandChannels.listResearchLibraryFiles,
+  desktopCommandChannels.searchMcpRegistry,
   desktopCommandChannels.importResearchLibraryFiles,
 ] as const;
 
@@ -210,6 +212,12 @@ export function registerSettingsIpcHandlers(
   targetIpcMain.handle(desktopCommandChannels.listResearchLibraryFiles, async (event) => {
     const libraryPath = await ensureResearchLibrary(event.sender.id);
     return listResearchLibraryFiles(libraryPath, getSettings().outputFileExtensions);
+  });
+  targetIpcMain.handle(desktopCommandChannels.searchMcpRegistry, (event, query: unknown) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('MCP Registry search is available in the desktop window.');
+    }
+    return searchMcpRegistry(query);
   });
   // The picker is filtered to the extensions the listing shows, so an imported
   // document is never copied in only to stay invisible in the Library tab.

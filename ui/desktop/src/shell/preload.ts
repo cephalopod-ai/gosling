@@ -46,19 +46,25 @@ function invoke<T extends keyof ShellIpcRequestMap>(
   );
 }
 
+function subscribe<T extends keyof ShellIpcEventMap>(
+  channel: T,
+  listener: (payload: ShellIpcEventMap[T]) => void
+) {
+  const wrapped = (_event: IpcRendererEvent, payload: ShellIpcEventMap[T]) => listener(payload);
+  ipcRenderer.on(channel, wrapped);
+  // removeListener returns ipcRenderer itself, which must stay in the preload world.
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped);
+  };
+}
+
 export const goslingShellAPI: GoslingShellAPI = Object.freeze({
   runtime: Object.freeze({
     read: () => invoke(shellIpcChannels.runtimeRead, undefined),
     retry: (request: ShellGenerationRequest) => invoke(shellIpcChannels.runtimeRetry, request),
     stop: (request: ShellGenerationRequest) => invoke(shellIpcChannels.runtimeStop, request),
-    onChanged: (listener: (state: ShellRuntimeSnapshot) => void) => {
-      const wrapped = (
-        _event: IpcRendererEvent,
-        state: ShellIpcEventMap[typeof shellIpcChannels.runtimeChanged]
-      ) => listener(state);
-      ipcRenderer.on(shellIpcChannels.runtimeChanged, wrapped);
-      return () => ipcRenderer.removeListener(shellIpcChannels.runtimeChanged, wrapped);
-    },
+    onChanged: (listener: (state: ShellRuntimeSnapshot) => void) =>
+      subscribe(shellIpcChannels.runtimeChanged, listener),
   }),
   directory: Object.freeze({
     select: (request: ShellDirectorySelectRequest) =>
@@ -77,14 +83,8 @@ export const goslingShellAPI: GoslingShellAPI = Object.freeze({
     readArtifacts: (request: ShellSessionResumeRequest) =>
       invoke(shellIpcChannels.sessionArtifactsRead, request),
     detach: (request: ShellGenerationRequest) => invoke(shellIpcChannels.sessionDetach, request),
-    onUpdated: (listener: (update: ShellSessionUpdate) => void) => {
-      const wrapped = (
-        _event: IpcRendererEvent,
-        update: ShellIpcEventMap[typeof shellIpcChannels.sessionUpdated]
-      ) => listener(update);
-      ipcRenderer.on(shellIpcChannels.sessionUpdated, wrapped);
-      return () => ipcRenderer.removeListener(shellIpcChannels.sessionUpdated, wrapped);
-    },
+    onUpdated: (listener: (update: ShellSessionUpdate) => void) =>
+      subscribe(shellIpcChannels.sessionUpdated, listener),
   }),
   library: Object.freeze({
     list: (request: ShellSessionResumeRequest) =>
@@ -117,28 +117,14 @@ export const goslingShellAPI: GoslingShellAPI = Object.freeze({
       invoke(shellIpcChannels.permissionRespond, request),
     onRequested: (
       listener: (interaction: Extract<ShellInteraction, { kind: 'permission' }>) => void
-    ) => {
-      const wrapped = (
-        _event: IpcRendererEvent,
-        interaction: ShellIpcEventMap[typeof shellIpcChannels.permissionRequested]
-      ) => listener(interaction);
-      ipcRenderer.on(shellIpcChannels.permissionRequested, wrapped);
-      return () => ipcRenderer.removeListener(shellIpcChannels.permissionRequested, wrapped);
-    },
+    ) => subscribe(shellIpcChannels.permissionRequested, listener),
   }),
   elicitation: Object.freeze({
     respond: (request: ShellElicitationRespondRequest) =>
       invoke(shellIpcChannels.elicitationRespond, request),
     onRequested: (
       listener: (interaction: Extract<ShellInteraction, { kind: 'elicitation' }>) => void
-    ) => {
-      const wrapped = (
-        _event: IpcRendererEvent,
-        interaction: ShellIpcEventMap[typeof shellIpcChannels.elicitationRequested]
-      ) => listener(interaction);
-      ipcRenderer.on(shellIpcChannels.elicitationRequested, wrapped);
-      return () => ipcRenderer.removeListener(shellIpcChannels.elicitationRequested, wrapped);
-    },
+    ) => subscribe(shellIpcChannels.elicitationRequested, listener),
   }),
   domain: Object.freeze({
     snapshot: (request: ShellDomainSnapshotRequest) =>
@@ -148,14 +134,7 @@ export const goslingShellAPI: GoslingShellAPI = Object.freeze({
       invoke(shellIpcChannels.confirmationRespond, request),
     onConfirmationRequested: (
       listener: (interaction: Extract<ShellInteraction, { kind: 'confirm' }>) => void
-    ) => {
-      const wrapped = (
-        _event: IpcRendererEvent,
-        interaction: ShellIpcEventMap[typeof shellIpcChannels.confirmationRequested]
-      ) => listener(interaction);
-      ipcRenderer.on(shellIpcChannels.confirmationRequested, wrapped);
-      return () => ipcRenderer.removeListener(shellIpcChannels.confirmationRequested, wrapped);
-    },
+    ) => subscribe(shellIpcChannels.confirmationRequested, listener),
   }),
   diagnostics: Object.freeze({
     save: (request: ShellDiagnosticsSaveRequest) =>

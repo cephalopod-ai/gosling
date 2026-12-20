@@ -1,3 +1,4 @@
+use crate::session::session_manager::SessionTurnLease;
 use crate::{
     agents::{subagent_task_config::TaskConfig, Agent, AgentConfig, AgentEvent, SessionConfig},
     conversation::{
@@ -16,11 +17,43 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 pub type OnMessageCallback = Arc<dyn Fn(&Message) + Send + Sync>;
+
+// A parent can have multiple extension clients and each session has its own
+// agent. They all consume the same process resources.
+static ACTIVE_SUBAGENTS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct SubagentSlot(());
+
+impl SubagentSlot {
+    pub(crate) fn reserve() -> Result<Self, String> {
+        let limit = crate::config::Config::global()
+            .get_param::<usize>("GOSLING_MAX_CONCURRENT_SUBAGENTS")
+            .unwrap_or(5);
+        if limit == 0 {
+            return Err("Delegation is disabled by GOSLING_MAX_CONCURRENT_SUBAGENTS=0.".into());
+        }
+        ACTIVE_SUBAGENTS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < limit).then(|| active + 1)
+            })
+            .map(|_| Self(()))
+            .map_err(|_| format!(
+                "Subagent limit reached (GOSLING_MAX_CONCURRENT_SUBAGENTS={limit}). Wait for a task to finish before delegating."
+            ))
+    }
+}
+
+impl Drop for SubagentSlot {
+    fn drop(&mut self) {
+        ACTIVE_SUBAGENTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Serialize)]
 pub struct SubagentPromptContext {
@@ -43,6 +76,8 @@ pub struct SubagentTask {
 }
 
 pub struct SubagentRunParams {
+    pub slot: SubagentSlot,
+    pub lease: Arc<SessionTurnLease>,
     pub config: AgentConfig,
     pub task: SubagentTask,
     pub task_config: TaskConfig,
@@ -167,16 +202,26 @@ pub const SUBAGENT_TOOL_REQUEST_TYPE: &str = "subagent_tool_request";
 // drops the run future. Normal and error returns await teardown.
 async fn run_with_shutdown<T>(
     agent: Arc<Agent>,
+    slot: SubagentSlot,
+    lease: Arc<SessionTurnLease>,
     run: impl Future<Output = Result<T>>,
 ) -> Result<T> {
     let (finished, waiter) = tokio::sync::oneshot::channel::<()>();
+    let run_lease = lease.clone();
     let shutdown = tokio::spawn(async move {
+        let _slot = slot;
         let _ = waiter.await;
         agent.shutdown().await;
+        // An immediate follow-up should not race a detached lease release.
+        if let Ok(lease) = Arc::try_unwrap(lease) {
+            lease.release().await?;
+        }
+        Ok::<_, anyhow::Error>(())
     });
-    let result = run.await;
+    let result = run_lease.scope(run).await;
+    drop(run_lease);
     drop(finished);
-    shutdown.await?;
+    shutdown.await??;
     result
 }
 
@@ -214,18 +259,21 @@ pub(super) async fn unattended_input_error(session_id: &str, message: &Message) 
 
 fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
     let agent = Arc::new(Agent::with_config(params.config.clone()));
-    Box::pin(run_with_shutdown(agent.clone(), async move {
-        let SubagentRunParams {
-            task,
-            task_config,
-            session_id,
-            cancellation_token,
-            on_message,
-            notification_tx,
-            parent_tool_request_id,
-            ..
-        } = params;
-
+    let shutdown_agent = agent.clone();
+    let SubagentRunParams {
+        lease,
+        slot,
+        task,
+        task_config,
+        session_id,
+        cancellation_token,
+        on_message,
+        notification_tx,
+        parent_tool_request_id,
+        ..
+    } = params;
+    let run_lease = lease.clone();
+    let run = async move {
         let system_instructions = task.instructions.clone().unwrap_or_default();
         let user_task = task.prompt.clone().unwrap_or_else(|| "Begin.".to_string());
 
@@ -273,7 +321,12 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
         let mut stream =
             crate::session_context::with_session_id(Some(session_id.to_string()), async {
                 agent
-                    .reply(user_message, session_config, cancellation_token)
+                    .reply_with_turn_lease(
+                        user_message,
+                        session_config,
+                        cancellation_token,
+                        Some(run_lease),
+                    )
                     .await
             })
             .await
@@ -348,7 +401,8 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
         }
 
         Ok((conversation, None, failed_extensions))
-    }))
+    };
+    Box::pin(run_with_shutdown(shutdown_agent, slot, lease, run))
 }
 
 /// A provider failure that ended the reply is rendered as assistant text for interactive users;
@@ -358,6 +412,8 @@ fn terminal_failure(conversation: &Conversation) -> Option<String> {
         .messages()
         .iter()
         .rev()
+        // HistoryReplaced can carry an older, failed assignment on resume.
+        .take_while(|message| message.role != rmcp::model::Role::User)
         .find_map(|message| message.metadata.terminal_error.clone())
 }
 
@@ -490,7 +546,7 @@ mod tests {
     async fn unattended_elicitation_cancels_the_session_request() {
         use crate::action_required_manager::{ActionRequiredManager, ElicitationOutcome};
         let manager = ActionRequiredManager::global();
-        let pending = manager.open_pending("child".into());
+        let pending = manager.open_pending("child".into(), None);
         let message = Message::assistant().with_content(
             MessageContent::action_required_elicitation(pending.id(), "Choose".into(), json!({})),
         );
@@ -507,6 +563,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn delegate_shutdown_drains_live_extensions_on_error_and_abort() {
         use crate::agents::{Agent, AgentConfig, ExtensionConfig, GoslingPlatform};
         use crate::config::{permission::PermissionManager, GoslingMode};
@@ -525,7 +582,7 @@ mod tests {
             .await
             .unwrap();
         let agent = Arc::new(Agent::with_config(AgentConfig::new(
-            sessions,
+            sessions.clone(),
             PermissionManager::instance(),
             GoslingMode::Auto,
             true,
@@ -547,12 +604,24 @@ mod tests {
                 .unwrap();
             let extensions = &agent.extension_manager;
             assert!(extensions.is_extension_enabled("developer").await);
+            let slot = super::SubagentSlot::reserve().unwrap();
+            let lease = Arc::new(
+                sessions
+                    .acquire_session_turn_lease(&session.id, None)
+                    .await
+                    .unwrap(),
+            );
             if abort {
                 let (ready, started) = tokio::sync::oneshot::channel();
-                let run = tokio::spawn(super::run_with_shutdown(agent.clone(), async move {
-                    ready.send(()).unwrap();
-                    std::future::pending::<anyhow::Result<()>>().await
-                }));
+                let run = tokio::spawn(super::run_with_shutdown(
+                    agent.clone(),
+                    slot,
+                    lease,
+                    async move {
+                        ready.send(()).unwrap();
+                        std::future::pending::<anyhow::Result<()>>().await
+                    },
+                ));
                 started.await.unwrap();
                 run.abort();
                 assert!(run.await.unwrap_err().is_cancelled());
@@ -564,10 +633,11 @@ mod tests {
                 .await
                 .unwrap();
             } else {
-                let result: anyhow::Result<()> = super::run_with_shutdown(agent.clone(), async {
-                    anyhow::bail!("delegate failed")
-                })
-                .await;
+                let result: anyhow::Result<()> =
+                    super::run_with_shutdown(agent.clone(), slot, lease, async {
+                        anyhow::bail!("delegate failed")
+                    })
+                    .await;
                 assert_eq!(result.unwrap_err().to_string(), "delegate failed");
             }
             assert!(!extensions.is_extension_enabled("developer").await);
@@ -738,6 +808,10 @@ mod tests {
     #[test]
     fn completed_and_recovered_subagent_runs_are_not_failures() {
         let conversation = crate::conversation::Conversation::new_unvalidated(vec![
+            Message::user().with_text("earlier attempt"),
+            Message::assistant()
+                .with_text("failed")
+                .with_terminal_error("earlier failure"),
             Message::user().with_text("research"),
             Message::assistant().with_text(
                 "Request failed: blip\n\nContinuing with the tool results already collected.",

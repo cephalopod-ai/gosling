@@ -247,7 +247,8 @@ describe('shell preload surface', () => {
     expect(channel).toBe(shellIpcChannels.runtimeChanged);
     wrapped({}, state);
     expect(listener).toHaveBeenCalledWith(state);
-    dispose();
+    electron.removeListener.mockReturnValueOnce(electron);
+    expect(dispose()).toBeUndefined();
     expect(electron.removeListener).toHaveBeenCalledWith(shellIpcChannels.runtimeChanged, wrapped);
   });
 

@@ -4,14 +4,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { IntlTestWrapper } from '../i18n/test-utils';
 import type { Message, MessageContent } from '../types/message';
 import ProgressiveMessageList from './ProgressiveMessageList';
+import { messageWindow, MESSAGE_PAGE_SIZE } from './conversation/messageWindow';
 
 vi.mock('./GoslingMessage', () => ({
-  default: ({ message }: { message: Message }) => {
+  default: ({ message, isStreaming }: { message: Message; isStreaming: boolean }) => {
     const content = message.content.find(
       (candidate) => candidate.type === 'toolRequest' || candidate.type === 'text'
     );
     return (
-      <div>
+      <div data-streaming={String(isStreaming)}>
         {content?.type === 'toolRequest'
           ? content.id
           : content?.type === 'text'
@@ -81,28 +82,85 @@ describe('ProgressiveMessageList tool activity', () => {
     expect(container.querySelector('[data-thread-turn-index="1"]')).toBeNull();
   });
 
-  it('renders every message immediately when thread navigation requests it', () => {
-    render(
+  it('keeps the latest page live, jumps by original index and bounds the DOM after Find', () => {
+    const messages = Array.from({ length: 301 }, (_, index) =>
+      message('user', [{ type: 'text', text: `turn ${index}` }], `id-${index}`)
+    );
+    messages.push(message('assistant', [{ type: 'text', text: 'Streaming' }], 'live'));
+    const list = (page: ReturnType<typeof messageWindow>, search = false) => (
       <ProgressiveMessageList
-        messages={[
-          message('user', [{ type: 'text', text: 'First prompt' }], 'user-one'),
-          message('assistant', [{ type: 'text', text: 'First answer' }], 'assistant-one'),
-          message('user', [{ type: 'text', text: 'Second prompt' }], 'user-two'),
-        ]}
+        messages={messages}
         chat={{ sessionId: 'session-one' }}
         isUserMessage={(candidate) => candidate.role === 'user'}
-        batchSize={1}
-        batchDelay={60_000}
-        showLoadingThreshold={1}
-        forceRenderAll
-      />,
-      { wrapper: IntlTestWrapper }
+        threadTurnAttribute="data-thread-turn-index"
+        page={page}
+        forceRenderAll={search}
+        isStreamingMessage
+      />
     );
+    const latest = messageWindow(messages, null);
+    const { container, rerender } = render(list(latest), { wrapper: IntlTestWrapper });
+    expect(screen.getAllByTestId('message-container')).toHaveLength(MESSAGE_PAGE_SIZE);
+    expect(screen.getByText('Streaming')).toHaveAttribute('data-streaming', 'true');
+    expect(screen.queryByText('turn 0')).toBeNull();
+    expect(latest.newer).toBeNull();
+    const earlier = messageWindow(messages, latest.older);
+    rerender(list(earlier));
+    expect(screen.queryByText('Streaming')).toBeNull();
+    expect(earlier.newer).toEqual(messages[latest.start]);
+    const middle = messageWindow(messages, messages[101]);
+    rerender(list(middle));
+    expect(container.querySelector('[data-thread-turn-index="101"]')).toHaveTextContent('turn 101');
+    rerender(list(middle, true));
+    expect(screen.getByText('turn 0')).toBeVisible();
+    expect(screen.getByText('Streaming')).toBeVisible();
+    rerender(list(middle));
+    expect(screen.queryByText('turn 0')).toBeNull();
+    expect(screen.getAllByTestId('message-container')).toHaveLength(MESSAGE_PAGE_SIZE);
+    const first = messageWindow(messages, 'start');
+    rerender(list(first));
+    expect(first.older).toBeNull();
+    expect(screen.getByText('turn 0')).toBeVisible();
+    const prepended = [message('user', [{ type: 'text', text: 'Older' }], 'older'), ...messages];
+    expect(messageWindow(prepended, messages[101]).start).toBe(102);
+    expect(messageWindow(prepended, 'start').start).toBe(0);
+  });
 
-    expect(screen.getByText('First prompt')).toBeInTheDocument();
-    expect(screen.getByText('First answer')).toBeInTheDocument();
-    expect(screen.getByText('Second prompt')).toBeInTheDocument();
-    expect(screen.queryByText(/Loading messages/)).not.toBeInTheDocument();
+  it('keeps pending approvals reachable and groups tool runs that cross a page edge', () => {
+    const messages = [
+      message('assistant', [toolRequest('pending')], 'request'),
+      message(
+        'assistant',
+        [
+          {
+            type: 'toolConfirmationRequest',
+            id: 'pending',
+            arguments: {},
+            toolName: 'developer__shell',
+          },
+        ],
+        'confirmation'
+      ),
+      ...Array.from({ length: MESSAGE_PAGE_SIZE + 5 }, (_, index) =>
+        message('assistant', [toolRequest(`call-${index}`)], `call-${index}`)
+      ),
+      ...Array.from({ length: 150 }, (_, index) =>
+        message('user', [toolResponse(`call-${index}`)], `answer-${index}`)
+      ),
+    ];
+    const list = (items: Message[]) => (
+      <ProgressiveMessageList
+        messages={items}
+        chat={{ sessionId: 'session-one' }}
+        isUserMessage={(candidate) => candidate.role === 'user'}
+      />
+    );
+    const { rerender } = render(list(messages), { wrapper: IntlTestWrapper });
+    expect(screen.getByText('pending')).toBeVisible();
+    expect(screen.getByRole('button', { name: `Activity (${MESSAGE_PAGE_SIZE})` })).toBeVisible();
+    rerender(list([...messages, message('user', [toolResponse('pending')], 'answered')]));
+    expect(screen.queryByText('pending')).toBeNull();
+    expect(screen.queryAllByTestId('message-container')).toHaveLength(0);
   });
 
   it('collapses a run of tool activity without hiding adjacent prose', async () => {

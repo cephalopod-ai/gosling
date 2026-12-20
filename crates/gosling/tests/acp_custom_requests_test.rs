@@ -963,6 +963,160 @@ fn test_recall_brief_requires_selected_enrollment_and_mcp_permission() {
 
 #[test]
 #[serial]
+#[cfg(unix)]
+fn test_mcp_connection_starts_stdio_with_draft_fields_and_hides_untrusted_diagnostics() {
+    use serde_json::json;
+    let _guard = env_lock::lock_env([("EXTENSIONS", None::<&str>)]);
+    write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
+    run_test(async move {
+        let openai = OpenAiFixture::new(vec![], Arc::new(IgnoreSessionId)).await;
+        let conn = AcpServerConnection::new(TestConnectionConfig::default(), openai).await;
+        let script = r#"read -r request
+test "$DRAFT_TOKEN" = "draft-secret" || exit 2
+id=$(printf '%s' "$request" | sed 's/.*"id":\([0-9]*\).*/\1/')
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"draft","version":"1"}}}\n' "$id"
+cat >/dev/null"#;
+        let draft = |script: &str| {
+            json!({
+                "source":{"type":"config","extension":{
+                    "type":"mcp","envKeys":["DRAFT_TOKEN"],"timeout":5,
+                    "server":{"type":"stdio","name":"stdio-draft","command":"sh","args":["-c",script],"env":[]}
+                }},
+                "secretUpdates":[{"key":"DRAFT_TOKEN","value":"draft-secret"}]
+            })
+        };
+        let method = "_gosling/unstable/config/extensions/test";
+        let result = send_custom(conn.cx(), method, draft(script)).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"status":"connected","protocolVersion":"2025-03-26"})
+        );
+        for command in [
+            r#"echo "$DRAFT_TOKEN" >&2; exit 1"#,
+            &script.replace("2025-03-26", "draft-secret"),
+        ] {
+            let result = send_custom(conn.cx(), method, draft(command))
+                .await
+                .unwrap();
+            assert_eq!(result, json!({"status":"failed"}));
+        }
+    });
+}
+
+#[test]
+#[serial]
+fn test_mcp_connection_drafts_do_not_mutate_settings_or_credentials() {
+    use serde_json::json;
+    use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+    let _guard = env_lock::lock_env([("EXTENSIONS", None::<&str>)]);
+    write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
+    run_test(async move {
+        let openai = OpenAiFixture::new(vec![], Arc::new(IgnoreSessionId)).await;
+        let conn = AcpServerConnection::new(TestConnectionConfig::default(), openai).await;
+        let mcp = McpFixture::new(Arc::new(IgnoreSessionId)).await;
+        let test = "_gosling/unstable/config/extensions/test";
+        let name = "unpublished-probe";
+        let server = |url: &str| {
+            json!({
+                "type":"mcp","envKeys":["DRAFT_TOKEN"],
+                "server":{"type":"http","name":name,"url":url,
+                    "headers":[{"name":"X-Draft","value":"${DRAFT_TOKEN}"}]}
+            })
+        };
+        let draft = |url: &str| {
+            json!({
+                "source":{"type":"config","extension":server(url)},
+                "secretUpdates":[{"key":"DRAFT_TOKEN","value":"new-private-value"}]
+            })
+        };
+        let result = send_custom(conn.cx(), test, draft(&mcp.url)).await.unwrap();
+        assert_eq!(result["status"], "connected", "{result}");
+        assert!(result["protocolVersion"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty()));
+        assert_eq!(mcp.list_tools_call_count(), 0);
+        let status = MockServer::start().await;
+        Mock::given(matchers::header("X-Draft", "new-private-value"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("WWW-Authenticate", "Bearer")
+                    .set_body_string("new-private-value"),
+            )
+            .mount(&status)
+            .await;
+        let result = send_custom(conn.cx(), test, draft(&status.uri()))
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"status":"signInRequired"}));
+        let saved = send_custom(
+            conn.cx(),
+            "_gosling/unstable/config/extensions/list",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert!(!saved.to_string().contains(name));
+        let config = gosling::config::Config::new(
+            conn.data_root()
+                .join(gosling::config::base::CONFIG_YAML_NAME),
+            "gosling-acp-test",
+        )
+        .unwrap();
+        let field = gosling::config::extensions::extension_secret_key(name, "DRAFT_TOKEN");
+        assert!(!config.all_secrets().unwrap().contains_key(&field));
+
+        send_custom(
+            conn.cx(),
+            "_gosling/unstable/config/extensions/add",
+            json!({
+                "extension":server(&mcp.url), "enabled":false,
+                "secretUpdates":[{"key":"DRAFT_TOKEN","value":"old-value"}]
+            }),
+        )
+        .await
+        .unwrap();
+        config.invalidate_secrets_cache();
+        assert_eq!(config.get_secret::<String>(&field).unwrap(), "old-value");
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("outputs");
+        std::fs::create_dir(&output).unwrap();
+        let created = send_custom(
+            conn.cx(),
+            "_gosling/unstable/workspaces/create",
+            json!({"workspace": {
+                "name": "Probe workspace",
+                "workingFolder": root.path(),
+                "productOutputFolders": [{
+                    "id":"outputs", "label":"Outputs", "path":output,
+                    "productTypes":["document"], "isDefault":true, "createIfMissing":false
+                }]
+            }}),
+        )
+        .await
+        .unwrap();
+        let id = created["workspace"]["id"].as_str().unwrap();
+        let result = send_custom(
+            conn.cx(),
+            test,
+            json!({
+                "source":{"type":"workspace","id":id,"name":name},
+                "secretUpdates":[{"key":"DRAFT_TOKEN","value":"changed"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["status"], "connected", "{result}");
+        config.invalidate_secrets_cache();
+        assert_eq!(config.get_secret::<String>(&field).unwrap(), "old-value");
+        assert_eq!(
+            gosling::config::extensions::configured_enabled_state(&config, name),
+            Some(false)
+        );
+    });
+}
+
+#[test]
+#[serial]
 fn test_custom_get_extensions() {
     let config_key = "test-stdio-acp-mutation-flow";
     let _guard = env_lock::lock_env([("EXTENSIONS", None::<&str>)]);
@@ -1640,42 +1794,22 @@ fn test_remove_extension_from_saved_session_without_loading_it() {
 #[test]
 #[serial]
 fn test_extension_changes_preserve_the_active_turn_fence() {
-    struct PendingProvider(Arc<tokio::sync::Notify>);
-
-    #[async_trait::async_trait]
-    impl Provider for PendingProvider {
-        fn get_name(&self) -> &str {
-            "openai"
-        }
-
-        async fn stream(
-            &self,
-            _model_config: &ModelConfig,
-            _system: &str,
-            _messages: &[gosling::conversation::message::Message],
-            _tools: &[rmcp::model::Tool],
-        ) -> Result<MessageStream, ProviderError> {
-            self.0.notify_one();
-            std::future::pending().await
-        }
-
-        async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
-            Ok(vec!["gpt-4o".into()])
-        }
-    }
-
     write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
     run_test(async move {
+        // Adding an extension can rebuild the provider from session settings.
+        // Observe the actual configured endpoint across that transition.
         let started = Arc::new(tokio::sync::Notify::new());
-        let provider = Arc::new(PendingProvider(started.clone()));
-        let provider_factory: AcpProviderFactory = Arc::new(move |_, _, _| {
-            let provider = provider.clone();
-            Box::pin(async move { Ok(provider as Arc<dyn Provider>) })
-        });
-        let openai = OpenAiFixture::new(vec![], Arc::new(IgnoreSessionId)).await;
+        let openai = OpenAiFixture::with_first_request(
+            vec![(
+                "wait".to_string(),
+                include_str!("acp_test_data/openai_basic.txt"),
+            )],
+            Arc::new(IgnoreSessionId),
+            Some((started.clone(), Duration::from_secs(30))),
+        )
+        .await;
         let mut conn = AcpServerConnection::new(
             TestConnectionConfig {
-                provider_factory: Some(provider_factory),
                 current_model: "gpt-4o".into(),
                 ..Default::default()
             },
@@ -1697,7 +1831,7 @@ fn test_extension_changes_preserve_the_active_turn_fence() {
         .unwrap();
         let cx = conn.cx().clone();
         let prompt_id = id.clone();
-        let prompt = tokio::spawn(async move {
+        let mut prompt = tokio::spawn(async move {
             cx.send_request(PromptRequest::new(
                 prompt_id,
                 vec![ContentBlock::Text(TextContent::new("wait"))],
@@ -1705,9 +1839,19 @@ fn test_extension_changes_preserve_the_active_turn_fence() {
             .block_task()
             .await
         });
-        tokio::time::timeout(Duration::from_secs(5), started.notified())
-            .await
-            .unwrap();
+        tokio::select! {
+            _ = started.notified() => {}
+            _ = &mut prompt => panic!("Prompt ended before the test provider started"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("Provider did not start"),
+        }
+        let info = send_custom(
+            conn.cx(),
+            "_gosling/unstable/session/info",
+            serde_json::json!({ "sessionId": id }),
+        )
+        .await
+        .unwrap();
+        assert!(info["session"]["_meta"]["gosling"]["activeRunId"].is_string());
         for (method, body) in [
             (
                 "_gosling/unstable/session/extensions/remove",
@@ -1746,6 +1890,17 @@ fn test_extension_changes_preserve_the_active_turn_fence() {
             .unwrap()
             .unwrap();
         assert_eq!(response.stop_reason, StopReason::Cancelled);
+        let info = send_custom(
+            conn.cx(),
+            "_gosling/unstable/session/info",
+            serde_json::json!({ "sessionId": id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            info["session"]["_meta"]["gosling"].get("activeRunId"),
+            Some(&serde_json::Value::Null)
+        );
         send_custom(
             conn.cx(),
             "_gosling/unstable/session/extensions/remove",
@@ -1903,7 +2058,8 @@ fn test_steer_session_adds_input_to_active_prompt() {
         // steer queued before the turn ends keeps the loop alive (it flips
         // `exit_chat` back to false), so a second provider request fires whose
         // body must now contain the steered text.
-        let openai = OpenAiFixture::new(
+        let started = Arc::new(tokio::sync::Notify::new());
+        let openai = OpenAiFixture::with_first_request(
             vec![
                 (
                     "start work".to_string(),
@@ -1915,6 +2071,7 @@ fn test_steer_session_adds_input_to_active_prompt() {
                 ),
             ],
             Arc::new(IgnoreSessionId),
+            Some((started.clone(), Duration::from_millis(500))),
         )
         .await;
         let mut conn = AcpServerConnection::new(TestConnectionConfig::default(), openai).await;
@@ -1931,6 +2088,13 @@ fn test_steer_session_adds_input_to_active_prompt() {
                 ))
                 .block_task(),
         );
+        // Registration is visible while the turn is still acquiring its lease.
+        // Steering opens only after that setup and the planning checks.
+        tokio::select! {
+            _ = started.notified() => {}
+            _ = &mut prompt => panic!("Prompt ended before the provider received it"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("Provider did not start"),
+        }
         let mut steer_sent = false;
         let mut steer_message_id: Option<String> = None;
         let mut final_response = None;

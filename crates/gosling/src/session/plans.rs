@@ -1253,45 +1253,104 @@ mod tests {
         }
     }
 
+    async fn plan_schema(manager: &SessionManager) -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            r#"
+            SELECT type, name, sql FROM sqlite_master
+            WHERE (name LIKE 'session_plan%' OR name LIKE 'idx_session_plan%')
+              AND sql IS NOT NULL
+            ORDER BY type, name
+            "#,
+        )
+        .fetch_all(manager.storage().pool().await.unwrap())
+        .await
+        .unwrap()
+    }
+
+    async fn drop_plan_source_schema(pool: &sqlx::SqlitePool) {
+        for trigger in [
+            "session_plan_source_session_after_insert",
+            "session_plan_source_after_insert",
+            "session_plan_source_after_delete",
+            "session_plan_source_after_update",
+        ] {
+            sqlx::query(&format!("DROP TRIGGER {trigger}"))
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DROP TABLE session_plan_source_versions")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_v38_store_backfills_revision_tracking_before_compacted_resume() {
+        let (temp_dir, manager, snapshot) = session_with_open_plan().await;
+        let before = revision_awaiting_review(&manager, snapshot).await;
+        let id = &before.plan.session_id;
+        let empty = manager
+            .create_session(
+                temp_dir.path().to_path_buf(),
+                "Empty".into(),
+                SessionType::User,
+                GoslingMode::Chat,
+            )
+            .await
+            .unwrap();
+        let fresh = plan_schema(&manager).await;
+        let pool = manager.storage().pool().await.unwrap();
+        drop_plan_source_schema(pool).await;
+        sqlx::query("UPDATE schema_version SET version = 38")
+            .execute(pool)
+            .await
+            .unwrap();
+        manager.shutdown().await;
+
+        let data_dir = temp_dir.path().join("data");
+        let reopened = SessionManager::new(data_dir.clone());
+        let resumed = reopened
+            .get_session_for_compacted_resume(id, 1)
+            .await
+            .unwrap();
+        assert_eq!(resumed.message_count, 1);
+        assert_eq!(
+            resumed.conversation.unwrap().messages()[0].as_concat_text(),
+            "Design the change"
+        );
+        assert_eq!(plan_schema(&reopened).await, fresh);
+        assert_eq!(
+            reopened.plans().snapshot(id).await.unwrap().unwrap(),
+            before
+        );
+        let initial = reopened.summary_source(&empty.id).await.unwrap();
+        reopened
+            .add_message(&empty.id, &Message::user().with_text("First message"))
+            .await
+            .unwrap();
+        let updated = reopened.summary_source(&empty.id).await.unwrap();
+        assert!(initial != updated);
+        reopened.shutdown().await;
+
+        let restarted = SessionManager::new(data_dir);
+        assert!(restarted.summary_source(&empty.id).await.unwrap() == updated);
+    }
+
     #[tokio::test]
     async fn migration_35_matches_the_fresh_plan_schema() {
         let temp_dir = TempDir::new().unwrap();
         let data_dir = temp_dir.path().join("data");
         let manager = SessionManager::new(data_dir.clone());
-        manager.healthy().await.unwrap();
-        let fresh = {
-            let pool = manager.storage().pool().await.unwrap();
-            sqlx::query_as::<_, (String, String, String)>(
-                r#"
-                SELECT type, name, sql FROM sqlite_master
-                WHERE (name LIKE 'session_plan%' OR name LIKE 'idx_session_plan%')
-                  AND sql IS NOT NULL
-                ORDER BY type, name
-                "#,
-            )
-            .fetch_all(pool)
-            .await
-            .unwrap()
-        };
+        let fresh = plan_schema(&manager).await;
         {
             let pool = manager.storage().pool().await.unwrap();
-            for trigger in [
-                "session_plan_source_session_after_insert",
-                "session_plan_source_after_insert",
-                "session_plan_source_after_delete",
-                "session_plan_source_after_update",
-            ] {
-                sqlx::query(&format!("DROP TRIGGER {trigger}"))
-                    .execute(pool)
-                    .await
-                    .unwrap();
-            }
+            drop_plan_source_schema(pool).await;
             for table in [
                 "session_plan_feedback",
                 "session_plan_events",
                 "session_plan_revisions",
                 "session_plans",
-                "session_plan_source_versions",
             ] {
                 sqlx::query(&format!("DROP TABLE {table}"))
                     .execute(pool)
@@ -1306,21 +1365,6 @@ mod tests {
         drop(manager);
 
         let upgraded = SessionManager::new(data_dir);
-        upgraded.healthy().await.unwrap();
-        let migrated = {
-            let pool = upgraded.storage().pool().await.unwrap();
-            sqlx::query_as::<_, (String, String, String)>(
-                r#"
-                SELECT type, name, sql FROM sqlite_master
-                WHERE (name LIKE 'session_plan%' OR name LIKE 'idx_session_plan%')
-                  AND sql IS NOT NULL
-                ORDER BY type, name
-                "#,
-            )
-            .fetch_all(pool)
-            .await
-            .unwrap()
-        };
-        assert_eq!(migrated, fresh);
+        assert_eq!(plan_schema(&upgraded).await, fresh);
     }
 }

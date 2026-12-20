@@ -11,6 +11,12 @@ import {
 } from './settings';
 
 describe('resolveStoredSettings', () => {
+  it('keeps thinking collapsed unless explicitly enabled', () => {
+    expect(resolveStoredSettings({}).settings.expandThinking).toBe(false);
+    expect(resolveStoredSettings({ expandThinking: 'true' }).settings.expandThinking).toBe(false);
+    expect(resolveStoredSettings({ expandThinking: true }).settings.expandThinking).toBe(true);
+  });
+
   it('uses the document-focused output extension defaults', () => {
     expect(defaultSettings.outputFileExtensions).toEqual(defaultOutputFileExtensions);
     expect(resolveStoredSettings({}).settings.outputFileExtensions).toEqual(

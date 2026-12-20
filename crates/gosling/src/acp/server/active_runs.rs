@@ -165,6 +165,8 @@ impl SessionOperationGate {
 pub(crate) struct PromptRunShutdown {
     stop: CancellationToken,
     in_flight: Arc<tokio::sync::watch::Sender<usize>>,
+    // Connections share status, but cancellation and steering remain local.
+    active_ids: Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
 
 impl PromptRunShutdown {
@@ -172,6 +174,27 @@ impl PromptRunShutdown {
         Self {
             stop: CancellationToken::new(),
             in_flight: Arc::new(tokio::sync::watch::channel(0).0),
+            active_ids: Arc::default(),
+        }
+    }
+
+    pub(super) fn active_id(&self, session_id: &str) -> Option<String> {
+        self.active_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned()
+    }
+
+    fn publish(&self, session_id: &str, id: String) -> PublishedRun {
+        self.active_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.to_owned(), id.clone());
+        PublishedRun {
+            active_ids: Arc::clone(&self.active_ids),
+            session_id: session_id.to_owned(),
+            id,
         }
     }
 
@@ -207,8 +230,26 @@ impl Drop for InFlightPrompt {
     }
 }
 
+struct PublishedRun {
+    active_ids: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    session_id: String,
+    id: String,
+}
+
+impl Drop for PublishedRun {
+    fn drop(&mut self) {
+        let mut active = self
+            .active_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active.get(&self.session_id) == Some(&self.id) {
+            active.remove(&self.session_id);
+        }
+    }
+}
+
 pub(super) struct ActivePromptRun {
-    run_id: String,
+    status: PublishedRun,
     cancel_token: CancellationToken,
     operation_guard: PromptOperationGuard,
 }
@@ -225,6 +266,7 @@ impl ActivePromptRun {
 
 pub(super) async fn register_active_prompt_run(
     active_prompt_runs: &Mutex<HashMap<String, ActivePromptRun>>,
+    server_runs: &PromptRunShutdown,
     agent_manager: &AgentManager,
     session_id: &str,
     run_id: String,
@@ -236,7 +278,7 @@ pub(super) async fn register_active_prompt_run(
         if let Some(active_run) = active_prompt_runs.get(session_id) {
             return Err(agent_client_protocol::Error::invalid_params().data(format!(
                 "session already has active run `{}`; use _gosling/unstable/session/steer",
-                active_run.run_id.as_str()
+                active_run.status.id.as_str()
             )));
         }
     }
@@ -249,7 +291,7 @@ pub(super) async fn register_active_prompt_run(
     active_prompt_runs.lock().await.insert(
         session_id.to_string(),
         ActivePromptRun {
-            run_id,
+            status: server_runs.publish(session_id, run_id),
             cancel_token,
             operation_guard,
         },
@@ -268,7 +310,7 @@ pub(super) async fn unregister_active_prompt_run(
     let active_run = {
         let mut active_prompt_runs = active_prompt_runs.lock().await;
         let active_run = active_prompt_runs.get(session_id)?;
-        if active_run.run_id != run_id {
+        if active_run.status.id != run_id {
             return None;
         }
         active_prompt_runs.remove(session_id)
@@ -319,6 +361,7 @@ impl GoslingAcpAgent {
 
         register_active_prompt_run(
             &self.active_prompt_runs,
+            &self.prompt_run_shutdown,
             &self.agent_manager,
             session_id,
             run_id,
@@ -425,19 +468,19 @@ impl GoslingAcpAgent {
         let active_run = active_prompt_runs.get(session_id).ok_or_else(|| {
             agent_client_protocol::Error::invalid_params().data("no active run to steer")
         })?;
-        if active_run.run_id != expected_run_id {
+        if active_run.status.id != expected_run_id {
             return Err(
                 agent_client_protocol::Error::invalid_params().data(serde_json::json!({
                     "message": format!(
                         "expected active run id `{expected_run_id}` but found `{}`",
-                        active_run.run_id.as_str()
+                        active_run.status.id.as_str()
                     ),
                     "expectedRunId": expected_run_id,
-                    "actualRunId": active_run.run_id.as_str(),
+                    "actualRunId": active_run.status.id.as_str(),
                 })),
             );
         }
-        Ok(active_run.run_id.clone())
+        Ok(active_run.status.id.clone())
     }
 
     fn active_run_meta(active_run_id: Option<&str>) -> Meta {
@@ -516,7 +559,7 @@ impl GoslingAcpAgent {
             let runs = self.active_prompt_runs.lock().await;
             let run = runs
                 .get(&req.session_id)
-                .filter(|run| run.run_id == req.expected_run_id && !run.was_cancelled())
+                .filter(|run| run.status.id == req.expected_run_id && !run.was_cancelled())
                 .ok_or_else(|| {
                     agent_client_protocol::Error::invalid_params()
                         .data("The active run ended or changed before the steer could be queued")
@@ -525,7 +568,7 @@ impl GoslingAcpAgent {
                 return Err(agent_client_protocol::Error::invalid_params()
                     .data("The reply is finishing; keep this message queued for the next turn"));
             }
-            run.run_id.clone()
+            run.status.id.clone()
         };
 
         if let Some(cx) = self.client_cx.get() {

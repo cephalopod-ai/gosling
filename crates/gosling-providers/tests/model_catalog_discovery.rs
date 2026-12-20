@@ -176,3 +176,97 @@ async fn runtime_probe_reads_together_context_without_prior_discovery() -> anyho
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn route_metadata_precedes_catalog_defaults_but_not_explicit_limits() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id":"gpt-4o", "meta":{"n_ctx":0}, "context_length":-1,
+                "context_window":32768, "max_model_len":1048576}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, "openai");
+    let canonical = ModelConfig::new("gpt-4o").with_canonical_limits("openai");
+    let explicit = canonical
+        .clone()
+        .with_context_limit(canonical.context_limit);
+    assert_eq!(provider.get_context_limit(&explicit).await?, 128000);
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let restored = serde_json::from_value(serde_json::to_value(&canonical)?)?;
+    let recommended = provider.fetch_recommended_model_info(false).await?;
+    assert_eq!(recommended[0].context_limit, 32768);
+    assert_eq!(provider.get_context_limit(&restored).await?, 32768);
+    assert_eq!(provider.get_context_limit(&explicit).await?, 128000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn compatible_model_probes_are_route_scoped_and_coalesced() -> anyhow::Result<()> {
+    use gosling_providers::openai_compatible::OpenAiCompatibleProvider;
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    for (token, limit) in [("alpha", 20000000), ("beta", 64000)] {
+        Mock::given(method("GET"))
+            .and(path("/tenant/v1/models"))
+            .and(header("authorization", format!("Bearer {token}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":"gpt-4o", "context_length": 0, "context_window":"invalid","max_model_len":limit}
+            ])))
+            .expect(1)
+            .mount(&server).await;
+        let client = ApiClient::new_with_tls(
+            format!("{}/tenant/v1", server.uri()),
+            AuthMethod::BearerToken(token.to_string()),
+            None,
+        )?;
+        let provider = OpenAiCompatibleProvider::new("openai".into(), client, String::new());
+        let model = ModelConfig::new("gpt-4o").with_canonical_limits("openai");
+        let (one, two) = tokio::join!(
+            provider.get_context_limit(&model),
+            provider.get_context_limit(&model)
+        );
+        assert_eq!(one?, limit);
+        assert_eq!(two?, limit);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_probes_never_change_the_credential_origin_or_accept_other_gateway_ids(
+) -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let other = MockServer::start().await;
+    let provider = OpenAiProviderBuilder::new(ApiClient::new_with_tls(
+        server.uri(),
+        AuthMethod::BearerToken("fixture".into()),
+        None,
+    )?)
+    .base_path(format!("{}/v1/chat/completions", other.uri()))
+    .build();
+    assert!(provider.fetch_supported_models().await.is_err());
+    assert!(other.received_requests().await.unwrap().is_empty());
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":"different-model", "context_window":5000, "max_model_len":10000}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = OpenAiProvider::new(ApiClient::new_with_tls(
+        server.uri(),
+        AuthMethod::NoAuth,
+        None,
+    )?);
+    let model = ModelConfig::new("unknown");
+    assert_eq!(
+        provider.get_context_limit(&model).await?,
+        DEFAULT_CONTEXT_LIMIT
+    );
+    Ok(())
+}

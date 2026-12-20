@@ -405,6 +405,12 @@ largest sequence used for each date. Migration backfills existing sessions. Sess
 creation increments the stored sequence, so deleting the highest-numbered session
 cannot cause its ID to be reused. This is allocator state, not a new user workflow.
 
+Some stores ran v35 before it included session revision tracking. When opening
+a v35–v38 store without `session_plan_source_versions`, Gosling creates the
+table and its four triggers and assigns a revision token to each session in the
+migration transaction. Compacted resume and handoff use these tokens to detect
+edits while reading history.
+
 ## Error taxonomy
 
 

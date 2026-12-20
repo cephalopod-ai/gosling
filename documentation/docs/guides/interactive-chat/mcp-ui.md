@@ -29,6 +29,8 @@ it as your message only after you explicitly confirm it. App-initiated tool
 calls remain subject to the session's Gosling tool visibility and permission
 checks.
 
+When an app is in picture-in-picture mode, drag the upper-left handle to resize it or the upper-right handle to move it. You can also focus either handle and use the arrow keys. Hold Shift to move in larger steps.
+
 If needed, you can just ask gosling whether the UI can be loaded in the chat window.
 
 <div style={{ width: '100%', maxWidth: '800px', margin: '0 auto' }}>

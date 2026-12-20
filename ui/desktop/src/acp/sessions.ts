@@ -24,6 +24,7 @@ interface GoslingSessionInfoMeta {
   projectId?: string;
   providerId?: string;
   modelId?: string;
+  contextLimit?: number;
   sessionType?: Session['session_type'];
   userSetName?: boolean;
   lastMessageSnippet?: string;
@@ -172,6 +173,7 @@ export function sessionInfoToSession(s: SessionInfo, loadMeta: LoadSessionMeta =
   const modelConfig: Session['model_config'] = meta.modelId
     ? {
         model_name: meta.modelId,
+        ...(meta.contextLimit ? { context_limit: meta.contextLimit } : {}),
         toolshim: false,
       }
     : null;

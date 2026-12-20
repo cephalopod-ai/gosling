@@ -11,6 +11,21 @@ use crate::acp::elicitation_messages::CreateElicitationRequestMessage;
 use crate::action_required_manager::ElicitationOutcome;
 use crate::session::SessionManager;
 
+async fn elicitation_meta(mut meta: Meta, session_id: &str, request_id: &str) -> Meta {
+    if let Some(host) = meta
+        .get_mut("gosling")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        host.remove("elicitationRequester");
+        if let Some(requester) =
+            crate::elicitation::elicitation_requester(session_id, request_id).await
+        {
+            host.insert("elicitationRequester".into(), serde_json::json!(requester));
+        }
+    }
+    meta
+}
+
 impl super::GoslingAcpAgent {
     pub(super) async fn handle_form_elicitation(
         &self,
@@ -97,7 +112,7 @@ impl super::GoslingAcpAgent {
             ),
             message.to_string(),
         )
-        .meta(meta);
+        .meta(elicitation_meta(meta, &session_id, &elicitation_id).await);
 
         let callback_session_manager = Arc::clone(&self.session_manager);
         let callback_session_id = session_id.clone();
@@ -199,5 +214,35 @@ async fn record_acp_elicitation_response(
             elicitation_id = %elicitation_id,
             "Failed to record ACP elicitation response"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action_required_manager::ActionRequiredManager;
+    use crate::elicitation::ElicitationRequester;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn elicitation_requester_requires_a_live_question_in_the_same_session() {
+        let pending = ActionRequiredManager::global().open_pending(
+            "active".into(),
+            Some(ElicitationRequester::Extension("calendar".into())),
+        );
+        let id = pending.id().to_owned();
+        let mut meta = super::super::message_update_meta(Some("m1"), 3, false);
+        meta["gosling"]["elicitationRequester"] = json!({"name":"forged"});
+        let trusted = elicitation_meta(meta.clone(), "active", &id).await;
+        assert_eq!(trusted["gosling"]["messageId"], "m1");
+        assert_eq!(
+            trusted["gosling"]["elicitationRequester"],
+            json!({"kind":"extension","name":"calendar"})
+        );
+        let foreign = elicitation_meta(meta.clone(), "other", &id).await;
+        assert!(foreign["gosling"].get("elicitationRequester").is_none());
+        drop(pending);
+        let stale = elicitation_meta(meta, "active", &id).await;
+        assert!(stale["gosling"].get("elicitationRequester").is_none());
     }
 }

@@ -1,5 +1,9 @@
 import type { ExtensionConfig, ExtensionEntry } from '../types/extensions';
-import type { GoslingExtension, GoslingExtensionEntry } from '@repo-makeover/gosling-sdk';
+import type {
+  ExtensionConnectionSource,
+  GoslingExtension,
+  GoslingExtensionEntry,
+} from '@repo-makeover/gosling-sdk';
 import { getAcpClient } from './acpConnection';
 
 export type ConfiguredExtensionEntry = ExtensionEntry & { configKey?: string };
@@ -153,6 +157,14 @@ export function extensionConfigToGoslingExtension(
     case 'inline_python':
       return null;
   }
+}
+
+export async function testExtensionConnection(
+  source: ExtensionConnectionSource,
+  secretUpdates: { key: string; value: string }[]
+) {
+  const client = await getAcpClient();
+  return client.gosling.configExtensionsTest_unstable({ source, secretUpdates });
 }
 
 export async function addConfigExtension(

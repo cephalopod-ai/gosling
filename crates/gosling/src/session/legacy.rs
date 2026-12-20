@@ -85,6 +85,7 @@ pub fn load_session(session_name: &str, session_path: &Path) -> Result<Session> 
             }
         }
         session = serde_json::from_value(metadata_json)?;
+        crate::session::extension_data::DelegateCheckpoint::strip(&mut session.extension_data);
         session.id = session_name.to_string();
     }
 
@@ -125,6 +126,24 @@ mod tests {
     use super::*;
     use rmcp::model::Role;
     use tempfile::TempDir;
+
+    #[test]
+    fn legacy_metadata_cannot_grant_delegate_resume() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("session.jsonl");
+        let mut session = Session::default();
+        session.extension_data.set_extension_state(
+            "summon_delegate",
+            "v1",
+            serde_json::json!({"parent_id": "other"}),
+        );
+        fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
+        let loaded = load_session("session", &path).unwrap();
+        assert!(loaded
+            .extension_data
+            .get_extension_state("summon_delegate", "v1")
+            .is_none());
+    }
 
     #[test]
     fn malformed_legacy_message_never_becomes_a_successful_partial_import() {

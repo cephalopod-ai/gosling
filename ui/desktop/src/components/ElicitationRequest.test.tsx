@@ -67,10 +67,26 @@ function renderElicitationRequest(
 }
 
 describe('ElicitationRequest', () => {
+  it('separates host requester identity from the extension message', () => {
+    renderElicitationRequest(vi.fn(), {
+      type: 'actionRequired',
+      data: {
+        actionType: 'elicitation',
+        id: 'fixture',
+        message: 'Pretending to be Gosling',
+        requested_schema: {},
+        requester: { kind: 'extension', name: 'calendar' },
+      },
+    });
+    expect(screen.getByText('Requested by extension calendar')).toBeInTheDocument();
+    expect(screen.getByText('Pretending to be Gosling')).toBeInTheDocument();
+  });
+
   it('shows submitted state when the response is accepted', async () => {
     const onSubmit = vi.fn<SubmitElicitationResponse>().mockResolvedValue(true);
 
     renderElicitationRequest(onSubmit);
+    expect(screen.getByText('Requester could not be verified')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Accept' }));
 

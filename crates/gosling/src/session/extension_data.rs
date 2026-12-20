@@ -137,6 +137,50 @@ impl ExtensionState for AcpPromptRunState {
     const VERSION: &'static str = "v1";
 }
 
+/// Only the child created by Summon may continue this assignment. The
+/// authority snapshots include both session IDs and exclude conversation
+/// history so subsequent turns remain eligible.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct DelegateCheckpoint {
+    pub parent_id: String,
+    pub parent_authority: String,
+    pub child_authority: String,
+    pub source: Option<String>,
+    pub context: Option<String>,
+    pub instructions_hash: String,
+    pub max_turns: usize,
+}
+
+impl ExtensionState for DelegateCheckpoint {
+    const EXTENSION_NAME: &'static str = "summon_delegate";
+    const VERSION: &'static str = "v1";
+}
+
+impl DelegateCheckpoint {
+    pub(crate) fn authority(session: &super::Session) -> Result<String> {
+        Ok(super::handoff::source_authority(session)?
+            .to_hex()
+            .to_string())
+    }
+
+    pub(crate) fn matches(&self, parent: &super::Session, child: &super::Session) -> Result<bool> {
+        Ok(self.parent_id == parent.id
+            && self.parent_authority == Self::authority(parent)?
+            && self.child_authority == Self::authority(child)?
+            && child.session_type == super::SessionType::SubAgent
+            && child
+                .extension_data
+                .get_extension_state("output_agent", "v1")
+                .and_then(|state| state.get("parentSessionId"))
+                .and_then(Value::as_str)
+                == Some(&parent.id))
+    }
+
+    pub(crate) fn strip(data: &mut ExtensionData) {
+        data.remove_extension_state(Self::EXTENSION_NAME, Self::VERSION);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeepResearchState {
     pub library_path: String,
@@ -214,7 +258,7 @@ pub struct EnabledExtensionsState {
     /// Keys of the extensions taken from the user's config, as opposed to ones
     /// added for this session alone (ACP `mcpServers` and `_meta` extensions,
     /// `--with-extension`, recipes, subagents, plugin MCP servers). Resuming
-    /// drops these once their config entry is gone. Sessions saved before this
+    /// drops these once their config entry is disabled or gone. Sessions saved before this
     /// field existed have none, so everything they saved is restored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_keys: Vec<String>,
@@ -254,6 +298,20 @@ impl EnabledExtensionsState {
     pub fn with_config_keys(mut self, config_keys: Vec<String>) -> Self {
         self.config_keys = config_keys;
         self
+    }
+
+    pub(crate) fn drop_disabled_config_extensions(&mut self, config: &Config) -> bool {
+        if self.config_keys.is_empty() {
+            return false;
+        }
+        let mut disabled = crate::config::extensions::disabled_extension_keys(config);
+        disabled.retain(|key| self.config_keys.contains(key));
+        if disabled.is_empty() {
+            return false;
+        }
+        self.config_keys.retain(|key| !disabled.contains(key));
+        self.extensions.retain(|ext| !disabled.contains(&ext.key()));
+        true
     }
 
     fn drop_removed_config_extensions(&mut self, config: &Config) -> Vec<String> {
@@ -315,6 +373,7 @@ impl EnabledExtensionsState {
         match extension_data.and_then(Self::from_extension_data) {
             Some(state) => {
                 let (mut state, _) = state.upgrade_platform_catalog(&configured);
+                state.drop_disabled_config_extensions(config);
                 let removed_from_config = state.drop_removed_config_extensions(config);
                 ResumedExtensions {
                     extensions: state.extensions,
@@ -478,7 +537,7 @@ mod tests {
 
     // GSL-PT-20260927-C03
     #[test]
-    fn resume_leaves_out_config_extensions_whose_entry_was_removed() {
+    fn resume_skips_disabled_config_extensions_and_reports_only_removed_entries() {
         let (config, _dir) = config_with_extensions(KEPT_AND_DISABLED_CONFIG);
         let data = saved_state(
             EnabledExtensionsState::new(vec![
@@ -498,13 +557,9 @@ mod tests {
 
         assert_eq!(
             resumed.extensions,
-            vec![
-                http_extension("kept"),
-                http_extension("switched_off"),
-                http_extension("client-server"),
-            ]
+            vec![http_extension("kept"), http_extension("client-server")]
         );
-        assert_eq!(resumed.config_keys, vec!["kept", "switched_off"]);
+        assert_eq!(resumed.config_keys, vec!["kept"]);
         assert_eq!(resumed.removed_from_config, vec!["gone"]);
         assert_eq!(
             removed_from_config_message("gone"),

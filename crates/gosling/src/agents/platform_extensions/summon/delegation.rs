@@ -42,7 +42,12 @@ impl SummonClient {
                 "instructions": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Task instructions. Required for ad-hoc tasks."
+                    "description": "Task instructions. Required for ad-hoc tasks and follow-ups."
+                },
+                "resume_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Continue this session's completed, failed or cancelled delegate using its ID and new instructions. Keeps the original role, tools, model and directory. Only async is optional on a follow-up."
                 },
                 "source": {
                     "type": "string",
@@ -93,9 +98,10 @@ impl SummonClient {
              Modes:\n\
              1. Ad-hoc: Provide `instructions` for a custom task and omit `source` entirely\n\
              2. Source-based: Provide `source` name to run an agent\n\
-             3. Combined: Pair a source with a task (e.g., source: \"reviewer\", instructions: \"review the auth module\")\n\n\
+             3. Combined: Pair a source with a task (e.g., source: \"reviewer\", instructions: \"review the auth module\")\n\
+             4. Follow-up: delegate(resume_id: \"<id>\", instructions: \"Check the remaining files\"). Collect background results with load first. Review partial effects before retrying failed work.\n\n\
              Effective Delegation:\n\
-             - Delegates know only instructions + source content\n\
+             - New delegates know only instructions + source content. Follow-ups retain their own conversation.\n\
              - Delegates cannot coordinate. Same-file work = conflicts.\n\
              - Parallel: async: true, then load(taskId) to wait and get results. Single: sync.\n\n\
              Research (read-only): parallelize freely - delegates explore and report back.\n\
@@ -118,6 +124,15 @@ impl SummonClient {
 
         if let Some(args) = &arguments {
             reject_present_blank_source(args)?;
+            if let Some(id) = args.get("resume_id") {
+                if id.as_str().is_none_or(|id| id.trim().is_empty())
+                    || args
+                        .keys()
+                        .any(|key| !matches!(key.as_str(), "resume_id" | "instructions" | "async"))
+                {
+                    return Err("A follow-up takes only a non-blank 'resume_id', new 'instructions' and optionally 'async'.".into());
+                }
+            }
         }
 
         let params: DelegateParams = arguments
@@ -151,14 +166,23 @@ impl SummonClient {
             return Ok(CallToolResult::success(content).with_meta(Some(meta)));
         }
 
+        let delegate_token = cancellation_token.child_token();
         let PreparedDelegate {
+            slot,
+            lease,
             spec,
             task_config,
             subagent_mode,
             agent_config,
             subagent_session,
         } = self
-            .prepare_delegate(session_id, &params, &session, "Delegated task".to_string())
+            .prepare_delegate(
+                session_id,
+                &params,
+                &session,
+                "Delegated task".to_string(),
+                &delegate_token,
+            )
             .await?;
 
         let (notif_tx, notif_rx) = tokio::sync::mpsc::unbounded_channel::<ServerNotification>();
@@ -178,11 +202,12 @@ impl SummonClient {
         // The token is a child of the parent tool call's, so cancelling the
         // parent still stops the delegate, while the timeout stops only this
         // delegate.
-        let delegate_token = cancellation_token.child_token();
         let run_token = delegate_token.clone();
         let mut handle =
             AbortOnDropHandle::new(tokio::spawn(Paths::bind_current_future(async move {
                 run_subagent_task(SubagentRunParams {
+                    slot,
+                    lease,
                     config: agent_config,
                     task: SubagentTask {
                         instructions: spec.instructions.clone(),
@@ -240,7 +265,7 @@ impl SummonClient {
                      already performed. Whatever the delegate completed before cancellation is \
                      durable in session {}; read that session to decide how to proceed. For \
                      work that legitimately runs longer, launch it with async: true and poll \
-                     it with load(), or raise GOSLING_SYNC_DELEGATE_TIMEOUT_SECS.",
+                     it with load(), or raise GOSLING_SYNC_DELEGATE_TIMEOUT_SECS.\n\n[resume_id: {subagent_session_id}]",
                     budget.as_secs(),
                     subagent_session_id
                 ))])
@@ -255,13 +280,13 @@ impl SummonClient {
 
         match result {
             Ok(text) => Ok(CallToolResult::success(vec![Content::text(format!(
-                "{}{}",
+                "{}{}\n\n[resume_id: {subagent_session_id}]",
                 text,
                 delegate_mode_notice(subagent_mode)
             ))])
             .with_meta(Some(meta))),
             Err(e) => Ok(CallToolResult::error(vec![Content::text(format!(
-                "Delegation failed: {}",
+                "Delegation failed: {}\n\n[resume_id: {subagent_session_id}]",
                 e
             ))])
             .with_meta(Some(meta))),
@@ -269,6 +294,9 @@ impl SummonClient {
     }
 
     pub(super) fn validate_delegate_params(&self, params: &DelegateParams) -> Result<(), String> {
+        if params.resume_id.is_some() && params.instructions.is_none() {
+            return Err("A follow-up requires non-blank 'instructions'.".into());
+        }
         if params.instructions.is_none() && params.source.is_none() {
             return Err("Must provide 'instructions' or 'source' (or both)".to_string());
         }

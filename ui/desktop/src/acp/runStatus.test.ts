@@ -135,6 +135,18 @@ describe('background task evidence', () => {
 });
 
 describe('live status checks', () => {
+  it.each(['run-1', null, undefined])(
+    'preserves an active, idle or unknown run (%s)',
+    async (id) => {
+      sessionInfo.mockResolvedValue({
+        session: { _meta: { gosling: id === undefined ? {} : { activeRunId: id } } },
+      });
+      const status = await checkSessionRunStatus('other-connection', []);
+      expect(status.activeRunId).toBe(id);
+      expect(callTool).not.toHaveBeenCalled();
+    }
+  );
+
   it('checks the backend and peeks without consuming or cancelling task results', async () => {
     sessionInfo.mockResolvedValue({ session: {} });
     callTool.mockResolvedValue(response('running', '1m'));

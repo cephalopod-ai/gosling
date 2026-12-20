@@ -43,6 +43,8 @@ struct SessionMeta<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     model_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    context_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_message_snippet: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     additional_working_dirs: Vec<String>,
@@ -94,6 +96,10 @@ impl<'a> From<&'a Session> for SessionMeta<'a> {
                 .model_config
                 .as_ref()
                 .map(|mc| mc.model_name.as_str()),
+            context_limit: session
+                .model_config
+                .as_ref()
+                .and_then(ModelConfig::explicit_context_limit),
             last_message_snippet: session.last_message_snippet.as_deref(),
             additional_working_dirs: session
                 .additional_working_dirs
@@ -583,6 +589,19 @@ mod tests {
             session_meta(&session).get("lastRunInterrupted"),
             interrupted.then_some(&serde_json::Value::Bool(true))
         );
+    }
+
+    #[test]
+    fn session_context_exposes_only_explicit_limits_to_the_picker() {
+        let inferred = ModelConfig::new("gpt-4o").with_canonical_limits("openai");
+        let mut session = Session {
+            model_config: Some(inferred.clone()),
+            ..Session::default()
+        };
+        assert!(!session_meta(&session).contains_key("contextLimit"));
+        let limit = inferred.context_limit();
+        session.model_config = Some(inferred.with_context_limit(Some(limit)));
+        assert_eq!(session_meta(&session)["contextLimit"], limit);
     }
 
     fn model_selection(current: &str, models: &[&str]) -> ModelSelection {

@@ -298,8 +298,11 @@ impl GoslingAcpAgent {
         {
             let configured =
                 get_enabled_extensions_with_config_for_cwd(config, &session.working_dir);
-            let (state, changed) = state.upgrade_platform_catalog(&configured);
-            if changed {
+            let (mut state, changed) = state.upgrade_platform_catalog(&configured);
+            // A cached agent would otherwise bypass extension restoration and
+            // keep running the server after it was disabled in Connections.
+            let disabled = state.drop_disabled_config_extensions(config);
+            if changed || disabled {
                 let mut extension_data = session.extension_data.clone();
                 state
                     .to_extension_data(&mut extension_data)

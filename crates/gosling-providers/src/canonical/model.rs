@@ -35,6 +35,15 @@ pub struct Modalities {
     pub output: Vec<Modality>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextPricingTier {
+    pub above_tokens: usize,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Pricing {
     /// Cost in USD per million input tokens
@@ -52,14 +61,66 @@ pub struct Pricing {
     /// Cost per million cached write tokens
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<ContextPricingTier>,
 }
 
 impl Pricing {
+    pub fn from_models_dev(cost: &serde_json::Value) -> Self {
+        fn rate(value: &serde_json::Value) -> Option<f64> {
+            value
+                .as_f64()
+                .filter(|v| v.is_finite() && (0.0..=1_000_000_000.0).contains(v))
+        }
+        fn tier(value: &serde_json::Value, above_tokens: usize) -> Option<ContextPricingTier> {
+            Some(ContextPricingTier {
+                above_tokens,
+                input: rate(&value["input"])?,
+                output: rate(&value["output"])?,
+                cache_read: rate(&value["cache_read"]),
+                cache_write: rate(&value["cache_write"]),
+            })
+        }
+        let mut tiers: Vec<_> = cost["tiers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(32)
+            .filter_map(|value| {
+                let threshold = &value["tier"];
+                if threshold["type"] != "context" {
+                    return None;
+                }
+                let size = threshold["size"].as_u64().filter(|size| *size > 0)?;
+                tier(value, usize::try_from(size).ok()?)
+            })
+            .collect();
+        if tiers.is_empty() {
+            tiers.extend(tier(&cost["context_over_200k"], 200_000));
+        }
+        Self {
+            input: rate(&cost["input"]),
+            output: rate(&cost["output"]),
+            cache_read: rate(&cost["cache_read"]),
+            cache_write: rate(&cost["cache_write"]),
+            tiers,
+        }
+    }
+
     pub fn estimate_cost(&self, usage: &Usage) -> Option<f64> {
-        let input_price = self.input?;
-        let output_price = self.output?;
-        let cache_read_price = self.cache_read.unwrap_or(input_price);
-        let cache_write_price = self.cache_write.unwrap_or(input_price);
+        let input = usage.input_tokens.unwrap_or(0).max(0) as usize;
+        let tier = self
+            .tiers
+            .iter()
+            .filter(|tier| input > tier.above_tokens)
+            .max_by_key(|tier| tier.above_tokens);
+        let (input_price, output_price, read, write) = match tier {
+            Some(tier) => (tier.input, tier.output, tier.cache_read, tier.cache_write),
+            None => (self.input?, self.output?, self.cache_read, self.cache_write),
+        };
+        let cache_read_price = read.unwrap_or(input_price);
+        let cache_write_price = write.unwrap_or(input_price);
 
         let input_tokens = usage.input_tokens.unwrap_or(0).max(0) as f64;
         let output_tokens = usage.output_tokens.unwrap_or(0).max(0) as f64;
@@ -172,7 +233,29 @@ mod tests {
             output,
             cache_read,
             cache_write,
+            tiers: vec![],
         }
+    }
+
+    #[test]
+    fn models_dev_uses_the_highest_applicable_context_tier() {
+        let cost = Pricing::from_models_dev(&serde_json::json!({
+            "input": 1, "output": 2, "tiers": [
+                {"tier": {"type":"context", "size": 200000}, "input": 5, "output": 8, "cache_read": 1},
+                {"tier": {"type":"context", "size": 100000}, "input": 3, "output": 4}
+            ]
+        }));
+        assert_eq!(
+            cost.estimate_cost(&Usage::new(Some(100_000), Some(0), None)),
+            Some(0.1)
+        );
+        assert_eq!(
+            cost.estimate_cost(&Usage::new(Some(200_000), Some(0), None)),
+            Some(0.6)
+        );
+        let usage =
+            Usage::new(Some(300_000), Some(1_000), None).with_cache_tokens(Some(100_000), None);
+        assert_eq!(cost.estimate_cost(&usage), Some(1.108));
     }
 
     #[test]

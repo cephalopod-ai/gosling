@@ -6,7 +6,57 @@
 
 use super::*;
 use crate::conversation::message::TurnLimit;
+use rmcp::model::Role;
 use std::collections::HashSet;
+
+const MAX_THINKING_CONTINUATIONS: usize = 3;
+const THINKING_CONTINUATION: &str = "Your last response ended before you answered. Answer the user's original request concisely. Do not repeat completed actions.";
+
+#[derive(Default)]
+struct ReplyProgress {
+    reasoning: bool,
+    answered: bool,
+    output_limit: bool,
+}
+
+impl ReplyProgress {
+    fn observe(&mut self, message: &Message) {
+        if message.role != Role::Assistant {
+            self.answered = true;
+            return;
+        }
+        self.output_limit |= message.metadata.output_token_limit_reached;
+        self.answered |=
+            message.metadata.terminal_error.is_some() || message.metadata.turn_limit.is_some();
+        for content in &message.content {
+            match content {
+                MessageContent::Thinking(thinking) => {
+                    self.reasoning |=
+                        !thinking.thinking.trim().is_empty() || !thinking.signature.is_empty();
+                }
+                MessageContent::RedactedThinking(thinking) => {
+                    self.reasoning |= !thinking.data.is_empty()
+                }
+                MessageContent::Text(text) => self.answered |= !text.text.trim().is_empty(),
+                MessageContent::Image(image) => self.answered |= !image.data.is_empty(),
+                MessageContent::SystemNotification(note) => {
+                    self.answered |= !note.msg.trim().is_empty()
+                }
+                _ => self.answered = true,
+            }
+        }
+    }
+
+    fn limit_notice(&self) -> &'static str {
+        if self.answered {
+            "The model reached its output token limit. The answer may be incomplete. Ask it to continue or increase the output limit."
+        } else if self.reasoning {
+            "Reasoning used the entire output token budget before the model could answer. Reduce reasoning effort or increase the output limit, then resend your request."
+        } else {
+            "The model reached its output token limit before answering. Reduce reasoning effort or increase the output limit, then resend your request."
+        }
+    }
+}
 
 impl Agent {
     async fn inference_metadata_for(
@@ -157,6 +207,7 @@ impl Agent {
             let mut stop_hook_handled_for_exit = false;
             let mut retrying_after_stop_hook_denial = false;
             let mut mid_stream_retries = 0usize;
+            let mut thinking_continuations = 0usize;
             let mut retrying_stream = false;
             let mut active_provider = primary_provider.clone();
             let mut active_model_config = model_config.clone();
@@ -182,6 +233,7 @@ impl Agent {
 
                 if can_drain_pending_steers {
                     for message in self.drain_pending_steers(&session_config.id).await {
+                        thinking_continuations = 0;
                         if !planning_turn {
                             self.emit_steer_prompt_hook(&session_config.id, &message).await;
                         }
@@ -348,7 +400,7 @@ impl Agent {
                 };
                 let conversation_for_context = conversation_with_moim.as_ref().unwrap_or(&conversation);
 
-                let (provider_system_prompt, provider_messages) = if configured_context_side_channels_allowed {
+                let (provider_system_prompt, mut provider_messages) = if configured_context_side_channels_allowed {
                     self.apply_context_manager(
                         active_provider.as_ref(),
                         &session_config.id,
@@ -372,6 +424,11 @@ impl Agent {
 
                 let muse_run = active_provider.get_name() == crate::providers::muse_code::MUSE_CODE_PROVIDER_NAME;
                 let external_tools = active_provider.executes_tools_outside_gosling();
+                // A continuation belongs only to this request. It must not become
+                // operator input in durable history or reach an external tool runner.
+                if thinking_continuations > 0 && !external_tools {
+                    provider_messages.push(Message::user().with_text(THINKING_CONTINUATION).agent_only());
+                }
                 let initial_request = !provider_request_started;
                 let external_context_tokens = if external_tools
                     && active_provider.capabilities().context_ownership == crate::providers::base::ContextOwnership::Gosling
@@ -488,6 +545,8 @@ impl Agent {
                 // thinking so a later tool-call chunk can suppress replayed
                 // reasoning without hiding final-only non-streaming thoughts.
                 let mut surfaced_thinking_in_turn = false;
+                let mut progress = ReplyProgress::default();
+                let mut completed_stream = false;
                 let mut planning_review_committed = false;
                 let forwards_steers_mid_turn =
                     !planning_turn && active_provider.accepts_mid_turn_messages();
@@ -500,7 +559,10 @@ impl Agent {
                     };
                     let next = match wake {
                         ProviderStreamWake::Next(Some(next)) => next,
-                        ProviderStreamWake::Next(None) => break,
+                        ProviderStreamWake::Next(None) => {
+                            completed_stream = true;
+                            break;
+                        }
                         ProviderStreamWake::Steer => {
                             for message in self
                                 .forward_pending_steers(&session_config.id, active_provider.as_ref())
@@ -539,6 +601,10 @@ impl Agent {
                             }
 
                             if let Some(response) = response {
+                                progress.observe(&response);
+                                if response.metadata.output_token_limit_reached && response.content.is_empty() {
+                                    continue;
+                                }
                                 if let Some(snapshot_id) = pending_handoff_snapshot_id.take_if(|_| !muse_run) {
                                     session_manager
                                         .acknowledge_handoff_snapshot(&snapshot_id)
@@ -1493,24 +1559,41 @@ impl Agent {
                         .await?;
                 }
 
-                if !planning_review_committed && !planning_turn {
-                    let hint_text = self
-                        .subdirectory_hint_tracker
-                        .lock()
-                        .await
-                        .collect_new_hints(&working_dir);
-                    if let Some(hints) = hint_text {
-                        messages_to_add
-                            .push(Message::user().with_text(hints).with_visibility(false, true));
-                    }
+                if !no_tools_called || progress.answered || progress.output_limit {
+                    thinking_continuations = 0;
                 }
-
-                if no_tools_called && !exit_chat {
+                if no_tools_called && !exit_chat && !is_token_cancelled(&cancel_token) {
                     if did_recovery_compact_this_iteration || retrying_stream {
                         // continue from last user message after recovery compact,
                         // or re-issue the request the failed stream was serving —
                         // in neither case has the assistant actually answered yet
+                    } else if completed_stream && progress.output_limit {
+                        let text = progress.limit_notice();
+                        let mut notice = Message::assistant().with_generated_id().with_text(text)
+                            .user_only().with_output_token_limit();
+                        if !progress.answered {
+                            messages_to_add = hide_interrupted_reply_from_agent(messages_to_add);
+                            notice = notice.with_terminal_error(text);
+                        }
+                        messages_to_add.push(notice.clone());
+                        yield AgentEvent::Message(notice);
+                        exit_chat = true;
                     } else if self.has_pending_steers(&session_config.id).await {
+                        thinking_continuations = 0;
+                    } else if completed_stream && progress.reasoning && !progress.answered {
+                        messages_to_add = hide_interrupted_reply_from_agent(messages_to_add);
+                        // External runners may already have performed unreported effects.
+                        if !external_tools && turns_taken < max_turns
+                            && thinking_continuations < MAX_THINKING_CONTINUATIONS
+                        {
+                            thinking_continuations += 1;
+                        } else {
+                            let text = "The model returned only reasoning and did not answer. Try a shorter request or reduce reasoning effort.";
+                            let notice = Message::assistant().with_generated_id().with_text(text).user_only().with_terminal_error(text);
+                            messages_to_add.push(notice.clone());
+                            yield AgentEvent::Message(notice);
+                            exit_chat = true;
+                        }
                     } else {
                         // Clone out of the mutexes before branching: an `if let`
                         // scrutinee that locks keeps its guard alive for the whole

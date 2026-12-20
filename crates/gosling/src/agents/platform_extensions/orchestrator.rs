@@ -1,5 +1,6 @@
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
+use crate::agents::subagent_handler::SubagentSlot;
 use crate::agents::tool_execution::ToolCallContext;
 use crate::agents::{AgentEvent, SessionConfig};
 use crate::config::{Config, GoslingMode};
@@ -422,6 +423,7 @@ impl OrchestratorClient {
             return Err("Subagents cannot start further agents".to_string());
         }
         super::summon::ensure_parent_allows_delegation(parent.gosling_mode)?;
+        let _slot = SubagentSlot::reserve()?;
         let path = super::summon::resolve_working_dir(&parent.working_dir, &working_dir)
             .map_err(|e| e.to_string())?;
         let extensions =
@@ -483,6 +485,7 @@ impl OrchestratorClient {
             return Err("Cannot send a message to the orchestrator's own session".into());
         }
 
+        let _slot = SubagentSlot::reserve()?;
         let manager = self.get_agent_manager().await?;
         let cancel_token = parent_cancel.child_token();
         let _cancel_on_drop = cancel_token.clone().drop_guard();
@@ -922,6 +925,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn start_agent_rejects_unapproved_parents_and_outside_directories() {
         use crate::config::GoslingMode;
         let root = tempfile::tempdir().unwrap();

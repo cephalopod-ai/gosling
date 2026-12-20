@@ -132,7 +132,11 @@ export function ServerCard({ server }: { server: MCPServer }) {
                 </Link>
                 )}
               <div className="card-action">
-                {server.is_builtin ? (
+                {server.registryVersion ? (
+                  <Link to={`/extensions/detail?id=${encodeURIComponent(server.id)}`}>
+                    {server.sourceCatalog === "mcp-registry" ? "MCP Registry" : "server.json"} · {server.registryVersion}
+                  </Link>
+                ) : server.is_builtin ? (
                   <div
                     className="built-in-badge"
                     title="This extension is built into gosling and can be enabled in the settings page"

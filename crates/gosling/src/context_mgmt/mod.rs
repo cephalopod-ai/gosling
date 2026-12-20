@@ -1480,6 +1480,25 @@ fn compaction_chunks_fingerprint(chunks: &[String]) -> u64 {
     hasher.finish()
 }
 
+fn keep_summary_text(message: &mut Message) -> Result<(), ProviderError> {
+    if message.metadata.output_token_limit_reached {
+        return Err(ProviderError::ExecutionError(
+            "The summary reached the output token limit. Reduce reasoning effort or raise the output limit.".to_string(),
+        ));
+    }
+    // A provider may return signed thinking alongside its summary. It cannot
+    // be replayed as part of the user-role summary or replace missing text.
+    message
+        .content
+        .retain(|part| matches!(part, MessageContent::Text(_)));
+    if message.as_concat_text().trim().is_empty() {
+        return Err(ProviderError::ExecutionError(
+            "The model returned no summary text. Try a different summarization model.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 async fn reduce_compaction_units(
     request_context: &CompactionRequestContext<'_>,
     initial_chunks: Vec<String>,
@@ -1518,6 +1537,7 @@ async fn reduce_compaction_units(
                 )
             })?;
             combine_usage(&mut total_usage, usage);
+            keep_summary_text(&mut response).map_err(|error| (error, total_usage.take()))?;
             response.role = Role::User;
             if is_final {
                 final_message = Some(response);
@@ -1855,6 +1875,7 @@ pub async fn summarize_tool_call(
     )
     .await?;
 
+    keep_summary_text(&mut response)?;
     response.role = Role::User;
     response.created = matching_messages.last().unwrap().created;
     response.metadata = MessageMetadata::agent_only();
@@ -1962,6 +1983,7 @@ mod tests {
                 message,
                 config: ModelConfig {
                     model_name: "test".to_string(),
+                    inferred_context_limit: None,
                     context_limit: Some(context_limit),
                     temperature: None,
                     max_tokens: None,
@@ -2397,6 +2419,103 @@ mod tests {
             end, 2,
             "an unreachable budget should fall back to compacting the whole eligible region, same as a None budget"
         );
+    }
+
+    #[test]
+    fn compaction_prompt_requests_a_bounded_summary_without_private_reasoning() {
+        let prompt = crate::prompt_template::render_string(
+            include_str!("../prompts/compaction.md"),
+            &SummarizeContext {
+                messages: "Separate chronological segment.".to_string(),
+                summary_target_characters: 1234,
+            },
+        )
+        .unwrap();
+        assert!(prompt.starts_with("## Task Context"));
+        assert!(prompt.contains("Separate chronological segment."));
+        assert!(prompt.contains("1234 characters"));
+        assert!(prompt.contains("historical evidence"));
+        for instruction in [
+            "<analysis>",
+            "Wrap reasoning",
+            "full code",
+            "All user messages",
+        ] {
+            assert!(!prompt.contains(instruction));
+        }
+    }
+
+    #[tokio::test]
+    async fn compaction_prompt_rejects_thinking_only_or_truncated_summaries() {
+        let messages = [Message::user().with_text("Preserve the original")];
+        for response in [
+            Message::assistant()
+                .with_thinking("internal", "signature")
+                .with_text("   "),
+            Message::assistant()
+                .with_text("partial")
+                .with_output_token_limit(),
+        ] {
+            let provider = MockProvider::new(response, 32_000);
+            let error = do_compact(
+                &provider,
+                &provider.config,
+                "test-session-id",
+                &messages,
+                1024,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("summary"), "{error}");
+        }
+        let provider = MockProvider::new(
+            Message::assistant()
+                .with_thinking("internal", "signature")
+                .with_text("summary"),
+            32_000,
+        );
+        let (summary, _, _) = do_compact(
+            &provider,
+            &provider.config,
+            "test-session-id",
+            &messages,
+            1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.content.len(), 1);
+        assert_eq!(summary.as_concat_text(), "summary");
+    }
+
+    #[tokio::test]
+    async fn compaction_retries_odd_tool_pairs_until_only_the_request_remains() {
+        let request = Message::user().with_text("Continue the task");
+        let bytes = format_message_for_compacting(&request).len();
+        let provider = MockProvider::new(Message::assistant().with_text("summary"), 32_000)
+            .with_max_input_bytes(bytes);
+        let mut messages = vec![request];
+        for i in 0..5 {
+            messages.extend(create_tool_pair(
+                &format!("call{i}"),
+                &format!("resp{i}"),
+                "read_file",
+                "payload",
+            ));
+        }
+        let (summary, _, _) = do_compact(
+            &provider,
+            &provider.config,
+            "test-session-id",
+            &messages,
+            1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.as_concat_text(), "summary");
+        let sizes = provider.input_sizes.lock().unwrap();
+        assert_eq!(sizes.last(), Some(&bytes));
+        assert!(sizes.len() > 1);
+        assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
     }
 
     #[tokio::test]

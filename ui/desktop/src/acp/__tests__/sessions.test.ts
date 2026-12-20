@@ -168,6 +168,7 @@ describe('ACP sessions', () => {
         messageCount: 0,
         providerId: 'anthropic',
         modelId: 'claude-sonnet-4-5',
+        contextLimit: 160_000,
       },
     });
     const client = {
@@ -200,6 +201,7 @@ describe('ACP sessions', () => {
     expect(result.sessionInfo).toBe(loadedSessionInfo);
     expect(result.resumeIntegrity).toBe('unknown');
     expect(sessionInfoToSession(result.sessionInfo).provider_name).toBe('anthropic');
+    expect(sessionInfoToSession(result.sessionInfo).model_config?.context_limit).toBe(160_000);
     expect(sessionInfoToSession(result.sessionInfo).model_config?.model_name).toBe(
       'claude-sonnet-4-5'
     );

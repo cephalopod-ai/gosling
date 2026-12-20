@@ -340,10 +340,6 @@ impl ToolDispatcher {
                 return Err(denial);
             }
         }
-        self.subdirectory_hint_tracker
-            .lock()
-            .await
-            .record_tool_arguments(&tool_call.arguments, &session.working_dir);
         self.emit_pre_tool_extended_hooks(&tool_call.name, input.as_ref(), session)
             .await;
         Ok(())
@@ -593,6 +589,22 @@ impl ToolDispatcher {
             self.with_post_tool_hook(result, &tool_call, session)
         };
         let session_manager = self.session_manager.clone();
+        // Attach context to this exact result, after inspections and output
+        // capture, so replays preserve it without adding a synthetic user turn.
+        let hints = (conversation_bound
+            && !planning
+            && !crate::session::client_tool_policy::is_bounded(session)
+            && tool_call
+                .arguments
+                .as_ref()
+                .is_some_and(|args| args.contains_key("path") || args.contains_key("command")))
+        .then(|| {
+            (
+                self.subdirectory_hint_tracker.clone(),
+                session.working_dir.clone(),
+                tool_call.arguments,
+            )
+        });
         let ToolCallResult {
             result,
             notification_stream,
@@ -611,6 +623,24 @@ impl ToolDispatcher {
                     };
                     if let Err(error) = captured {
                         output.content.push(Content::text(format!("The tool completed, but output history could not be fully recorded: {error}")));
+                    }
+                    if let Some((tracker, working_dir, arguments)) = hints {
+                        let block = tokio::task::spawn_blocking(move || {
+                            let mut tracker = tracker.blocking_lock();
+                            tracker.record_tool_arguments(&arguments, &working_dir);
+                            tracker.collect_new_hints(&working_dir)
+                        })
+                        .await;
+                        match block {
+                            Ok(Some(text)) => output.content.push(
+                                Content::text(text)
+                                    .with_audience(vec![rmcp::model::Role::Assistant]),
+                            ),
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::warn!(%error, "Subdirectory hint lookup interrupted")
+                            }
+                        }
                     }
                 }
             }

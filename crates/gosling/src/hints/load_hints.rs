@@ -8,7 +8,7 @@ use std::{
 use crate::config::paths::Paths;
 use crate::conversation::message::{Message, MessageContent};
 use crate::hints::import_files::read_referenced_files;
-use rmcp::model::Role;
+use rmcp::model::{Content, Role};
 
 pub const GOSLING_HINTS_FILENAME: &str = ".goslinghints";
 pub const AGENTS_MD_FILENAME: &str = "AGENTS.md";
@@ -37,6 +37,14 @@ const UNTRUSTED_PROJECT_HINTS_NOTICE: &str =
 /// hundreds of directories, and every hint file it reaches lands in the
 /// model's context.
 const MAX_SUBDIRECTORY_HINTS_BYTES: usize = 16 * 1024;
+
+pub(crate) fn is_subdirectory_hint(item: &Content) -> bool {
+    item.audience()
+        .is_some_and(|roles| roles.as_slice() == [Role::Assistant])
+        && item
+            .as_text()
+            .is_some_and(|text| text.text.starts_with(SUBDIRECTORY_HINTS_HEADER))
+}
 
 fn default_context_filenames() -> Vec<String> {
     vec![
@@ -79,11 +87,16 @@ fn warn_invalid_context_file_names(error: &impl std::fmt::Display, warned: &Atom
     first_warning
 }
 
-#[derive(Default)]
 pub struct SubdirectoryHintTracker {
     loaded_dirs: HashSet<PathBuf>,
     pending_dirs: Vec<PathBuf>,
     hints_filenames: Vec<String>,
+}
+
+impl Default for SubdirectoryHintTracker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SubdirectoryHintTracker {
@@ -98,25 +111,34 @@ impl SubdirectoryHintTracker {
     /// Marks the directories whose hints `messages` already carry, so a
     /// resumed or reloaded session does not append them a second time.
     pub fn remember_injected_hints(&mut self, messages: &[Message]) {
-        let injected_blocks = messages
+        for message in messages
             .iter()
-            .filter(|message| {
-                message.role == Role::User
-                    && message.is_agent_visible()
-                    && !message.is_user_visible()
-            })
-            .flat_map(|message| &message.content)
-            .filter_map(|content| match content {
-                MessageContent::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .filter(|text| {
-                text.starts_with(SUBDIRECTORY_HINTS_HEADER)
-                    || text.starts_with(LEGACY_SUBDIRECTORY_SECTION_PREFIX)
-            });
-        for block in injected_blocks {
-            self.loaded_dirs
-                .extend(block.lines().filter_map(injected_section_dir));
+            .filter(|m| m.role == Role::User && m.is_agent_visible())
+        {
+            for content in &message.content {
+                let block = match content {
+                    MessageContent::ToolResponse(response) => response
+                        .tool_result
+                        .as_ref()
+                        .ok()
+                        .and_then(|result| result.content.last())
+                        .filter(|item| is_subdirectory_hint(item))
+                        .and_then(|item| item.as_text()),
+                    // Older releases stored each update as a hidden user message.
+                    MessageContent::Text(text)
+                        if !message.is_user_visible()
+                            && (text.text.starts_with(SUBDIRECTORY_HINTS_HEADER)
+                                || text.text.starts_with(LEGACY_SUBDIRECTORY_SECTION_PREFIX)) =>
+                    {
+                        Some(&text.raw)
+                    }
+                    _ => None,
+                };
+                if let Some(block) = block {
+                    self.loaded_dirs
+                        .extend(block.text.lines().filter_map(injected_section_dir));
+                }
+            }
         }
     }
 
@@ -157,12 +179,20 @@ impl SubdirectoryHintTracker {
         }
         let working_dir = lexically_normalize(working_dir);
         let working_dir = working_dir.as_path();
+        if !working_dir.is_absolute() {
+            return Vec::new();
+        }
 
         // The git-root walk and the .gitignore compile depend only on working_dir,
         // so they are hoisted out of the loop; they used to repeat once per newly
         // touched subdirectory.
         let import_boundary = find_git_root(working_dir).unwrap_or(working_dir);
         let gitignore = build_gitignore(working_dir);
+        let canonical_root = working_dir.canonicalize().ok();
+        let global_files: HashSet<_> = global_hint_paths(&self.hints_filenames)
+            .into_iter()
+            .filter_map(|p| p.canonicalize().ok())
+            .collect();
 
         let mut results = Vec::new();
         for dir in pending {
@@ -172,25 +202,56 @@ impl SubdirectoryHintTracker {
             if self.loaded_dirs.contains(&dir) {
                 continue;
             }
-            if let Some(content) = load_hints_from_directory(
-                &dir,
-                working_dir,
-                &self.hints_filenames,
-                import_boundary,
-                &gitignore,
-            ) {
-                let key = format!("subdir_hints:{}", dir.display());
-                results.push((key, content));
+            let (Some(root), Ok(real)) = (&canonical_root, dir.canonicalize()) else {
+                self.loaded_dirs.insert(dir);
+                continue;
+            };
+            let Ok(relative) = real.strip_prefix(root) else {
+                continue;
+            };
+            let resolved = working_dir.join(relative);
+            let mut directories: Vec<_> = resolved
+                .ancestors()
+                .take_while(|d| *d != working_dir)
+                .collect();
+            let mut nested_gitignores = Vec::new();
+            while let Some(directory) = directories.pop() {
+                // Descendants still inherit ignore rules from already delivered ancestors.
+                if std::iter::once(&gitignore)
+                    .chain(&nested_gitignores)
+                    .any(|ignore| {
+                        ignore
+                            .matched_path_or_any_parents(directory, true)
+                            .is_ignore()
+                    })
+                {
+                    break;
+                }
+                let ignore_path = directory.join(".gitignore");
+                if ignore_path.is_file() {
+                    nested_gitignores.push(Gitignore::new(&ignore_path).0);
+                }
+                if !self.loaded_dirs.insert(directory.to_owned()) {
+                    continue;
+                }
+                if let Some(content) = load_hints_from_directory(
+                    directory,
+                    root,
+                    &self.hints_filenames,
+                    import_boundary,
+                    &gitignore,
+                    &global_files,
+                ) {
+                    results.push((format!("subdir_hints:{}", directory.display()), content));
+                }
             }
-            self.loaded_dirs.insert(dir);
         }
         results
     }
 
     /// Returns hint text for directories newly touched since the last call,
     /// joined into a single block under the untrusted project-hints framing,
-    /// or None if nothing new was discovered. Intended to be injected as an
-    /// agent-visible tail message so the system prompt stays stable.
+    /// or None if nothing new was discovered.
     pub fn collect_new_hints(&mut self, working_dir: &Path) -> Option<String> {
         let new_hints = self.load_new_hints(working_dir);
         if new_hints.is_empty() {
@@ -200,10 +261,10 @@ impl SubdirectoryHintTracker {
             .into_iter()
             .map(|(_, content)| content)
             .collect::<Vec<_>>();
-        Some(format!(
+        Some(crate::utils::sanitize_unicode_tags(&format!(
             "{SUBDIRECTORY_HINTS_HEADER}{UNTRUSTED_PROJECT_HINTS_NOTICE}\n{}",
             join_within_limit(&sections, MAX_SUBDIRECTORY_HINTS_BYTES)
-        ))
+        )))
     }
 }
 
@@ -281,53 +342,32 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 
 fn load_hints_from_directory(
     directory: &Path,
-    working_dir: &Path,
+    canonical_root: &Path,
     hints_filenames: &[String],
     import_boundary: &Path,
     gitignore: &Gitignore,
+    global_files: &HashSet<PathBuf>,
 ) -> Option<String> {
-    if !directory.is_dir() || !directory.is_absolute() {
+    let real_directory = directory.canonicalize().ok()?;
+    if !real_directory.starts_with(canonical_root) || real_directory == canonical_root {
         return None;
     }
-
-    if !directory.starts_with(working_dir) || directory == working_dir {
-        return None;
-    }
-
-    let mut directories: Vec<PathBuf> = directory
-        .ancestors()
-        .take_while(|d| d.starts_with(working_dir) && *d != working_dir)
-        .map(|d| d.to_path_buf())
-        .collect();
-    directories.reverse();
-
     let mut contents = Vec::new();
-    let mut nested_gitignores = Vec::new();
-    for dir in &directories {
-        // Git does not descend into an ignored directory, so neither does
-        // hint loading: vendored, generated, or third-party trees a tool
-        // touches must not inject their hint files.
-        let ignored = std::iter::once(gitignore)
-            .chain(&nested_gitignores)
-            .any(|ignore| ignore.matched_path_or_any_parents(dir, true).is_ignore());
-        if ignored {
-            break;
+    for hints_filename in hints_filenames {
+        let path = directory.join(hints_filename);
+        let Ok(real) = path.canonicalize() else {
+            continue;
+        };
+        if !real.is_file()
+            || global_files.contains(&real)
+            || real.parent() != Some(real_directory.as_path())
+        {
+            continue;
         }
-        let dir_gitignore = dir.join(".gitignore");
-        if dir_gitignore.is_file() {
-            nested_gitignores.push(Gitignore::new(&dir_gitignore).0);
-        }
-
-        for hints_filename in hints_filenames {
-            let hints_path = dir.join(hints_filename);
-            if hints_path.is_file() {
-                let mut visited = HashSet::new();
-                let expanded =
-                    read_referenced_files(&hints_path, import_boundary, &mut visited, 0, gitignore);
-                if !expanded.is_empty() {
-                    contents.push(expanded);
-                }
-            }
+        let mut visited = HashSet::new();
+        let expanded = read_referenced_files(&path, import_boundary, &mut visited, 0, gitignore);
+        if !expanded.is_empty() {
+            contents.push(expanded);
         }
     }
 
@@ -420,15 +460,7 @@ pub fn load_project_hint_files(
     load_hint_files_with_global(cwd, hints_filenames, ignore_patterns, false)
 }
 
-fn load_hint_files_with_global(
-    cwd: &Path,
-    hints_filenames: &[String],
-    ignore_patterns: &Gitignore,
-    include_global: bool,
-) -> String {
-    let mut global_hints_contents = Vec::with_capacity(hints_filenames.len());
-    let mut local_hints_contents = Vec::with_capacity(hints_filenames.len());
-
+fn global_hint_paths(hints_filenames: &[String]) -> Vec<PathBuf> {
     let mut global_hints_paths: Vec<PathBuf> = hints_filenames
         .iter()
         .map(|name| Paths::in_config_dir(name))
@@ -440,7 +472,18 @@ fn load_hint_files_with_global(
         global_hints_paths.push(Paths::in_agents_home_dir(AGENTS_MD_FILENAME));
     }
 
-    for global_hints_path in &global_hints_paths {
+    global_hints_paths
+}
+
+fn load_hint_files_with_global(
+    cwd: &Path,
+    hints_filenames: &[String],
+    ignore_patterns: &Gitignore,
+    include_global: bool,
+) -> String {
+    let mut global_hints_contents = Vec::with_capacity(hints_filenames.len());
+    let mut local_hints_contents = Vec::with_capacity(hints_filenames.len());
+    for global_hints_path in &global_hint_paths(hints_filenames) {
         if include_global && global_hints_path.is_file() {
             let mut visited = HashSet::new();
             let hints_dir = global_hints_path.parent().unwrap();
@@ -1275,6 +1318,53 @@ End of hints"#;
         touch_with_command(&mut tracker, "cat ../sibling/f.txt ./../x.txt", &wd);
 
         assert!(tracker.collect_new_hints(&wd).is_none());
+    }
+
+    #[test]
+    fn subdirectory_hints_are_parent_first_and_unique_across_siblings_and_resume() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        write_hint(&root.join("pkg"), "PARENT-\u{e0041}RULE");
+        write_hint(&root.join("pkg/a"), "FIRST-RULE");
+        write_hint(&root.join("pkg/b"), "SECOND-RULE");
+        write_hint(&root.join("pkg/c"), "THIRD-RULE");
+        let mut tracker = SubdirectoryHintTracker::new();
+        touch_with_command(&mut tracker, "cat pkg/a/file.txt pkg/b/file.txt", root);
+        let text = tracker.collect_new_hints(root).unwrap();
+        assert_eq!(text.matches("PARENT-RULE").count(), 1);
+        assert!(text.find("PARENT-RULE").unwrap() < text.find("FIRST-RULE").unwrap());
+        assert!(text.contains("SECOND-RULE"));
+        let response = rmcp::model::CallToolResult::success(vec![
+            Content::text("visible"),
+            Content::text(text).with_audience(vec![Role::Assistant]),
+        ]);
+        let mut resumed = SubdirectoryHintTracker::new();
+        resumed
+            .remember_injected_hints(&[Message::user().with_tool_response("read", Ok(response))]);
+        touch_with_command(&mut resumed, "cat pkg/a/file.txt pkg/c/file.txt", root);
+        let text = resumed.collect_new_hints(root).unwrap();
+        assert!(text.contains("THIRD-RULE"));
+        assert!(!text.contains("PARENT-RULE") && !text.contains("FIRST-RULE"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subdirectory_hints_cannot_escape_through_a_file_or_directory_link() {
+        use std::os::unix::fs::symlink;
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        write_hint(&outside, "outside");
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        symlink(&outside, root.join("other")).unwrap();
+        symlink(
+            outside.join(AGENTS_MD_FILENAME),
+            root.join("nested/AGENTS.md"),
+        )
+        .unwrap();
+        let mut tracker = SubdirectoryHintTracker::new();
+        touch_with_command(&mut tracker, "cat other/x.txt nested/y.txt", &root);
+        assert!(tracker.collect_new_hints(&root).is_none());
     }
 
     #[test]

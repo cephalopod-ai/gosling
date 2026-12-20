@@ -457,6 +457,17 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
         .ok_or_else(|| anyhow!("Invalid response format: missing content array"))?;
 
     let mut message = Message::assistant();
+    match response["stop_reason"].as_str() {
+        Some(STOP_REASON_REFUSAL) => {
+            return Err(ProviderError::Refusal {
+                details: REFUSAL_FALLBACK_DETAILS.into(),
+                category: None,
+            }
+            .into())
+        }
+        Some("max_tokens") => message.metadata.output_token_limit_reached = true,
+        _ => {}
+    }
 
     for block in content_blocks {
         match block.get(TYPE_FIELD).and_then(|t| t.as_str()) {
@@ -466,6 +477,13 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
                 }
             }
             Some(TOOL_USE_TYPE) => {
+                if message.metadata.output_token_limit_reached {
+                    return Err(ProviderError::RequestFailed(
+                        "The model reached its output token limit before completing its tool calls"
+                            .into(),
+                    )
+                    .into());
+                }
                 let id = block
                     .get(ID_FIELD)
                     .and_then(|i| i.as_str())
@@ -990,7 +1008,7 @@ where
                                 yield (None, Some(usage));
                             }
                             Err(ProviderError::Refusal { details, category })?;
-                        } else if let Some(details) = stop_details {
+                        } else if let Some(details) = stop_details.filter(|_| stop_reason.as_deref() != Some("max_tokens")) {
                             // No specific handling for these stop details yet —
                             // forward them rather than silently dropping the turn.
                             let mut message = Message::assistant().with_text(format!(
@@ -1058,6 +1076,9 @@ where
             }
         }
 
+        if stop_reason.as_deref() == Some("max_tokens") {
+            yield (Some(Message::assistant().with_output_token_limit()), None);
+        }
         if let Some(usage) = final_usage {
             yield (None, Some(usage));
         }
@@ -1950,6 +1971,64 @@ data: {"type":"message_stop"}"#;
             }
         }
         parts
+    }
+
+    #[tokio::test]
+    async fn output_limit_marks_anthropic_thinking_before_usage() {
+        let blocked = json!({
+            "content":[{"type":"thinking","thinking":"work","signature":"sig"}],
+            "stop_reason":"refusal",
+        });
+        assert!(matches!(
+            response_to_message(&blocked)
+                .unwrap_err()
+                .downcast_ref::<ProviderError>(),
+            Some(ProviderError::Refusal { .. })
+        ));
+        let incomplete = json!({
+            "content":[{"type":"tool_use","id":"call1","name":"write","input":{}}],
+            "stop_reason":"max_tokens",
+        });
+        assert!(response_to_message(&incomplete).is_err());
+        for (reason, expected) in [("max_tokens", true), ("end_turn", false)] {
+            let message = response_to_message(&json!({
+                "content":[{"type":"thinking","thinking":"work","signature":"sig"}],
+                "stop_reason":reason,
+            }))
+            .unwrap();
+            assert_eq!(message.metadata.output_token_limit_reached, expected);
+            let events = [
+                r#"data: {"type":"message_start","message":{"id":"msg_a","role":"assistant","model":"claude-opus","usage":{"input_tokens":1}}}"#.to_owned(),
+                r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"work"}}"#.to_owned(),
+                r#"data: {"type":"content_block_stop","index":0}"#.to_owned(),
+                format!("data: {}", json!({"type":"message_delta","delta":{"stop_reason":reason},"usage":{"output_tokens":3}})),
+                r#"data: {"type":"message_stop"}"#.to_owned(),
+            ].join("\n");
+            let parts = collect_stream_results(&events).await;
+            assert!(parts.iter().all(Result::is_ok));
+            assert_eq!(
+                parts.iter().any(|part| {
+                    part.as_ref().is_ok_and(|(msg, _)| {
+                        msg.as_ref()
+                            .is_some_and(|m| m.metadata.output_token_limit_reached)
+                    })
+                }),
+                expected
+            );
+            assert_eq!(
+                parts
+                    .last()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .1
+                    .as_ref()
+                    .unwrap()
+                    .usage
+                    .output_tokens,
+                Some(3)
+            );
+        }
     }
 
     #[tokio::test]

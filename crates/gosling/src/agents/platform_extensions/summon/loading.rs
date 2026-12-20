@@ -29,7 +29,7 @@ impl SummonClient {
         Tool::new(
             "load",
             "Load knowledge into your current context or discover available sources.\n\n\
-             Call with no arguments to list all available agents.\n\
+             Call with no arguments to list available agents and this session's recent delegate IDs.\n\
              Call with a source name to load its content into your context.\n\
              For background tasks: load(source: \"task_id\") waits for the task and returns the result.\n\
              To cancel a running task: load(source: \"task_id\", cancel: true) stops and returns output.\n\
@@ -121,7 +121,7 @@ impl SummonClient {
 
         if source_name.is_none() {
             return self
-                .handle_load_discovery(&working_dir)
+                .handle_load_discovery(session_id, &working_dir)
                 .await
                 .map(CallToolResult::success);
         }
@@ -129,7 +129,9 @@ impl SummonClient {
         let name = source_name.unwrap();
 
         if is_session_id(name) {
-            let task_result = self.handle_load_task_result(name, cancel, peek).await?;
+            let task_result = self
+                .handle_load_task_result(session_id, name, cancel, peek)
+                .await?;
             let mut meta = Meta::new();
             meta.0.insert(
                 "subagent_session_id".to_string(),
@@ -161,6 +163,7 @@ impl SummonClient {
 
     pub(super) async fn handle_load_discovery(
         &self,
+        session_id: &str,
         working_dir: &Path,
     ) -> Result<Vec<Content>, String> {
         {
@@ -169,9 +172,19 @@ impl SummonClient {
         }
 
         let sources = self.get_sources(working_dir).await;
+        let recent = self
+            .context
+            .session_manager
+            .recent_delegates(session_id)
+            .await
+            .map_err(|e| e.to_string())?;
         let completed = self.completed_tasks.lock().await;
+        let mut sorted_completed: Vec<_> = completed
+            .values()
+            .filter(|t| t.parent_id == session_id)
+            .collect();
 
-        if sources.is_empty() && completed.is_empty() {
+        if sources.is_empty() && sorted_completed.is_empty() && recent.is_empty() {
             return Ok(vec![Content::text(
                 "No sources available for load/delegate.\n\n\
                  Sources are discovered from:\n\
@@ -182,9 +195,17 @@ impl SummonClient {
 
         let mut output = String::from("Available sources for load/delegate:\n");
 
-        if !completed.is_empty() {
+        if !recent.is_empty() {
+            output.push_str("\nRecent delegates (once stopped, use delegate with resume_id and new instructions):\n");
+            for (id, name) in recent {
+                output.push_str(&format!(
+                    "• {id} - {}\n",
+                    safe_truncate(&name, TASK_LABEL_BUDGET)
+                ));
+            }
+        }
+        if !sorted_completed.is_empty() {
             output.push_str("\nCompleted Tasks (awaiting retrieval):\n");
-            let mut sorted_completed: Vec<_> = completed.values().collect();
             sorted_completed.sort_by_key(|t| &t.id);
             for task in sorted_completed {
                 let status = if task.result.is_ok() {

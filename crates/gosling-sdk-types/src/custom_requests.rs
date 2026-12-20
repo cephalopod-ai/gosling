@@ -463,6 +463,56 @@ pub struct AddConfigExtensionRequest {
     pub enabled: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ExtensionConnectionSource {
+    Config { extension: Box<GoslingExtension> },
+    Workspace { id: String, name: String },
+}
+
+impl Default for ExtensionConnectionSource {
+    fn default() -> Self {
+        Self::Config {
+            extension: Box::default(),
+        }
+    }
+}
+
+/// Test MCP initialization without saving a draft, starting OAuth or changing a session.
+/// Explicit testing of stdio servers starts the configured command.
+#[derive(Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
+#[request(method = "_gosling/unstable/config/extensions/test", response = TestExtensionConnectionResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct TestExtensionConnectionRequest {
+    pub source: ExtensionConnectionSource,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_updates: Vec<crate::workspace::CredentialFieldUpdate>,
+}
+
+impl std::fmt::Debug for TestExtensionConnectionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestExtensionConnectionRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionConnectionStatus {
+    Connected,
+    SignInRequired,
+    TimedOut,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct TestExtensionConnectionResponse {
+    pub status: ExtensionConnectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+}
+
 /// Remove a persisted extension from the user's global gosling config.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, JsonRpcRequest)]
 #[request(method = "_gosling/unstable/config/extensions/remove", response = EmptyResponse)]

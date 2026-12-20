@@ -1,5 +1,6 @@
 import { v7 as uuidv7 } from 'uuid';
 import type { TokenState } from './chat';
+import type { ElicitationRequester } from './elicitation';
 
 type JsonObject = Record<string, unknown>;
 export type Role = 'user' | 'assistant';
@@ -122,7 +123,10 @@ export type ActionRequiredData =
       actionType: 'elicitation';
       id: string;
       message: string;
+      requester?: ElicitationRequester;
       requested_schema: unknown;
+      isSubmitted?: boolean;
+      isCancelled?: boolean;
     }
   | {
       action?: string;

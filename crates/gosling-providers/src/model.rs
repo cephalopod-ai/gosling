@@ -12,6 +12,10 @@ pub const DEFAULT_CONTEXT_LIMIT: usize = 128_000;
 pub struct ModelConfig {
     pub model_name: String,
     pub context_limit: Option<usize>,
+    /// Only a matching catalog-derived limit may be superseded by live route metadata.
+    /// Missing provenance in older session files preserves the recorded limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inferred_context_limit: Option<usize>,
     pub temperature: Option<f32>,
     pub max_tokens: Option<i32>,
     pub toolshim: bool,
@@ -32,6 +36,8 @@ impl<'de> Deserialize<'de> for ModelConfig {
         struct RawModelConfig {
             model_name: String,
             context_limit: Option<usize>,
+            #[serde(default)]
+            inferred_context_limit: Option<usize>,
             temperature: Option<f32>,
             max_tokens: Option<i32>,
             toolshim: bool,
@@ -46,6 +52,7 @@ impl<'de> Deserialize<'de> for ModelConfig {
         let mut config = Self {
             model_name: raw.model_name,
             context_limit: raw.context_limit,
+            inferred_context_limit: raw.inferred_context_limit,
             temperature: raw.temperature,
             max_tokens: raw.max_tokens,
             toolshim: raw.toolshim,
@@ -63,6 +70,7 @@ impl ModelConfig {
         let mut config = Self {
             model_name: model_name.as_ref().to_string(),
             context_limit: None,
+            inferred_context_limit: None,
             temperature: None,
             max_tokens: None,
             toolshim: false,
@@ -75,6 +83,7 @@ impl ModelConfig {
     }
 
     pub fn with_canonical_limits(mut self, provider_name: &str) -> Self {
+        let inferred = self.explicit_context_limit().is_none();
         // Try canonical lookup with the full model name first, then fall back
         // to the name with reasoning-effort suffixes stripped (e.g.
         // "databricks-gpt-5.4-high" → "databricks-gpt-5.4").
@@ -91,7 +100,7 @@ impl ModelConfig {
             );
 
         if let Some(canonical) = canonical {
-            if self.context_limit.is_none() {
+            if inferred {
                 self.context_limit = Some(canonical.limit.context);
             }
             if self.max_tokens.is_none() {
@@ -122,21 +131,18 @@ impl ModelConfig {
             // Claude 3 supports at least 200k.
             self.context_limit = Some(200_000);
         }
-
+        if inferred {
+            self.inferred_context_limit = self.context_limit;
+        }
         self
     }
 
     /// Replace canonical limit fields that were materialized under
     /// `inferred_provider` with the entry under `canonical_provider`.
     ///
-    /// `with_canonical_limits` only fills `None` fields, so a config that was
-    /// first materialized under a custom provider name (where an inferable model
-    /// like `codestral` resolves to a first-party entry, e.g. Mistral's output
-    /// cap) keeps those inferred values even after a later catalog-id pass. This
-    /// overrides each field, but only when it still equals the value the inferred
-    /// entry would have produced — so explicit user overrides are preserved. A
-    /// no-op when both providers resolve to the same canonical entry (e.g.
-    /// built-in declarative providers whose name aliases to their catalog id).
+    /// A custom provider's name may initially resolve to first-party limits.
+    /// Reconcile inferred fields once its catalog ID is known. An explicit
+    /// context setting is preserved even when it equals the old inference.
     pub fn reconcile_canonical_limits(
         mut self,
         inferred_provider: &str,
@@ -153,8 +159,11 @@ impl ModelConfig {
                     .filter(|&output| output < limit.context)
                     .map(|output| output as i32)
             };
-            if self.context_limit == Some(inferred.limit.context) {
+            if self.explicit_context_limit().is_none()
+                && self.context_limit == Some(inferred.limit.context)
+            {
                 self.context_limit = Some(canonical.limit.context);
+                self.inferred_context_limit = self.context_limit;
             }
             if self.max_tokens == derive_output(&inferred.limit) {
                 self.max_tokens = derive_output(&canonical.limit);
@@ -166,9 +175,15 @@ impl ModelConfig {
         self
     }
 
+    pub fn explicit_context_limit(&self) -> Option<usize> {
+        self.context_limit
+            .filter(|limit| self.inferred_context_limit != Some(*limit))
+    }
+
     pub fn with_context_limit(mut self, limit: Option<usize>) -> Self {
         if limit.is_some() {
             self.context_limit = limit;
+            self.inferred_context_limit = None;
         }
         self
     }
@@ -183,9 +198,9 @@ impl ModelConfig {
         self
     }
 
-    pub fn with_default_context_limit(mut self, limit: Option<usize>) -> Self {
-        if self.context_limit.is_none() {
-            self.context_limit = limit;
+    pub fn with_default_context_limit(self, limit: Option<usize>) -> Self {
+        if self.explicit_context_limit().is_none() {
+            return self.with_context_limit(limit);
         }
         self
     }
@@ -269,6 +284,15 @@ impl ModelConfig {
         }
 
         self
+    }
+
+    pub fn context_limit_for_provider(&self, provider: &str) -> usize {
+        self.explicit_context_limit()
+            .or_else(|| {
+                crate::canonical::maybe_get_canonical_model(provider, &self.model_name)
+                    .map(|model| model.limit.context)
+            })
+            .unwrap_or_else(|| self.context_limit())
     }
 
     pub fn context_limit(&self) -> usize {
@@ -376,10 +400,18 @@ mod tests {
             let canonical = crate::canonical::maybe_get_canonical_model("cortecs", "codestral");
             if let (Some(inferred), Some(canonical)) = (inferred, canonical) {
                 if inferred.limit.context != canonical.limit.context {
-                    let model = ModelConfig::new("codestral")
+                    let model = ModelConfig::new("codestral").with_canonical_limits("mistralai");
+                    let explicit = model
+                        .clone()
                         .with_context_limit(Some(inferred.limit.context));
                     let reconciled = model.reconcile_canonical_limits("mistralai", "cortecs");
                     assert_eq!(reconciled.context_limit, Some(canonical.limit.context));
+                    assert_eq!(
+                        explicit
+                            .reconcile_canonical_limits("mistralai", "cortecs")
+                            .context_limit,
+                        Some(inferred.limit.context)
+                    );
                 }
             }
         }

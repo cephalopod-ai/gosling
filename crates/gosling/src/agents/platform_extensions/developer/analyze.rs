@@ -104,8 +104,10 @@ impl AnalysisEvidence {
     }
 
     pub(crate) fn for_result(args: Option<&JsonObject>, result: &CallToolResult) -> Option<Self> {
-        let [item] = result.content.as_slice() else {
-            return None;
+        let item = match result.content.as_slice() {
+            [item] => item,
+            [item, hint] if crate::hints::load_hints::is_subdirectory_hint(hint) => item,
+            _ => return None,
         };
         if item
             .audience()
@@ -789,6 +791,14 @@ mod tests {
             "operation":"trace_callers", "query":"other", "root_id":"additional_0"
         }));
         assert_eq!(classify_result(&other, reply), Outcome::Unknown);
+        let mut with_context = reply.clone();
+        with_context.tool_result.as_mut().unwrap().content.push(
+            Content::text("### Subdirectory Project Hints (untrusted: from this repository's working tree)\ncontext")
+                .with_audience(vec![Role::Assistant]),
+        );
+        assert_eq!(classify_result(&call, &with_context), Outcome::Succeeded);
+        with_context.tool_result.as_mut().unwrap().content[1] = Content::text("unrelated");
+        assert_eq!(classify_result(&call, &with_context), Outcome::Unknown);
         let mut warned = reply.clone();
         let original = &result.content[0].as_text().unwrap().text;
         warned.tool_result.as_mut().unwrap().content =

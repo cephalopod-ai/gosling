@@ -100,7 +100,9 @@ impl McpClientTrait for EffectFixture {
 struct ScriptedProvider {
     script: tokio::sync::Mutex<VecDeque<Message>>,
     compaction_calls: AtomicUsize,
+    continuation_calls: AtomicUsize,
     park_after_message: bool,
+    external_tools: bool,
 }
 
 impl ScriptedProvider {
@@ -108,7 +110,9 @@ impl ScriptedProvider {
         Arc::new(Self {
             script: tokio::sync::Mutex::new(script.into()),
             compaction_calls: AtomicUsize::new(0),
+            continuation_calls: AtomicUsize::new(0),
             park_after_message: false,
+            external_tools: false,
         })
     }
 
@@ -123,9 +127,17 @@ impl crate::providers::base::Provider for ScriptedProvider {
         &self,
         _model_config: &gosling_providers::model::ModelConfig,
         system_prompt: &str,
-        _messages: &[Message],
+        messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        if messages.last().is_some_and(|message| {
+            !message.is_user_visible()
+                && message
+                    .as_concat_text()
+                    .starts_with("Your last response ended")
+        }) {
+            self.continuation_calls.fetch_add(1, Ordering::SeqCst);
+        }
         let usage = ProviderUsage::new("mock-model".to_string(), Usage::default());
         let message = if system_prompt.starts_with("## Task Context") {
             self.compaction_calls.fetch_add(1, Ordering::SeqCst);
@@ -139,6 +151,15 @@ impl crate::providers::base::Provider for ScriptedProvider {
                 .pop_front()
                 .unwrap_or_else(|| Message::assistant().with_text("done"))
         };
+        if message.metadata.output_token_limit_reached && !message.content.is_empty() {
+            let mut body = message;
+            body.metadata.output_token_limit_reached = false;
+            return Ok(Box::pin(stream::iter([
+                Ok((Some(body), None)),
+                Ok((None, Some(usage))),
+                Ok((Some(Message::assistant().with_output_token_limit()), None)),
+            ])));
+        }
         let stream = stream_from_single_message(message, usage);
         if self.park_after_message {
             return Ok(Box::pin(stream.chain(stream::pending())));
@@ -148,6 +169,10 @@ impl crate::providers::base::Provider for ScriptedProvider {
 
     fn get_name(&self) -> &str {
         "eia-scripted"
+    }
+
+    fn executes_tools_outside_gosling(&self) -> bool {
+        self.external_tools
     }
 
     async fn get_context_limit(
@@ -418,6 +443,150 @@ impl Harness {
 
 fn prompted_for(transcript: &Transcript, tool: &str) -> bool {
     transcript.prompts.iter().any(|(name, _)| name == tool)
+}
+
+#[tokio::test]
+async fn thinking_only_recovers_without_replaying_tool_effects() {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Auto, SessionType::Hidden)
+        .await;
+    let provider = ScriptedProvider::new(vec![
+        tool_call("effect", EFFECT_TOOL),
+        Message::assistant()
+            .with_thinking("working", "s")
+            .with_text("   "),
+        Message::assistant().with_redacted_thinking("opaque"),
+        Message::assistant()
+            .with_thinking("ready", "s")
+            .with_text("finished"),
+        tool_call("unexpected", EFFECT_TOOL),
+    ]);
+    let agent = harness
+        .agent(&session, GoslingMode::Auto, provider.clone(), "")
+        .await;
+    let transcript = harness
+        .run(&agent, &session, "Apply the change", |_| {
+            panic!("unexpected approval")
+        })
+        .await;
+    assert!(transcript.texts.iter().any(|text| text == "finished"));
+    assert_eq!(provider.script.lock().await.len(), 1);
+    assert_eq!(provider.continuation_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(harness.effects(), 1);
+    let history = harness
+        .sessions
+        .get_session(&session.id, true)
+        .await
+        .unwrap()
+        .conversation
+        .unwrap();
+    assert!(!history
+        .messages()
+        .iter()
+        .any(|m| m.as_concat_text().contains("Your last response ended")));
+    assert_eq!(
+        history
+            .messages()
+            .iter()
+            .filter(|m| m.is_agent_visible())
+            .flat_map(|m| &m.content)
+            .filter(|part| part.as_thinking().is_some() || part.as_redacted_thinking().is_some())
+            .count(),
+        1
+    );
+}
+
+#[test_case::test_case(false, 4; "bounded after three continuations")]
+#[test_case::test_case(true, 1; "no retry for an external tool runner")]
+#[tokio::test]
+async fn thinking_only_stops_with_a_user_visible_error(external: bool, count: usize) {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Auto, SessionType::Hidden)
+        .await;
+    let mut provider =
+        ScriptedProvider::new(vec![Message::assistant().with_thinking("work", ""); 6]);
+    Arc::get_mut(&mut provider).unwrap().external_tools = external;
+    let agent = harness
+        .agent(&session, GoslingMode::Auto, provider.clone(), "")
+        .await;
+    let transcript = harness
+        .run(&agent, &session, "Explain the change", |_| {
+            panic!("unexpected approval")
+        })
+        .await;
+    assert_eq!(provider.script.lock().await.len(), 6 - count);
+    assert_eq!(
+        provider.continuation_calls.load(Ordering::SeqCst),
+        count - 1
+    );
+    assert!(transcript
+        .texts
+        .iter()
+        .any(|text| text.contains("did not answer")));
+    let history = harness
+        .sessions
+        .get_session(&session.id, true)
+        .await
+        .unwrap()
+        .conversation
+        .unwrap();
+    let terminal = history.last().unwrap();
+    assert!(terminal.metadata.terminal_error.is_some());
+    assert!(terminal.is_user_visible() && !terminal.is_agent_visible());
+}
+
+#[test_case::test_case(None, "limit before answering"; "empty response")]
+#[test_case::test_case(Some(""), "Reasoning used the entire"; "reasoning consumes the budget")]
+#[test_case::test_case(Some("partial"), "may be incomplete"; "partial answer")]
+#[tokio::test]
+async fn reasoning_budget_warns_once_without_retrying(answer: Option<&str>, expected: &str) {
+    let harness = Harness::new();
+    let session = harness
+        .session(GoslingMode::Auto, SessionType::Hidden)
+        .await;
+    let mut reply = Message::assistant();
+    if let Some(answer) = answer {
+        reply = reply.with_thinking("work", "s").with_text(answer);
+    }
+    let provider = ScriptedProvider::new(vec![
+        reply.with_output_token_limit(),
+        tool_call("unexpected", EFFECT_TOOL),
+    ]);
+    let agent = harness
+        .agent(&session, GoslingMode::Auto, provider.clone(), "")
+        .await;
+    let transcript = harness
+        .run(&agent, &session, "Answer briefly", |_| {
+            panic!("unexpected approval")
+        })
+        .await;
+    assert_eq!(provider.script.lock().await.len(), 1);
+    assert_eq!(harness.effects(), 0);
+    assert_eq!(
+        transcript
+            .texts
+            .iter()
+            .filter(|text| text.contains(expected))
+            .count(),
+        1
+    );
+    let history = harness
+        .sessions
+        .get_session(&session.id, true)
+        .await
+        .unwrap()
+        .conversation
+        .unwrap();
+    let notice = history.last().unwrap();
+    assert_eq!(
+        notice.metadata.terminal_error.is_some(),
+        answer.is_none_or(str::is_empty)
+    );
+    assert!(notice.metadata.output_token_limit_reached);
+    assert!(notice.as_concat_text().contains(expected));
+    assert!(notice.is_user_visible() && !notice.is_agent_visible());
 }
 
 #[tokio::test]

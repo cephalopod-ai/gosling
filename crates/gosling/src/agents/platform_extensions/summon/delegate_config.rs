@@ -150,6 +150,8 @@ pub(crate) fn delegate_extension_data(
 /// The pieces shared by the synchronous and background delegate paths, which
 /// differ only in how they run the resulting task and report progress.
 pub(super) struct PreparedDelegate {
+    pub(super) slot: SubagentSlot,
+    pub(super) lease: Arc<crate::session::session_manager::SessionTurnLease>,
     pub(super) spec: DelegateSpec,
     pub(super) task_config: TaskConfig,
     pub(super) subagent_mode: GoslingMode,
@@ -158,19 +160,26 @@ pub(super) struct PreparedDelegate {
 }
 
 impl SummonClient {
-    /// Resolve a delegate's spec, task config, and subagent mode, then create
-    /// the subagent session and record its parent linkage.
+    /// Resolve and claim a new or existing assignment before either the
+    /// foreground or background runner starts loading extensions.
     pub(super) async fn prepare_delegate(
         &self,
         session_id: &str,
         params: &DelegateParams,
         session: &crate::session::Session,
         subagent_session_name: String,
+        token: &CancellationToken,
     ) -> Result<PreparedDelegate, String> {
         if session.session_type == SessionType::SubAgent || session.id != session_id {
             return Err("Subagents cannot delegate further tasks".to_string());
         }
         ensure_parent_allows_delegation(session.gosling_mode)?;
+        let slot = SubagentSlot::reserve()?;
+        let resume = self
+            .resume_assignment(session, params, token)
+            .await
+            .map_err(|e| e.to_string())?;
+        let params = resume.as_ref().map(|saved| &saved.params).unwrap_or(params);
         let working_dir = session.working_dir.clone();
         let spec = self.build_delegate_spec(params, &working_dir).await?;
 
@@ -218,21 +227,49 @@ impl SummonClient {
             task_config.provider.executes_tools_outside_gosling(),
         )
         .map_err(|e| e.to_string())?;
-        let subagent_session = self
-            .context
-            .session_manager
-            .create_subagent_session(
+        let manager = &self.context.session_manager;
+        let resuming = resume.is_some();
+        let (subagent_session, lease, checkpoint) = if let Some(saved) = resume {
+            saved
+                .verify(&spec, &task_config, subagent_mode, &extension_data)
+                .map_err(|e| e.to_string())?;
+            (saved.child, saved.lease, saved.checkpoint)
+        } else {
+            let child = manager
+                .create_subagent_session(
+                    session,
+                    task_config.parent_working_dir.clone(),
+                    subagent_session_name,
+                    subagent_mode,
+                    extension_data,
+                    (task_config.provider.get_name(), &task_config.model_config),
+                )
+                .await
+                .map_err(|e| format!("Failed to create subagent session: {e}"))?;
+            let lease = manager
+                .acquire_session_turn_lease(&child.id, Some(token))
+                .await
+                .map_err(|e| e.to_string())?;
+            let checkpoint = resume::new_checkpoint(
                 session,
-                task_config.parent_working_dir.clone(),
-                subagent_session_name,
-                subagent_mode,
-                extension_data,
-                (task_config.provider.get_name(), &task_config.model_config),
+                &child,
+                params,
+                &spec,
+                task_config
+                    .max_turns
+                    .expect("TaskConfig always sets max_turns"),
             )
+            .map_err(|e| e.to_string())?;
+            (child, Arc::new(lease), checkpoint)
+        };
+        manager
+            .authorize_delegate_run(session, &subagent_session.id, &lease, &checkpoint, resuming)
             .await
-            .map_err(|e| format!("Failed to create subagent session: {e}"))?;
+            .map_err(|e| e.to_string())?;
 
         Ok(PreparedDelegate {
+            slot,
+            lease,
             spec,
             task_config,
             subagent_mode,
@@ -368,6 +405,14 @@ impl SummonClient {
             .ok_or_else(|| anyhow::anyhow!("No provider configured"))?;
 
         let model_config = self.resolve_model_config(params, spec, session, &provider_name)?;
+        // Match Agent::update_provider's persisted model before binding the
+        // checkpoint, including limits inferred for custom providers.
+        let model_config = match providers::get_from_registry(&provider_name).await {
+            Ok(entry) => entry
+                .normalize_model_config(model_config.clone())
+                .unwrap_or(model_config),
+            Err(_) => model_config,
+        };
         let create = providers::create_with_working_dir(
             &provider_name,
             Vec::new(),

@@ -226,6 +226,11 @@
       "responseType": "EmptyResponse"
     },
     {
+      "method": "_gosling/unstable/config/extensions/test",
+      "requestType": "TestExtensionConnectionRequest_unstable",
+      "responseType": "TestExtensionConnectionResponse_unstable"
+    },
+    {
       "method": "_gosling/unstable/config/extensions/remove",
       "requestType": "RemoveConfigExtensionRequest_unstable",
       "responseType": "EmptyResponse"

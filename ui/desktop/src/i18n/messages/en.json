@@ -380,6 +380,18 @@
   "baseChat.goHome": {
     "defaultMessage": "Go home"
   },
+  "baseChat.loadingHistory": {
+    "defaultMessage": "Loading older history"
+  },
+  "baseChat.newerMessages": {
+    "defaultMessage": "Show newer messages"
+  },
+  "baseChat.olderHistory": {
+    "defaultMessage": "Older history available"
+  },
+  "baseChat.olderMessages": {
+    "defaultMessage": "Show older messages"
+  },
   "baseChat.reconnect": {
     "defaultMessage": "Reconnect"
   },
@@ -476,14 +488,23 @@
   "chatInput.dictationError": {
     "defaultMessage": "Dictation Error"
   },
+  "chatInput.failedToReadFile": {
+    "defaultMessage": "Could not get a local path for {name}."
+  },
   "chatInput.failedToReadImage": {
     "defaultMessage": "Failed to read image file"
+  },
+  "chatInput.imageLimit": {
+    "defaultMessage": "Attach up to {limit} images per message."
   },
   "chatInput.navigationShortcut": {
     "defaultMessage": "{prefix}↑/{prefix}↓ to navigate messages"
   },
   "chatInput.processingDroppedFiles": {
     "defaultMessage": "Processing dropped files..."
+  },
+  "chatInput.quoteSelection": {
+    "defaultMessage": "Quote selection"
   },
   "chatInput.recording": {
     "defaultMessage": "Recording..."
@@ -1226,6 +1247,12 @@
   "elicitationRequest.expired": {
     "defaultMessage": "This request has expired. The extension will need to ask again."
   },
+  "elicitationRequest.extension": {
+    "defaultMessage": "Requested by extension {name}"
+  },
+  "elicitationRequest.provider": {
+    "defaultMessage": "Requested by provider {name}"
+  },
   "elicitationRequest.submit": {
     "defaultMessage": "Submit"
   },
@@ -1234,6 +1261,9 @@
   },
   "elicitationRequest.submitted": {
     "defaultMessage": "Information submitted"
+  },
+  "elicitationRequest.unknownRequester": {
+    "defaultMessage": "Requester could not be verified"
   },
   "elicitationRequest.waitingForResponse": {
     "defaultMessage": "Waiting for your response ({timeRemaining} remaining)"
@@ -1291,6 +1321,39 @@
   },
   "extensionConfigFields.endpointRequired": {
     "defaultMessage": "Endpoint URL is required"
+  },
+  "extensionConnection.commandNotice": {
+    "defaultMessage": "Testing runs the command above with the entered credentials."
+  },
+  "extensionConnection.connected": {
+    "defaultMessage": "Connected. No settings were saved."
+  },
+  "extensionConnection.connectedVersion": {
+    "defaultMessage": "Connected using MCP {version}. No settings were saved."
+  },
+  "extensionConnection.failed": {
+    "defaultMessage": "Could not initialize MCP. Check the command or endpoint and credentials."
+  },
+  "extensionConnection.httpNotice": {
+    "defaultMessage": "Testing contacts this endpoint with the entered credentials."
+  },
+  "extensionConnection.signIn": {
+    "defaultMessage": "Sign-in required. This test does not use existing OAuth grants or open a browser."
+  },
+  "extensionConnection.test": {
+    "defaultMessage": "Test connection"
+  },
+  "extensionConnection.testing": {
+    "defaultMessage": "Testing connection…"
+  },
+  "extensionConnection.timeout": {
+    "defaultMessage": "Connection timed out. Check the server and startup timeout."
+  },
+  "extensionConnection.unavailable": {
+    "defaultMessage": "Could not test this connection. Check the destination and credentials."
+  },
+  "extensionConnection.workspaceNotice": {
+    "defaultMessage": "Testing starts this MCP server, including any configured local command, with the workspace credentials and edits above."
   },
   "extensionInfoFields.descriptionLabel": {
     "defaultMessage": "Description"
@@ -1463,14 +1526,14 @@
   "extensionsView.heading": {
     "defaultMessage": "Extensions"
   },
+  "extensionsView.importRegistry": {
+    "defaultMessage": "Import MCP server"
+  },
   "extensionsView.searchPlaceholder": {
     "defaultMessage": "Search extensions..."
   },
   "externalBackendSection.certFingerprint": {
     "defaultMessage": "Certificate Fingerprint (optional)"
-  },
-  "externalBackendSection.certFingerprintHelp": {
-    "defaultMessage": "Pin a specific TLS certificate fingerprint. If omitted, the certificate is trusted on first use (TOFU)."
   },
   "externalBackendSection.certFingerprintPlaceholder": {
     "defaultMessage": "AA:BB:CC:... or sha256/base64"
@@ -1507,6 +1570,9 @@
   },
   "externalBackendSection.title": {
     "defaultMessage": "External Backend (ACP)"
+  },
+  "externalBackendSection.tlsPinHelp": {
+    "defaultMessage": "Enter the SHA-256 fingerprint for a self-signed TLS certificate. Leave blank to use the system trust store."
   },
   "externalBackendSection.urlBaseError": {
     "defaultMessage": "URL must be the backend base URL before /acp, without query parameters or fragments"
@@ -1979,6 +2045,9 @@
   "mcpAppRenderer.playingInPip": {
     "defaultMessage": "Playing in Picture-in-Picture"
   },
+  "mcpAppRenderer.resizePipWindow": {
+    "defaultMessage": "Resize Picture-in-Picture from the top left (use arrow keys)"
+  },
   "mentionPopover.itemsFound": {
     "defaultMessage": "{count,plural,one{# item found} other{# items found}}"
   },
@@ -2417,14 +2486,8 @@
   "permissionSetting.permissionRulesDescription": {
     "defaultMessage": "Configure how Gosling handles extension tool permissions, including broad allow or deny rules for an entire toolset."
   },
-  "progressiveMessageList.loadingMessages": {
-    "defaultMessage": "Loading messages... ({renderedCount}/{totalCount})"
-  },
   "progressiveMessageList.modelChanged": {
     "defaultMessage": "Model changed: {previousModel} → {currentModel}"
-  },
-  "progressiveMessageList.searchHint": {
-    "defaultMessage": "Press Cmd/Ctrl+F to load all messages immediately for search"
   },
   "promptsSettings.allPromptsReset": {
     "defaultMessage": "All prompts reset to defaults"
@@ -2705,6 +2768,48 @@
   "providerSetupActions.submit": {
     "defaultMessage": "Submit"
   },
+  "registryImport.empty": {
+    "defaultMessage": "No compatible servers found. Try another name or add a custom extension."
+  },
+  "registryImport.formats": {
+    "defaultMessage": "Supports public HTTPS Streamable HTTP endpoints and pinned npm or PyPI stdio packages with literal arguments. Other configurations are omitted. Search checks the first 30 matches."
+  },
+  "registryImport.help": {
+    "defaultMessage": "Review the exact command or endpoint before adding an extension. Registry listings and local files may contain untrusted software."
+  },
+  "registryImport.inspect": {
+    "defaultMessage": "Inspect JSON"
+  },
+  "registryImport.invalid": {
+    "defaultMessage": "Choose a valid server.json file up to 1 MiB."
+  },
+  "registryImport.local": {
+    "defaultMessage": "Choose server.json"
+  },
+  "registryImport.notes": {
+    "defaultMessage": "{source} · {name} · {version}. Verify the destination before testing or saving. Enter your own credentials and remove unused optional fields."
+  },
+  "registryImport.optional": {
+    "defaultMessage": "Optional fields"
+  },
+  "registryImport.paste": {
+    "defaultMessage": "Paste server.json"
+  },
+  "registryImport.query": {
+    "defaultMessage": "Server name"
+  },
+  "registryImport.review": {
+    "defaultMessage": "Review"
+  },
+  "registryImport.search": {
+    "defaultMessage": "Search MCP Registry"
+  },
+  "registryImport.searchError": {
+    "defaultMessage": "Unable to reach the MCP Registry. Try again or import a local file."
+  },
+  "registryImport.title": {
+    "defaultMessage": "Import an MCP server"
+  },
   "researchInitialInputs.browse": {
     "defaultMessage": "Browse files"
   },
@@ -2798,6 +2903,18 @@
   "responseStyle.detailedLabel": {
     "defaultMessage": "Detailed"
   },
+  "responseStyle.expandThinking": {
+    "defaultMessage": "Auto-expand thinking blocks"
+  },
+  "responseStyle.expandThinkingDescription": {
+    "defaultMessage": "Open thinking blocks automatically until the answer starts. You can always open them manually."
+  },
+  "responseStyle.saveThinkingError": {
+    "defaultMessage": "Could not save the thinking preference. Try again."
+  },
+  "runStatus.active": {
+    "defaultMessage": "A run was active on this server at the last check."
+  },
   "runStatus.activity": {
     "defaultMessage": "Activity"
   },
@@ -2830,6 +2947,9 @@
   },
   "runStatus.idle": {
     "defaultMessage": "Idle: {count} min"
+  },
+  "runStatus.idleServer": {
+    "defaultMessage": "No run was active on this server at the last check."
   },
   "runStatus.lastCheck": {
     "defaultMessage": "Last check: {time}"
@@ -2992,6 +3112,9 @@
   },
   "sessionActionsHeader.duplicated": {
     "defaultMessage": "Session duplicated"
+  },
+  "sessionActionsHeader.exportFailed": {
+    "defaultMessage": "Failed to export session: {error}"
   },
   "sessionActionsHeader.fullTextTitle": {
     "defaultMessage": "Text value"
@@ -3160,6 +3283,9 @@
   },
   "sessions.action.export": {
     "defaultMessage": "Export session"
+  },
+  "sessions.action.exportHtml": {
+    "defaultMessage": "Export session as HTML"
   },
   "sessions.action.openNewWindow": {
     "defaultMessage": "Open in new window"
@@ -3925,6 +4051,9 @@
   },
   "themeSelector.theme": {
     "defaultMessage": "Theme"
+  },
+  "thinkingContent.thinking": {
+    "defaultMessage": "Thinking"
   },
   "threadNavigator.image": {
     "defaultMessage": "Image message"

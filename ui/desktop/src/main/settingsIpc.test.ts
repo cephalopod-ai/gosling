@@ -43,8 +43,28 @@ describe('settings IPC registration', () => {
     );
     const invoke = (channel: string, id: number, ...args: unknown[]) =>
       handle.mock.calls.find(([name]) => name === channel)![1]({ sender: { id } }, ...args);
-    return { settings, updateSettings, invoke, getSecret: () => secret };
+    return { settings, updateSettings, invoke, handle, getSecret: () => secret };
   }
+
+  it('only forwards Registry searches from the main frame to the fixed metadata endpoint', async () => {
+    const { handle } = settingsFixture();
+    const search = handle.mock.calls.find(
+      ([channel]) => channel === desktopCommandChannels.searchMcpRegistry
+    )![1];
+    const fetch = vi.fn().mockResolvedValue(Response.json({ servers: [] }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const mainFrame = {};
+      const sender = { mainFrame };
+      expect(() => search({ sender, senderFrame: {} }, 'weather')).toThrow('desktop window');
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(search({ sender, senderFrame: mainFrame }, 'weather')).resolves.toEqual([]);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0][0].origin).toBe('https://registry.modelcontextprotocol.io');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it.each([{ url: 'https://new.example.com' }, { certFingerprint: 'ab'.repeat(32) }])(
     'requires a new external secret after changing %o',

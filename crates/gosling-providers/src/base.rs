@@ -293,12 +293,15 @@ pub enum PermissionRouting {
 }
 
 pub fn model_info_for_provider_model(provider_name: &str, model_name: &str) -> ModelInfo {
-    let registry = CanonicalModelRegistry::bundled().ok();
-    let canonical = registry.as_ref().and_then(|registry| {
-        let canonical_id = map_to_canonical_model(provider_name, model_name, registry)?;
-        let (provider, model) = canonical_id.split_once('/')?;
-        registry.get(provider, model)
-    });
+    let canonical = crate::canonical::maybe_get_canonical_model(provider_name, model_name);
+    let input_token_cost = canonical
+        .as_ref()
+        .and_then(|model| model.cost.input)
+        .map(|price| price / 1_000_000.0);
+    let output_token_cost = canonical
+        .as_ref()
+        .and_then(|model| model.cost.output)
+        .map(|price| price / 1_000_000.0);
 
     let reasoning = canonical
         .as_ref()
@@ -312,9 +315,10 @@ pub fn model_info_for_provider_model(provider_name: &str, model_name: &str) -> M
             .with_canonical_limits(provider_name)
             .context_limit
             .unwrap_or(0),
-        input_token_cost: None,
-        output_token_cost: None,
-        currency: None,
+        input_token_cost,
+        output_token_cost,
+        currency: (input_token_cost.is_some() || output_token_cost.is_some())
+            .then(|| "$".to_string()),
         supports_cache_control: None,
         reasoning,
     }
@@ -511,6 +515,8 @@ pub async fn collect_stream(
         if let Some(msg) = msg_opt {
             final_message = Some(match final_message {
                 Some(mut prev) => {
+                    prev.metadata.output_token_limit_reached |=
+                        msg.metadata.output_token_limit_reached;
                     for new_content in msg.content {
                         match (&mut prev.content.last_mut(), &new_content) {
                             // Coalesce consecutive text blocks
@@ -543,6 +549,11 @@ pub async fn collect_stream(
         // the same way rather than letting one silently pass as success:
         // callers of `complete()` already handle `ProviderError`, so this
         // reuses that existing path instead of going undetected.
+        Some(msg) if msg.content.is_empty() && msg.metadata.output_token_limit_reached => Err(
+            ProviderError::ExecutionError(
+                "The model reached its output token limit before answering. Reduce reasoning effort or raise the output limit.".to_string(),
+            ),
+        ),
         Some(msg) if msg.content.is_empty() => Err(ProviderError::ExecutionError(
             "Stream yielded an empty message with no content".to_string(),
         )),
@@ -712,9 +723,9 @@ pub trait Provider: Send + Sync {
     ///
     /// Providers may override this to enrich the limit with provider-specific
     /// metadata (e.g. cached model info or a value captured from a remote
-    /// session). The default returns the limit derived from the model config.
+    /// session). An automatic limit can change after a catalog refresh.
     async fn get_context_limit(&self, model_config: &ModelConfig) -> Result<usize, ProviderError> {
-        Ok(model_config.context_limit())
+        Ok(model_config.context_limit_for_provider(self.canonical_provider_id()))
     }
 
     fn retry_config(&self) -> RetryConfig {
@@ -726,14 +737,12 @@ pub trait Provider: Send + Sync {
     }
 
     async fn fetch_supported_model_info(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        Ok(self
-            .fetch_supported_models()
-            .await?
-            .iter()
-            .map(|model_name| {
-                model_info_for_provider_model(self.canonical_provider_id(), model_name)
-            })
-            .collect())
+        let names = self.fetch_supported_models().await?;
+        let mut models = Vec::with_capacity(names.len());
+        for name in names {
+            models.push(self.fetch_model_info(&name).await?);
+        }
+        Ok(models)
     }
 
     async fn fetch_model_info(&self, model_name: &str) -> Result<ModelInfo, ProviderError> {
@@ -758,13 +767,13 @@ pub trait Provider: Send + Sync {
             return Ok(all_models);
         }
 
-        let registry = CanonicalModelRegistry::bundled().map_err(|e| {
+        let registry = CanonicalModelRegistry::current().map_err(|e| {
             ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
         })?;
 
         let provider_name = self.canonical_provider_id();
 
-        let inventory = filter_recommended_models(provider_name, &all_models, toolshim, registry);
+        let inventory = filter_recommended_models(provider_name, &all_models, toolshim, &registry);
 
         if inventory.models.is_empty() && !inventory.excluded_compatibility {
             Ok(all_models)
@@ -777,28 +786,26 @@ pub trait Provider: Send + Sync {
         &self,
         toolshim: bool,
     ) -> Result<Vec<ModelInfo>, ProviderError> {
-        Ok(self
-            .fetch_recommended_models(toolshim)
-            .await?
-            .iter()
-            .map(|model_name| {
-                model_info_for_provider_model(self.canonical_provider_id(), model_name)
-            })
-            .collect())
+        let names = self.fetch_recommended_models(toolshim).await?;
+        let mut models = Vec::with_capacity(names.len());
+        for name in names {
+            models.push(self.fetch_model_info(&name).await?);
+        }
+        Ok(models)
     }
 
     async fn map_to_canonical_model(
         &self,
         provider_model: &str,
     ) -> Result<Option<String>, ProviderError> {
-        let registry = CanonicalModelRegistry::bundled().map_err(|e| {
+        let registry = CanonicalModelRegistry::current().map_err(|e| {
             ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
         })?;
 
         Ok(map_to_canonical_model(
             self.canonical_provider_id(),
             provider_model,
-            registry,
+            &registry,
         ))
     }
 
@@ -1032,6 +1039,17 @@ mod tests {
         let (msg, usage) = collect_stream(Box::pin(stream)).await.unwrap();
         assert_eq!(content_to_strings(&msg), vec!["Hello"]);
         assert_eq!(usage.model, "unknown");
+    }
+
+    #[tokio::test]
+    async fn test_collect_stream_keeps_output_limit_from_a_separate_chunk() {
+        let stream = futures::stream::iter([
+            Ok((Some(Message::assistant().with_text("partial")), None)),
+            Ok((Some(Message::assistant().with_output_token_limit()), None)),
+        ]);
+        let (message, _) = collect_stream(Box::pin(stream)).await.unwrap();
+        assert!(message.metadata.output_token_limit_reached);
+        assert_eq!(message.as_concat_text(), "partial");
     }
 
     #[tokio::test]

@@ -116,6 +116,7 @@ fn pending_openai_models() -> Vec<(&'static str, CanonicalModel)> {
                     output: Some(50.0),
                     cache_read: Some(1.0),
                     cache_write: Some(12.5),
+                    tiers: vec![],
                 },
                 limit: Limit {
                     context: 1_050_000,
@@ -147,6 +148,7 @@ fn pending_openai_models() -> Vec<(&'static str, CanonicalModel)> {
                     output: Some(10.0),
                     cache_read: Some(0.1),
                     cache_write: Some(2.5),
+                    tiers: vec![],
                 },
                 limit: Limit {
                     context: 1_050_000,
@@ -229,6 +231,7 @@ fn frontier_opus(id: &str, name: &str, knowledge: &str, release_date: &str) -> C
             output: Some(25.0),
             cache_read: Some(0.5),
             cache_write: Some(6.25),
+            tiers: vec![],
         },
         limit: Limit {
             context: 1_000_000,
@@ -336,6 +339,7 @@ fn retired_sonnet(
             output: Some(15.0),
             cache_read: Some(0.3),
             cache_write: Some(3.75),
+            tiers: vec![],
         },
         limit: Limit {
             context: 200_000,

@@ -730,6 +730,28 @@ fn object_arguments(arguments: Value) -> anyhow::Result<serde_json::Map<String, 
     }
 }
 
+pub(crate) fn incomplete_response_error(response: &Value, yielded_text: bool) -> ProviderError {
+    let reason = response["incomplete_details"]["reason"]
+        .as_str()
+        .unwrap_or("unknown reason");
+    if reason == "max_output_tokens" {
+        let usage = &response["usage"];
+        let reasoning = usage["output_tokens_details"]["reasoning_tokens"].as_u64();
+        let guidance = if !yielded_text
+            && reasoning.is_some_and(|tokens| tokens > 0)
+            && reasoning == usage["output_tokens"].as_u64()
+        {
+            "Reasoning used the entire output token budget before the model could answer. Reduce reasoning effort or increase the output limit."
+        } else {
+            "The model reached its output token limit. The answer may be incomplete. Reduce reasoning effort or increase the output limit."
+        };
+        return ProviderError::RequestFailed(guidance.to_string());
+    }
+    ProviderError::RequestFailed(redact_provider_error_text(&format!(
+        "Responses API returned an incomplete response: {reason}"
+    )))
+}
+
 pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Result<Message> {
     if response.status != "completed" {
         return Err(ProviderError::RequestFailed(format!(
@@ -1023,11 +1045,7 @@ where
                 }
 
                 ResponsesStreamEvent::ResponseIncomplete { response, .. } => {
-                    let reason = response.get("incomplete_details").and_then(|details| details.get("reason"))
-                        .and_then(Value::as_str).unwrap_or("unknown reason");
-                    Err::<(), ProviderError>(ProviderError::RequestFailed(redact_provider_error_text(
-                        &format!("Responses API returned an incomplete response: {reason}")
-                    )))?;
+                    Err::<(), ProviderError>(incomplete_response_error(&response, yielded_any_content))?;
                 }
 
                 ResponsesStreamEvent::Error { error } => {
@@ -1072,6 +1090,28 @@ mod tests {
     use futures::StreamExt;
     use rmcp::model::CallToolRequestParams;
     use rmcp::object;
+
+    #[tokio::test]
+    async fn output_limit_reports_hidden_reasoning_without_releasing_tools() {
+        let response = json!({
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "usage": {"output_tokens": 32, "output_tokens_details": {"reasoning_tokens": 18}}
+        });
+        assert!(incomplete_response_error(&response, false)
+            .to_string()
+            .contains("answer may be incomplete"));
+        let lines = [
+            r#"data: {"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"type":"function_call","call_id":"call_abc","name":"read","arguments":"{}"}}"#,
+            r#"data: {"type":"response.incomplete","sequence_number":2,"response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"output_tokens":32,"output_tokens_details":{"reasoning_tokens":32}}}}"#,
+        ];
+        let stream = tokio_stream::iter(lines.map(|line| Ok(line.to_owned())));
+        let mut messages = std::pin::pin!(responses_api_to_streaming_message(stream));
+        let error = messages.next().await.unwrap().unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Reasoning used the entire output token budget"));
+        assert!(messages.next().await.is_none());
+    }
 
     #[tokio::test]
     async fn done_without_response_completed_does_not_release_tools() {
@@ -1531,6 +1571,7 @@ mod tests {
     fn test_history_preserves_chronological_order() {
         let model_config = ModelConfig {
             model_name: "gpt-5.2-codex".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1622,6 +1663,7 @@ mod tests {
     fn test_responses_tools_include_strict_false() {
         let model_config = ModelConfig {
             model_name: "gpt-5.4".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1665,6 +1707,7 @@ mod tests {
         ] {
             let model_config = ModelConfig {
                 model_name: model_name.to_string(),
+                inferred_context_limit: None,
                 context_limit: None,
                 temperature: None,
                 max_tokens: None,
@@ -1726,6 +1769,7 @@ mod tests {
         for model_name in ["gpt-5.4", "o3", "gpt-5-nano"] {
             let model_config = ModelConfig {
                 model_name: model_name.to_string(),
+                inferred_context_limit: None,
                 context_limit: None,
                 temperature: None,
                 max_tokens: None,
@@ -1751,6 +1795,7 @@ mod tests {
         let _guard = env_lock::lock_env([("GOSLING_THINKING_EFFORT", Some("high"))]);
         let model_config = ModelConfig {
             model_name: "gpt-4o".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1773,6 +1818,7 @@ mod tests {
     fn test_request_params_override_store() {
         let model_config = ModelConfig {
             model_name: "o3".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1800,6 +1846,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1846,6 +1893,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1882,6 +1930,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1913,6 +1962,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1943,6 +1993,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -1977,6 +2028,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2013,6 +2065,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2038,6 +2091,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2069,6 +2123,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2100,6 +2155,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2242,6 +2298,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2279,6 +2336,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,
@@ -2316,6 +2374,7 @@ mod tests {
 
         let model_config = ModelConfig {
             model_name: "gpt-5.5".to_string(),
+            inferred_context_limit: None,
             context_limit: None,
             temperature: None,
             max_tokens: None,

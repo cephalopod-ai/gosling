@@ -100,6 +100,9 @@ export function normalizeGooseServer(server: any): MCPServer {
 }
 
 export function normalizeGoslingServer(server: any): MCPServer {
+  const fromGoose =
+    server?.sourceCatalog === "goose" &&
+    server?.sourceCatalogUrl === GOOSE_SERVERS_URL;
   return {
     id: asString(server?.id),
     name: asString(server?.name || server?.id),
@@ -117,6 +120,9 @@ export function normalizeGoslingServer(server: any): MCPServer {
       normalizeRequiredEntry,
     ),
     headers: asArray(server?.headers).map(normalizeRequiredEntry),
+    sourceCatalog: fromGoose ? "goose" : "gosling",
+    sourceCatalogUrl: fromGoose ? GOOSE_SERVERS_URL : "/servers.json",
+    ...(fromGoose ? { compatibilityNote: GOOSE_COMPATIBILITY_NOTE } : {}),
   };
 }
 

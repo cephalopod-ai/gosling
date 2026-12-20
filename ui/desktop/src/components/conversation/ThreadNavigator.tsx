@@ -5,6 +5,7 @@ import { getTextAndImageContent, type Message } from '../../types/message';
 import { cn } from '../../utils';
 import { getMotionAwareScrollBehavior } from '../../utils/motion';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/Tooltip';
+import { MESSAGE_PAGE_SIZE } from './messageWindow';
 
 const i18n = defineMessages({
   label: {
@@ -132,6 +133,7 @@ export default function ThreadNavigator({
   const [isScrollable, setIsScrollable] = useState(false);
   const markerTrackRef = useRef<HTMLDivElement>(null);
   const turnButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingFocus = useRef<number | null>(null);
   const turns = useMemo(
     () => getThreadTurns(messages, intl.formatMessage(i18n.image)),
     [intl, messages]
@@ -249,7 +251,9 @@ export default function ThreadNavigator({
         return;
       }
       event.preventDefault();
-      turnButtonRefs.current[nextTurnIndex]?.focus();
+      const nextButton = turnButtonRefs.current[nextTurnIndex];
+      if (nextButton) nextButton.focus();
+      else pendingFocus.current = nextTurnIndex;
       jumpToTurn(nextTurnIndex);
     },
     [jumpToTurn, turns.length]
@@ -277,6 +281,12 @@ export default function ThreadNavigator({
     return null;
   }
 
+  const activeTurn = selectedTurn ?? visibleTurn;
+  const firstTurn = Math.max(
+    0,
+    Math.min(activeTurn - MESSAGE_PAGE_SIZE / 2, turns.length - MESSAGE_PAGE_SIZE)
+  );
+
   return (
     <nav
       aria-label={intl.formatMessage(i18n.label)}
@@ -303,8 +313,8 @@ export default function ThreadNavigator({
         ref={markerTrackRef}
         className="my-2 flex min-h-0 flex-1 flex-col items-center overflow-y-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {turns.map((turn, turnIndex) => {
-          const activeTurn = selectedTurn ?? visibleTurn;
+        {turns.slice(firstTurn, firstTurn + MESSAGE_PAGE_SIZE).map((turn, index) => {
+          const turnIndex = index + firstTurn;
           const isActive = turnIndex === activeTurn;
           const label = intl.formatMessage(i18n.turn, {
             current: turnIndex + 1,
@@ -318,6 +328,10 @@ export default function ThreadNavigator({
                 <button
                   ref={(button) => {
                     turnButtonRefs.current[turnIndex] = button;
+                    if (button && pendingFocus.current === turnIndex) {
+                      pendingFocus.current = null;
+                      button.focus();
+                    }
                   }}
                   type="button"
                   data-thread-turn-control={turnIndex}

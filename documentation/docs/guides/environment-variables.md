@@ -66,6 +66,23 @@ export GOSLING_PROVIDER__HOST="https://api.anthropic.com"
 export GOSLING_PROVIDER__API_KEY="your-api-key-here"
 ```
 
+### Public Model Metadata
+
+| Variable | Purpose | Values | Default |
+|----------|---------|---------|---------|
+| `GOSLING_MODELS_DEV_OFFLINE` | Skip downloads from [models.dev](https://models.dev/) during model discovery | Any value, including `0` or an empty string, disables downloads. Unset the variable to enable them. | Unset |
+
+Provider configuration and model discovery can refresh public metadata for context
+windows, image support, reasoning and estimated costs. Gosling requests the same
+public catalog for every provider, without sending account credentials, selected
+model names or conversation data. The cache file `models-dev-v1.json` in Gosling's
+state directory stays fresh for 24 hours. Failed downloads leave the previous
+snapshot available. A compressed catalog ships with Gosling for first use offline.
+
+Set `GOSLING_MODELS_DEV_OFFLINE=1` to use cached and bundled metadata only.
+Configured providers can still receive requests for available models and their
+[context windows](/docs/guides/sessions/smart-context-management#model-context-limit-overrides).
+
 ### Claude Thinking Configuration
 
 These variables control Claude's reasoning behavior. Supported on Anthropic and Databricks providers.
@@ -170,7 +187,8 @@ These variables control how gosling manages conversation sessions and context.
 | `GOSLING_CONTEXT_STRATEGY` | Controls how gosling handles context limit exceeded situations | "summarize", "truncate", "clear", "prompt" | "prompt" (interactive), "summarize" (headless) |
 | `GOSLING_MAX_TURNS` | [Maximum number of turns](/docs/guides/sessions/smart-context-management#maximum-turns) allowed without user input | Integer (e.g., 10, 50, 100) | 1000 |
 | `GOSLING_SUBAGENT_MAX_TURNS` | Sets the maximum turns allowed for a [subagent](/docs/guides/context-engineering/subagents) to complete before timeout. Can be overridden by `max_turns` in subagent tool calls. | Integer (e.g., 25) | 25 |
-| `GOSLING_MAX_BACKGROUND_TASKS` | Sets the maximum number of concurrent background [subagent](/docs/guides/context-engineering/subagents) tasks gosling can run at once | Integer (e.g., 1, 5, 10) | 5 |
+| `GOSLING_MAX_CONCURRENT_SUBAGENTS` | Limits simultaneous foreground and background [delegates](/docs/guides/context-engineering/subagents), including follow-ups, across one Gosling process. Orchestrator starts and message turns share this limit. Excess requests return an error immediately. | Nonnegative integer, `0` disables delegation | 5 |
+| `GOSLING_MAX_BACKGROUND_TASKS` | Adds a separate limit on concurrent background tasks for each Summon client. Both limits apply. | Integer (e.g., 1, 5, 10) | 5 |
 | `GOSLING_SYNC_DELEGATE_TIMEOUT_SECS` | Wall-clock budget for a synchronous `delegate` call. On expiry the subagent is cancelled and the tool call returns an error naming its session; the task is never retried automatically. Set `0` to remove the bound. Background delegates (`async: true`) are unaffected. | Integer seconds, or 0 to disable | 1800 |
 | `CONTEXT_FILE_NAMES` | Specifies custom filenames for [hint/context files](/docs/guides/context-engineering/using-goslinghints#custom-context-files) | JSON array of strings (e.g., `["CLAUDE.md", ".goslinghints"]`) | `[".goslinghints", "AGENTS.md"]` |
 | `GOSLING_DISABLE_SESSION_NAMING` | Disables automatic AI-generated session naming; avoids the background model call and keeps the default "CLI Session" (gosling CLI) or "New Chat" (gosling Desktop) | "1", "true" (case-insensitive) to enable | false |

@@ -94,20 +94,28 @@ impl McpClientTrait for SummonClient {
         rx
     }
 
-    async fn get_moim(&self, _session_id: &str) -> Option<String> {
+    async fn get_moim(&self, session_id: &str) -> Option<String> {
         self.cleanup_completed_tasks().await;
 
         let running = self.background_tasks.lock().await;
         let completed = self.completed_tasks.lock().await;
 
-        if running.is_empty() && completed.is_empty() {
+        let mut sorted_running: Vec<_> = running
+            .values()
+            .filter(|t| t.parent_id == session_id)
+            .collect();
+        let mut sorted_completed: Vec<_> = completed
+            .values()
+            .filter(|t| t.parent_id == session_id)
+            .collect();
+        if sorted_running.is_empty() && sorted_completed.is_empty() {
             return None;
         }
+        let has_running = !sorted_running.is_empty();
 
         let mut lines = vec!["Background tasks:".to_string()];
         let now = current_epoch_millis();
 
-        let mut sorted_running: Vec<_> = running.values().collect();
         sorted_running.sort_by_key(|t| &t.id);
 
         for task in sorted_running {
@@ -124,7 +132,6 @@ impl McpClientTrait for SummonClient {
             ));
         }
 
-        let mut sorted_completed: Vec<_> = completed.values().collect();
         sorted_completed.sort_by_key(|t| &t.id);
 
         for task in sorted_completed {
@@ -144,7 +151,7 @@ impl McpClientTrait for SummonClient {
             ));
         }
 
-        if !running.is_empty() {
+        if has_running {
             lines.push(
                 "\n→ Use load(source: \"<id>\") to wait for a task, or load(source: \"<id>\", cancel: true) to stop it"
                     .to_string(),

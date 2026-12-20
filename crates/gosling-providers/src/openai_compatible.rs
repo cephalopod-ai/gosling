@@ -23,6 +23,7 @@ use crate::formats::openai::{
 };
 use crate::formats::openai_responses::responses_api_to_streaming_message;
 use crate::model::ModelConfig;
+use crate::openai::RouteCatalog;
 use crate::request_log::{start_log, LoggerHandleExt, RequestLogHandle};
 use rmcp::model::Tool;
 
@@ -32,6 +33,7 @@ pub struct OpenAiCompatibleProvider {
     api_client: ApiClient,
     /// Path prefix prepended to `chat/completions` (e.g. `"deployments/{name}/"` for Azure).
     completions_prefix: String,
+    catalog: RouteCatalog,
     supports_streaming: bool,
     preserve_thinking_context: bool,
 }
@@ -42,6 +44,7 @@ impl OpenAiCompatibleProvider {
             name,
             api_client,
             completions_prefix,
+            catalog: RouteCatalog::default(),
             supports_streaming: true,
             preserve_thinking_context: true,
         }
@@ -93,30 +96,23 @@ impl Provider for OpenAiCompatibleProvider {
     }
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
-        let response = self
-            .api_client
-            .response_get("models")
+        self.catalog
+            .list(&self.api_client, "models", &self.name)
             .await
-            .map_err(|e| ProviderError::RequestFailed(e.to_string()))?;
-        let json = handle_response_openai_compat(response).await?;
+    }
 
-        if let Some(err_obj) = json.get("error") {
-            let msg = err_obj
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown error");
-            return Err(ProviderError::Authentication(msg.to_string()));
-        }
+    async fn fetch_model_info(
+        &self,
+        model_name: &str,
+    ) -> Result<super::base::ModelInfo, ProviderError> {
+        Ok(self.catalog.model_info(&self.name, model_name))
+    }
 
-        let arr = json.get("data").and_then(|v| v.as_array()).ok_or_else(|| {
-            ProviderError::RequestFailed("Missing 'data' array in models response".to_string())
-        })?;
-        let mut models: Vec<String> = arr
-            .iter()
-            .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(str::to_string))
-            .collect();
-        models.sort();
-        Ok(models)
+    async fn get_context_limit(&self, model_config: &ModelConfig) -> Result<usize, ProviderError> {
+        Ok(self
+            .catalog
+            .context_limit(&self.api_client, "models", &self.name, model_config)
+            .await)
     }
 
     async fn stream(

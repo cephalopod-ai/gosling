@@ -227,14 +227,21 @@ fn parse_domains(domains: Option<&String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn build_outer_csp(
+// Only the guest needs the app's declared domains. Keep its frame on the
+// dedicated listener even if an app tries to navigate to a declared domain.
+fn build_proxy_csp(guest_origin: &str, script_nonce: &str) -> String {
+    format!(
+        "default-src 'none'; script-src 'nonce-{script_nonce}'; style-src 'unsafe-inline'; \
+         connect-src 'self'; frame-src {guest_origin}; form-action 'none'; base-uri 'none'"
+    )
+}
+
+fn build_guest_csp(
     connect_domains: &[String],
     resource_domains: &[String],
     frame_domains: &[String],
     base_uri_domains: &[String],
     script_domains: &[String],
-    guest_origin: &str,
-    script_inline_source: &str,
 ) -> String {
     let resources = if resource_domains.is_empty() {
         String::new()
@@ -255,12 +262,9 @@ fn build_outer_csp(
     };
 
     let frame_src = if frame_domains.is_empty() {
-        format!("frame-src 'self' {guest_origin}")
+        "frame-src 'self'".to_string()
     } else {
-        format!(
-            "frame-src 'self' {guest_origin} {}",
-            frame_domains.join(" ")
-        )
+        format!("frame-src 'self' {}", frame_domains.join(" "))
     };
 
     let base_uris = if base_uri_domains.is_empty() {
@@ -271,8 +275,8 @@ fn build_outer_csp(
 
     format!(
         "default-src 'none'; \
-         script-src 'self' {script_inline_source}{resources}{scripts}; \
-         script-src-elem 'self' {script_inline_source}{resources}{scripts}; \
+         script-src 'self' 'unsafe-inline'{resources}{scripts}; \
+         script-src-elem 'self' 'unsafe-inline'{resources}{scripts}; \
          style-src 'self' 'unsafe-inline'{resources}; \
          style-src-elem 'self' 'unsafe-inline'{resources}; \
          connect-src 'self'{connections}; \
@@ -300,7 +304,6 @@ async fn mcp_app_proxy(
     }
 
     let script_nonce = Uuid::new_v4().simple().to_string();
-    let script_inline_source = format!("'nonce-{script_nonce}'");
 
     let connect_domains = parse_domains(params.connect_domains.as_ref());
     let resource_domains = parse_domains(params.resource_domains.as_ref());
@@ -308,35 +311,23 @@ async fn mcp_app_proxy(
     let base_uri_domains = parse_domains(params.base_uri_domains.as_ref());
     let script_domains = parse_domains(params.script_domains.as_ref());
 
-    let outer_csp = build_outer_csp(
-        &connect_domains,
-        &resource_domains,
-        &frame_domains,
-        &base_uri_domains,
-        &script_domains,
-        &state.guest.base_url,
-        &script_inline_source,
-    );
+    let outer_csp = build_proxy_csp(&state.guest.base_url, &script_nonce);
 
-    // The guest runs the app's own markup and has no server-issued nonce, so
-    // its policy allows inline scripts where the outer page pins a nonce.
-    // Everything else is the same ceiling, derived from the same declared
-    // domains — the guest cannot widen it, because it never supplies it.
-    // (SEC-GOS-002)
-    let guest_csp = build_outer_csp(
+    // The guest runs the app's own markup and has no server-issued nonce.
+    // Bind its declared domains to the server-issued token. (SEC-GOS-002)
+    let guest_csp = build_guest_csp(
         &connect_domains,
         &resource_domains,
         &frame_domains,
         &base_uri_domains,
         &script_domains,
-        &state.guest.base_url,
-        "'unsafe-inline'",
     );
 
     let proxy_token = state.tokens.issue(&script_nonce, &guest_csp);
 
     let html = MCP_APP_PROXY_HTML
         .replace("{{OUTER_CSP}}", &outer_csp)
+        .replace("{{GUEST_ORIGIN}}", &state.guest.base_url)
         .replace("{{SCRIPT_NONCE}}", &script_nonce)
         .replace("{{PROXY_TOKEN}}", &proxy_token);
 
@@ -519,8 +510,8 @@ pub(crate) fn routes(secret_key: String) -> Router {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_outer_csp, normalize_csp_source, parse_domains, peer_addr_is_loopback,
-        spawn_guest_server, GuestHtmlStore,
+        build_guest_csp, build_proxy_csp, normalize_csp_source, parse_domains,
+        peer_addr_is_loopback, spawn_guest_server, GuestHtmlStore,
     };
     use std::collections::HashMap;
     use std::net::SocketAddr;
@@ -579,6 +570,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wrong_guest_secret_does_not_spend_the_policy_or_store_html() {
+        let guest_store: GuestHtmlStore = Arc::default();
+        let state = super::AppState {
+            secret_key: "test-secret".to_string(),
+            guest: Arc::new(spawn_guest_server(guest_store.clone())),
+            guest_store,
+            tokens: Arc::new(super::ProxyTokens::new()),
+        };
+        let token = state.tokens.issue("first", "default-src 'none'");
+        for secret in ["", "test-secreX", "test-secret"] {
+            let response = super::store_guest_html(
+                super::State(state.clone()),
+                super::ConnectInfo("127.0.0.1:5000".parse().unwrap()),
+                super::Json(super::StoreGuestBody {
+                    secret: secret.to_string(),
+                    html: "App".to_string(),
+                    proxy_token: token.clone(),
+                }),
+            )
+            .await;
+            if secret == state.secret_key {
+                assert_eq!(response.status(), super::StatusCode::OK);
+                assert_eq!(state.guest_store.read().await.len(), 1);
+            } else {
+                assert_eq!(response.status(), super::StatusCode::UNAUTHORIZED);
+                assert!(state.guest_store.read().await.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn untrusted_proxy_renders_cannot_evict_or_change_a_pending_policy() {
         let mut tokens = super::ProxyTokens::new();
         let policy = "connect-src https://fixture.invalid";
@@ -602,14 +624,12 @@ mod tests {
 
     #[test]
     fn the_policy_blocks_form_submission_to_undeclared_origins() {
-        let csp = build_outer_csp(
+        let csp = build_guest_csp(
             &parse_domains(Some(&"https://api.example.com".to_string())),
             &[],
             &[],
             &[],
             &[],
-            "http://127.0.0.1:1234",
-            "'unsafe-inline'",
         );
         assert!(
             csp.contains("form-action 'none'"),
@@ -620,15 +640,7 @@ mod tests {
     #[test]
     fn guest_csp_is_derived_from_declared_domains_not_supplied() {
         let connect = parse_domains(Some(&"https://api.example.com".to_string()));
-        let guest_csp = build_outer_csp(
-            &connect,
-            &[],
-            &[],
-            &[],
-            &[],
-            "http://127.0.0.1:1234",
-            "'unsafe-inline'",
-        );
+        let guest_csp = build_guest_csp(&connect, &[], &[], &[], &[]);
 
         assert!(guest_csp.starts_with("default-src 'none'"));
         assert!(guest_csp.contains("https://api.example.com"));
@@ -637,14 +649,12 @@ mod tests {
 
     #[test]
     fn an_undeclared_domain_never_reaches_the_guest_policy() {
-        let guest_csp = build_outer_csp(
+        let guest_csp = build_guest_csp(
             &parse_domains(Some(&"https://declared.example".to_string())),
             &[],
             &[],
             &[],
             &[],
-            "http://127.0.0.1:1234",
-            "'unsafe-inline'",
         );
         assert!(guest_csp.contains("https://declared.example"));
         assert!(
@@ -655,18 +665,12 @@ mod tests {
 
     #[test]
     fn the_guest_policy_allows_inline_where_the_outer_page_pins_a_nonce() {
-        let outer = build_outer_csp(&[], &[], &[], &[], &[], "http://127.0.0.1:1", "'nonce-abc'");
-        let guest = build_outer_csp(
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            "http://127.0.0.1:1",
-            "'unsafe-inline'",
-        );
+        let outer = build_proxy_csp("http://127.0.0.1:1", "abc");
+        let guest = build_guest_csp(&[], &[], &[], &[], &[]);
         assert!(outer.contains("'nonce-abc'"));
-        assert!(!outer.contains("'unsafe-inline'; script-src"));
+        assert!(outer.contains("script-src 'nonce-abc';"));
+        assert!(outer.contains("frame-src http://127.0.0.1:1;"));
+        assert!(!outer.contains("frame-src 'self'"));
         assert!(guest.contains("'unsafe-inline'"));
     }
 

@@ -4,20 +4,30 @@ Provides a unified view of model metadata (pricing, capabilities, context limits
 Normalizes provider-specific model names (e.g., `claude-3-5-sonnet-20241022`) 
 to canonical IDs (e.g., `anthropic/claude-3.5-sonnet`).
 
-## Build Canonical Models
-Fetches latest model metadata from OpenRouter and validates provider mappings:
+## Runtime metadata
+
+The host can refresh [models.dev](https://models.dev/api.json) during model discovery.
+`CanonicalModelRegistry::current()` reads the validated snapshot for the host's
+runtime paths. It falls back to `bundled()` without making a network request.
+Gosling retains its trusted provider definitions and curated request contracts.
+The public feed supplies model metadata only.
+
+The offline build compresses `data/canonical_models.json` into Cargo's output
+directory. `data/compatibility_models.json` preserves six retired IDs from the
+snapshot at `8bdf783e7` for existing sessions. Compatibility entries do not
+appear in recommendations unless the active catalog lists them again.
+
+## Refresh the bundled snapshot
+
+Run the maintainer tool from the repository root when intentionally updating the
+checked-in snapshot. It writes `canonical_models.json` and `provider_metadata.json`
+under `crates/gosling-providers/src/canonical/data`. Review provider origins and
+authentication settings before committing those files.
+
 ```bash
-cargo run --bin build_canonical_models              # Build and check (default)
-cargo run --bin build_canonical_models --no-check   # Build only, skip checker
+cargo run -p gosling --bin build_canonical_models
 ```
 
-This script performs two operations by default:
-1. **Builds canonical models** - Fetches from OpenRouter API and updates the registry
-   - Writes to: `crates/gosling-providers/src/canonical/data/canonical_models.json`
-2. **Checks model mappings** (unless `--no-check` is passed) - Tests provider mappings and tracks changes over time
-   - Reports unmapped models
-   - Compares with previous runs (like a lock file)
-   - Shows changed/added/removed mappings
-   - Writes to: `crates/gosling-providers/src/canonical/data/canonical_mapping_report.json`
-
-The script is currently built from `crates/gosling/src/bin/build_canonical_models.rs` and writes into this crate's `src/canonical/data` directory.
+Pass `-- --do-check` to also query configured providers and write
+`canonical_mapping_report.json`. Normal builds and runtime refreshes leave the
+source files untouched.

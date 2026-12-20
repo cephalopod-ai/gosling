@@ -4352,6 +4352,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "env-lock",
+ "flate2",
  "futures",
  "once_cell",
  "pem",

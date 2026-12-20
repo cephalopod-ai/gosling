@@ -4002,6 +4002,94 @@
         "value"
       ]
     },
+    "TestExtensionConnectionRequest_unstable": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ExtensionConnectionSource"
+        },
+        "secretUpdates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CredentialFieldUpdate"
+          }
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "description": "Test MCP initialization without saving a draft, starting OAuth or changing a session.\nExplicit testing of stdio servers starts the configured command.",
+      "x-side": "agent",
+      "x-method": "_gosling/unstable/config/extensions/test"
+    },
+    "ExtensionConnectionSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "extension": {
+              "$ref": "#/$defs/GoslingExtension"
+            },
+            "type": {
+              "type": "string",
+              "const": "config"
+            }
+          },
+          "required": [
+            "type",
+            "extension"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "workspace"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name"
+          ]
+        }
+      ]
+    },
+    "TestExtensionConnectionResponse_unstable": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ExtensionConnectionStatus"
+        },
+        "protocolVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "x-side": "agent",
+      "x-method": "_gosling/unstable/config/extensions/test"
+    },
+    "ExtensionConnectionStatus": {
+      "type": "string",
+      "enum": [
+        "connected",
+        "signInRequired",
+        "timedOut",
+        "failed"
+      ]
+    },
     "RemoveConfigExtensionRequest_unstable": {
       "type": "object",
       "properties": {
@@ -11266,6 +11354,15 @@
                 {
                   "allOf": [
                     {
+                      "$ref": "#/$defs/TestExtensionConnectionRequest_unstable"
+                    }
+                  ],
+                  "description": "Params for _gosling/unstable/config/extensions/test",
+                  "title": "TestExtensionConnectionRequest_unstable"
+                },
+                {
+                  "allOf": [
+                    {
                       "$ref": "#/$defs/RemoveConfigExtensionRequest_unstable"
                     }
                   ],
@@ -12449,6 +12546,14 @@
                         }
                       ],
                       "title": "GetAvailableExtensionsResponse_unstable"
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/$defs/TestExtensionConnectionResponse_unstable"
+                        }
+                      ],
+                      "title": "TestExtensionConnectionResponse_unstable"
                     },
                     {
                       "allOf": [

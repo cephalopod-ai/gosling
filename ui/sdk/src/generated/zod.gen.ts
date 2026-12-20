@@ -1303,6 +1303,39 @@ export const zAddConfigExtensionRequest_unstable = z.object({
     enabled: z.boolean().optional().default(false)
 });
 
+export const zExtensionConnectionSource = z.union([
+    z.object({
+        extension: zGoslingExtension,
+        type: z.literal('config')
+    }),
+    z.object({
+        id: z.string(),
+        name: z.string(),
+        type: z.literal('workspace')
+    })
+]);
+
+/**
+ * Test MCP initialization without saving a draft, starting OAuth or changing a session.
+ * Explicit testing of stdio servers starts the configured command.
+ */
+export const zTestExtensionConnectionRequest_unstable = z.object({
+    source: zExtensionConnectionSource,
+    secretUpdates: z.array(zCredentialFieldUpdate).optional()
+});
+
+export const zExtensionConnectionStatus = z.enum([
+    'connected',
+    'signInRequired',
+    'timedOut',
+    'failed'
+]);
+
+export const zTestExtensionConnectionResponse_unstable = z.object({
+    status: zExtensionConnectionStatus,
+    protocolVersion: z.string().nullish()
+});
+
 /**
  * Remove a persisted extension from the user's global gosling config.
  */
@@ -3537,6 +3570,7 @@ export const zExtRequest = z.object({
             zGetConfigExtensionsRequest_unstable,
             zGetAvailableExtensionsRequest_unstable,
             zAddConfigExtensionRequest_unstable,
+            zTestExtensionConnectionRequest_unstable,
             zRemoveConfigExtensionRequest_unstable,
             zSetConfigExtensionEnabledRequest_unstable,
             zGetSessionExtensionsRequest_unstable,
@@ -3679,6 +3713,7 @@ export const zExtResponse = z.union([
                 zPromptOperationResponse_unstable,
                 zGetConfigExtensionsResponse_unstable,
                 zGetAvailableExtensionsResponse_unstable,
+                zTestExtensionConnectionResponse_unstable,
                 zGetSessionExtensionsResponse_unstable,
                 zListProvidersResponse_unstable,
                 zProviderSupportedModelsListResponse_unstable,

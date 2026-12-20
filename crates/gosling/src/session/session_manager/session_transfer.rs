@@ -18,7 +18,7 @@
 use super::{Session, SessionImportOutcome, SessionManager, SessionStorage, SessionType};
 use crate::config::GoslingMode;
 use crate::conversation::Conversation;
-use crate::session::extension_data::{EnabledExtensionsState, ExtensionState};
+use crate::session::extension_data::{DelegateCheckpoint, EnabledExtensionsState, ExtensionState};
 use anyhow::Result;
 use chrono::Utc;
 use gosling_providers::model::ModelConfig;
@@ -26,6 +26,47 @@ use gosling_sdk_types::session_handoff::{SessionHandoffSnapshotV1Dto, SessionHan
 use serde_json::Value;
 use sqlx::{Sqlite, Transaction};
 use std::path::{Path, PathBuf};
+
+// Upstream exports can contain confirmation replies that are not part of
+// Gosling's message enum. Discard approval records before deserializing them.
+fn strip_imported_tool_approvals(session: &mut Value) {
+    let Some(messages) = session
+        .get_mut("conversation")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    messages.retain_mut(|message| {
+        let approval_record = message
+            .pointer_mut("/metadata/operations")
+            .and_then(Value::as_object_mut)
+            .and_then(|operations| operations.remove("tool_approval"))
+            .is_some();
+        let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let was_empty = parts.is_empty();
+        parts.retain_mut(|part| match part.get("type").and_then(Value::as_str) {
+            Some("toolConfirmationRequest") => false,
+            Some("actionRequired") => !matches!(
+                part.pointer("/data/actionType").and_then(Value::as_str),
+                Some("toolConfirmation" | "toolConfirmationResponse")
+            ),
+            Some("toolRequest") => {
+                if let Some(meta) = part.get_mut("_meta").and_then(Value::as_object_mut) {
+                    meta.remove("goose.executable");
+                    meta.remove("gosling.executable");
+                    if meta.is_empty() {
+                        part["_meta"] = Value::Null;
+                    }
+                }
+                true
+            }
+            _ => true,
+        });
+        !parts.is_empty() || (was_empty && !approval_record)
+    });
+}
 
 impl SessionStorage {
     async fn publish_transferred_plan_update(&self, session_id: &str) {
@@ -80,7 +121,8 @@ impl SessionStorage {
         // session's writes for its duration.
         let pool = self.pool().await?;
         let mut tx = pool.begin().await?;
-        let session = Self::get_session_with_messages_in_tx(&mut tx, id).await?;
+        let mut session = Self::get_session_with_messages_in_tx(&mut tx, id).await?;
+        DelegateCheckpoint::strip(&mut session.extension_data);
         let plan_history =
             Self::native_plan_history_in_tx(&mut tx, id, super::PlanHistorySelection::All).await?;
         let mut value = serde_json::to_value(session)?;
@@ -110,6 +152,7 @@ impl SessionStorage {
         let source_format = crate::session::import_formats::detect_format(json);
         let normalized = crate::session::import_formats::convert_to_gosling_session_json(json)?;
         let mut normalized_value: Value = serde_json::from_str(&normalized)?;
+        strip_imported_tool_approvals(&mut normalized_value);
         let plan_history = normalized_value
             .as_object_mut()
             .and_then(|object| object.remove(super::NATIVE_PLAN_HISTORY_KEY))
@@ -139,6 +182,7 @@ impl SessionStorage {
             crate::session::extension_data::DeepResearchState::EXTENSION_NAME,
             crate::session::extension_data::DeepResearchState::VERSION,
         );
+        DelegateCheckpoint::strip(&mut extension_data);
         let source_path_string = source
             .as_ref()
             .and_then(|(path, _)| path.map(|path| path.to_string_lossy().to_string()));
@@ -264,7 +308,9 @@ impl SessionStorage {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        let original_session = Self::get_session_with_messages_in_tx(&mut tx, session_id).await?;
+        let mut original_session =
+            Self::get_session_with_messages_in_tx(&mut tx, session_id).await?;
+        DelegateCheckpoint::strip(&mut original_session.extension_data);
 
         let new_session = Self::create_session_in_tx(
             &mut tx,
@@ -424,7 +470,7 @@ impl SessionStorage {
                 .is_none(),
             "Cannot hand off while the source session has an active turn"
         );
-        let original_session = Self::fetch_session_row(&mut *tx, source_session_id).await?;
+        let mut original_session = Self::fetch_session_row(&mut *tx, source_session_id).await?;
         anyhow::ensure!(
             original_session.provider_name == snapshot.source.provider_id,
             "The source provider changed. Prepare a new handoff checkpoint."
@@ -439,6 +485,7 @@ impl SessionStorage {
             );
         }
         Self::ensure_handoff_source_in_tx(&mut tx, &snapshot, &original_session).await?;
+        DelegateCheckpoint::strip(&mut original_session.extension_data);
         let new_session = Self::create_session_in_tx(
             &mut tx,
             original_session.working_dir.clone(),

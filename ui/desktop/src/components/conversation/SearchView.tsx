@@ -62,6 +62,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
     null
   ) as React.RefObject<HTMLInputElement>;
   const highlighterRef = React.useRef<SearchHighlighter | null>(null);
+  const pendingHighlight = useRef<ReturnType<typeof debounce> | null>(null);
   const containerRef = React.useRef<SearchContainerElement | null>(null);
   const lastSearchRef = React.useRef<{ term: string; caseSensitive: boolean }>({
     term: '',
@@ -70,7 +71,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
 
   // Create debounced highlight function
   const debouncedHighlight = useCallback(
-    (term: string, caseSensitive: boolean, highlighter: SearchHighlighter) => {
+    (term: string, caseSensitive: boolean, highlighter: SearchHighlighter, immediate = false) => {
       const performHighlight = () => {
         const highlights = highlighter.highlight(term, caseSensitive);
         const count = highlights.length;
@@ -86,22 +87,12 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
         }
       };
 
-      // If this is a case sensitivity change (same term, different case setting),
-      // execute immediately
-      if (
-        term === lastSearchRef.current.term &&
-        caseSensitive !== lastSearchRef.current.caseSensitive
-      ) {
+      if (immediate) {
         performHighlight();
-        return;
+      } else {
+        pendingHighlight.current = debounce(performHighlight, 150);
+        pendingHighlight.current();
       }
-
-      // Create a debounced version of performHighlight
-      const debouncedFn = debounce(performHighlight, 150);
-      debouncedFn();
-
-      // Store the debounced function for potential cancellation
-      return debouncedFn;
     },
     []
   );
@@ -114,6 +105,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
    */
   const handleSearch = useCallback(
     (term: string, caseSensitive: boolean) => {
+      pendingHighlight.current?.cancel();
       // Store the latest search parameters
       const isCaseChange =
         term === lastSearchRef.current.term &&
@@ -144,7 +136,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
 
       // For case sensitivity changes, reuse existing highlighter
       if (isCaseChange && highlighterRef.current) {
-        debouncedHighlight(term, caseSensitive, highlighterRef.current);
+        debouncedHighlight(term, caseSensitive, highlighterRef.current, true);
         return;
       }
 
@@ -287,7 +279,9 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
    * Closes the search interface and cleans up highlights.
    */
   const handleCloseSearch = useCallback(() => {
+    pendingHighlight.current?.cancel();
     setIsSearchVisible(false);
+    setInitialSearchTerm('');
     setInternalSearchResults(null);
     lastSearchRef.current = { term: '', caseSensitive: false };
 
@@ -301,9 +295,13 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
     onSearch?.('', false);
   }, [onSearch]);
 
-  // Clean up highlighter on unmount
+  useEffect(() => {
+    if (!active && isSearchVisible) handleCloseSearch();
+  }, [active, isSearchVisible, handleCloseSearch]);
+
   useEffect(() => {
     return () => {
+      pendingHighlight.current?.cancel();
       if (highlighterRef.current) {
         highlighterRef.current.destroy();
         highlighterRef.current = null;

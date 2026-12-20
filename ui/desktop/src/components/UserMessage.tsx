@@ -93,6 +93,7 @@ interface UserMessageProps {
   message: Message;
   canRetry: boolean;
   isQueuedSteer?: boolean;
+  onEditingChange?: (id: string, editing: boolean) => void;
   onMessageUpdate?: (messageId: string, newContent: string, editType?: 'fork' | 'edit') => void;
 }
 
@@ -101,6 +102,7 @@ export default function UserMessage({
   canRetry,
   isQueuedSteer = false,
   onMessageUpdate,
+  onEditingChange,
 }: UserMessageProps) {
   const intl = useIntl();
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -111,6 +113,13 @@ export default function UserMessage({
 
   const { textContent, imagePaths } = getTextAndImageContent(message);
   const timestamp = formatMessageTimestamp(message.created);
+
+  useEffect(() => {
+    const id = message.id;
+    if (!isEditing || !id || !onEditingChange) return;
+    onEditingChange(id, true);
+    return () => onEditingChange(id, false);
+  }, [isEditing, message.id, onEditingChange]);
 
   // Effect to handle message content changes and ensure persistence
   useEffect(() => {

@@ -24,7 +24,8 @@ import MentionPopover, { DisplayItemWithMatch } from './MentionPopover';
 import { COST_TRACKING_ENABLED } from '../updates';
 import { CostTracker } from './bottom_menu/CostTracker';
 import { ContextWindowIndicator } from './bottom_menu/ContextWindowIndicator';
-import { DroppedFile, useFileDrop } from '../hooks/useFileDrop';
+import { useFileDrop } from '../hooks/useFileDrop';
+import { QuoteSelectionButton } from './conversation/QuoteSelectionButton';
 import { MessageQueue, QueuedMessage } from './MessageQueue';
 import { detectInterruption } from '../utils/interruptionDetector';
 import type { Message } from '../types/message';
@@ -43,7 +44,6 @@ import {
   type EnterRun,
 } from '../utils/keyboardShortcuts';
 import { UserInput, ImageData } from '../types/message';
-import { compressImageDataUrl } from '../utils/conversionUtils';
 import { fetchCanonicalModelInfo } from '../utils/canonical';
 import { resolveContextLimit } from '../utils/contextLimit';
 import { defineMessages, useIntl } from '../i18n';
@@ -70,13 +70,6 @@ turndown.addRule('complexLinks', {
   },
 });
 
-interface PastedImage {
-  id: string;
-  dataUrl: string;
-  isLoading: boolean;
-  error?: string;
-}
-
 const moveQueuedMessageToFront = (
   messages: QueuedMessage[],
   messageId: string
@@ -88,8 +81,6 @@ const moveQueuedMessageToFront = (
 
 const removeQueuedMessage = (messages: QueuedMessage[], messageId: string): QueuedMessage[] =>
   messages.filter((msg) => msg.id !== messageId);
-
-const MAX_IMAGES_PER_MESSAGE = 10;
 
 const TOKEN_LIMIT_DEFAULT = 128000; // fallback for custom models that the backend doesn't know about
 
@@ -157,10 +148,6 @@ const i18n = defineMessages({
     id: 'chatInput.waitingForCancellation',
     defaultMessage: 'Waiting for cancellation to finish',
   },
-  failedToReadImage: {
-    id: 'chatInput.failedToReadImage',
-    defaultMessage: 'Failed to read image file',
-  },
   attachFile: {
     id: 'chatInput.attachFile',
     defaultMessage: 'Attach file',
@@ -179,8 +166,8 @@ interface ChatInputProps {
   commandHistory?: string[];
   initialValue?: string;
   restoredDraft?: string;
-  droppedFiles?: DroppedFile[];
-  onFilesProcessed?: () => void;
+  attachments?: ReturnType<typeof useFileDrop>;
+  transcriptRef?: React.RefObject<HTMLDivElement | null>;
   setView: (view: View) => void;
   totalTokens?: number;
   contextLimit?: number;
@@ -224,8 +211,8 @@ export default function ChatInput({
   commandHistory = [],
   initialValue = '',
   restoredDraft,
-  droppedFiles = [],
-  onFilesProcessed,
+  attachments,
+  transcriptRef,
   setView,
   totalTokens,
   contextLimit,
@@ -264,8 +251,9 @@ export default function ChatInput({
   const enterRunRef = useRef<EnterRun>(NO_ENTER_RUN);
   const [displayValue, setDisplayValue] = useState(initialValue); // For immediate visual feedback
   const [isFocused, setIsFocused] = useState(false);
-  const [pastedImages, setPastedImages] = useState<PastedImage[]>([]);
-  const [isFilePickerOpen, setIsFilePickerOpen] = useState(false);
+  const localAttachments = useFileDrop();
+  const { droppedFiles, addFiles, clearFiles, removeFile, handleDrop, handleDragOver, limitError } =
+    attachments ?? localAttachments;
 
   // Derived state - chatState != Idle means we're in some form of loading state
   const isLoading = chatState !== ChatState.Idle;
@@ -595,11 +583,11 @@ export default function ChatInput({
   useEffect(() => {
     setValue(initialValue);
     setDisplayValue(initialValue);
-    setPastedImages([]);
+    clearFiles();
     setHistoryIndex(-1);
     setIsInGlobalHistory(false);
     setHasUserTyped(false);
-  }, [initialValue]);
+  }, [initialValue, clearFiles]);
 
   useEffect(() => {
     if (!restoredDraft) return;
@@ -627,34 +615,6 @@ export default function ChatInput({
   const [savedInput, setSavedInput] = useState('');
   const [isInGlobalHistory, setIsInGlobalHistory] = useState(false);
   const [hasUserTyped, setHasUserTyped] = useState(false);
-
-  // Use shared file drop hook for ChatInput
-  const {
-    droppedFiles: localDroppedFiles,
-    setDroppedFiles: setLocalDroppedFiles,
-    handleDrop: handleLocalDrop,
-    handleDragOver: handleLocalDragOver,
-  } = useFileDrop();
-
-  // Merge local dropped files with parent dropped files
-  const allDroppedFiles = useMemo(
-    () => [...droppedFiles, ...localDroppedFiles],
-    [droppedFiles, localDroppedFiles]
-  );
-
-  const handleRemoveDroppedFile = (idToRemove: string) => {
-    // Remove from local dropped files
-    setLocalDroppedFiles((prev) => prev.filter((file) => file.id !== idToRemove));
-
-    // If it's from parent, call the parent's callback
-    if (onFilesProcessed && droppedFiles.some((file) => file.id === idToRemove)) {
-      onFilesProcessed();
-    }
-  };
-
-  const handleRemovePastedImage = (idToRemove: string) => {
-    setPastedImages((currentImages) => currentImages.filter((img) => img.id !== idToRemove));
-  };
 
   useEffect(() => {
     if (!inactive && textAreaRef.current) {
@@ -822,6 +782,17 @@ export default function ChatInput({
     }
   }, [displayValue, textAreaRef, minTextareaHeight]);
 
+  const appendQuote = (quote: string) => {
+    const next = displayValue ? `${displayValue}\n\n${quote}\n\n` : `${quote}\n\n`;
+    setDisplayValue(next);
+    updateValue(next);
+    setHasUserTyped(true);
+    setHistoryIndex(-1);
+    setIsInGlobalHistory(false);
+    setMentionPopover((prev) => ({ ...prev, isOpen: false }));
+    textAreaRef.current?.focus();
+  };
+
   const handleChange = (evt: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = evt.target.value;
     const cursorPosition = evt.target.selectionStart;
@@ -873,21 +844,7 @@ export default function ChatInput({
   };
 
   const convertImagesToImageData = useCallback((): ImageData[] => {
-    const pastedImageData: ImageData[] = pastedImages
-      .filter((img) => img.dataUrl && !img.error && !img.isLoading)
-      .map((img) => {
-        const matches = img.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-        if (matches) {
-          return {
-            data: matches[2],
-            mimeType: matches[1],
-          };
-        }
-        return null;
-      })
-      .filter((img): img is ImageData => img !== null);
-
-    const droppedImageData: ImageData[] = allDroppedFiles
+    return droppedFiles
       .filter((file) => file.isImage && file.dataUrl && !file.error && !file.isLoading)
       .map((file) => {
         const matches = file.dataUrl!.match(/^data:([^;]+);base64,(.+)$/);
@@ -900,13 +857,11 @@ export default function ChatInput({
         return null;
       })
       .filter((img): img is ImageData => img !== null);
-
-    return [...pastedImageData, ...droppedImageData];
-  }, [pastedImages, allDroppedFiles]);
+  }, [droppedFiles]);
 
   const appendDroppedFilePaths = useCallback(
     (text: string): string => {
-      const droppedFilePaths = allDroppedFiles
+      const droppedFilePaths = droppedFiles
         .filter((file) => !file.isImage && !file.error && !file.isLoading)
         .map((file) => file.path);
 
@@ -916,20 +871,14 @@ export default function ChatInput({
       }
       return text;
     },
-    [allDroppedFiles]
+    [droppedFiles]
   );
 
   const clearInputState = useCallback(() => {
     setDisplayValue('');
     setValue('');
-    setPastedImages([]);
-    if (onFilesProcessed && droppedFiles.length > 0) {
-      onFilesProcessed();
-    }
-    if (localDroppedFiles.length > 0) {
-      setLocalDroppedFiles([]);
-    }
-  }, [droppedFiles.length, localDroppedFiles.length, onFilesProcessed, setLocalDroppedFiles]);
+    clearFiles();
+  }, [clearFiles]);
 
   const handlePaste = async (evt: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (isRecording) return;
@@ -967,72 +916,8 @@ export default function ChatInput({
       return;
     }
 
-    // Check if adding these images would exceed the limit
-    if (pastedImages.length + imageFiles.length > MAX_IMAGES_PER_MESSAGE) {
-      // Show error message to user
-      setPastedImages((prev) => [
-        ...prev,
-        {
-          id: `error-${Date.now()}`,
-          dataUrl: '',
-          isLoading: false,
-          error: `Cannot paste ${imageFiles.length} image(s). Maximum ${MAX_IMAGES_PER_MESSAGE} images per message allowed. Currently have ${pastedImages.length}.`,
-        },
-      ]);
-
-      // Remove the error message after 5 seconds with cleanup tracking
-      const timeoutId = setTimeout(() => {
-        setPastedImages((prev) => prev.filter((img) => !img.id.startsWith('error-')));
-        timeoutRefsRef.current.delete(timeoutId);
-      }, 5000);
-      timeoutRefsRef.current.add(timeoutId);
-
-      return;
-    }
-
     evt.preventDefault();
-
-    // Process each image file
-    const newImages: PastedImage[] = [];
-
-    for (const file of imageFiles) {
-      const imageId = `img-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-
-      // Add the image with loading state
-      newImages.push({
-        id: imageId,
-        dataUrl: '',
-        isLoading: true,
-      });
-
-      // Process the image asynchronously
-      const reader = new FileReader();
-      reader.onload = async (e) => {
-        const dataUrl = e.target?.result as string;
-        if (dataUrl) {
-          const compressedDataUrl = await compressImageDataUrl(dataUrl);
-          setPastedImages((prev) =>
-            prev.map((img) =>
-              img.id === imageId ? { ...img, dataUrl: compressedDataUrl, isLoading: false } : img
-            )
-          );
-        }
-      };
-      reader.onerror = () => {
-        console.error('Failed to read image file:', file.name);
-        setPastedImages((prev) =>
-          prev.map((img) =>
-            img.id === imageId
-              ? { ...img, error: intl.formatMessage(i18n.failedToReadImage), isLoading: false }
-              : img
-          )
-        );
-      };
-      reader.readAsDataURL(file);
-    }
-
-    // Add all new images to the existing list
-    setPastedImages((prev) => [...prev, ...newImages]);
+    addFiles(imageFiles);
   };
 
   // Cleanup debounced functions on unmount
@@ -1131,15 +1016,15 @@ export default function ChatInput({
 
   const hasSubmittableContent =
     displayValue.trim() ||
-    pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
-    allDroppedFiles.some((file) => !file.error && !file.isLoading) ||
+    droppedFiles.some((file) => !file.error && !file.isLoading) ||
     allowEmptySubmit;
-  const isAnyImageLoading = pastedImages.some((img) => img.isLoading);
-  const isAnyDroppedFileLoading = allDroppedFiles.some((file) => file.isLoading);
+  const isAnyImageLoading = droppedFiles.some((file) => file.isImage && file.isLoading);
+  const attachmentError = droppedFiles.find((file) => file.error)?.error;
+  const isAnyDroppedFileLoading = droppedFiles.some((file) => file.isLoading);
 
   const submitBlocked =
     submitDisabled ||
-    isAnyImageLoading ||
+    Boolean(attachmentError) ||
     isAnyDroppedFileLoading ||
     micActive ||
     isTranscribing ||
@@ -1218,7 +1103,7 @@ export default function ChatInput({
         if (displayValue.trim()) {
           LocalMessageStorage.addMessage(displayValue);
         } else {
-          const droppedFilePaths = allDroppedFiles
+          const droppedFilePaths = droppedFiles
             .filter((file) => !file.isImage && !file.error && !file.isLoading)
             .map((file) => file.path);
           if (droppedFilePaths.length > 0) {
@@ -1248,7 +1133,7 @@ export default function ChatInput({
       convertImagesToImageData,
       appendDroppedFilePaths,
       displayValue,
-      allDroppedFiles,
+      droppedFiles,
       handleSubmit,
       lastInterruption,
       clearInputState,
@@ -1344,77 +1229,13 @@ export default function ChatInput({
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  const handleFileSelect = () => {
-    if (isFilePickerOpen) return;
-    fileInputRef.current?.click();
-  };
-
-  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
-    setIsFilePickerOpen(true);
-    const file = files[0];
-    const isImage = file.type.startsWith('image/');
-
-    if (isImage) {
-      trackFileAttached('file');
-
-      if (pastedImages.length >= MAX_IMAGES_PER_MESSAGE) {
-        console.warn(`Maximum ${MAX_IMAGES_PER_MESSAGE} images per message`);
-        setIsFilePickerOpen(false);
-        return;
-      }
-
-      const uniqueId = `upload-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-      setPastedImages((prev) => [
-        ...prev,
-        {
-          id: uniqueId,
-          dataUrl: '',
-          isLoading: true,
-          error: undefined,
-        },
-      ]);
-
-      const reader = new FileReader();
-      reader.onload = async (evt) => {
-        const dataUrl = evt.target?.result as string;
-        if (dataUrl) {
-          const compressedDataUrl = await compressImageDataUrl(dataUrl);
-          setPastedImages((prev) =>
-            prev.map((img) =>
-              img.id === uniqueId
-                ? { ...img, dataUrl: compressedDataUrl, isLoading: false, error: undefined }
-                : img
-            )
-          );
-        }
-      };
-      reader.onerror = () => {
-        setPastedImages((prev) =>
-          prev.map((img) =>
-            img.id === uniqueId
-              ? { ...img, isLoading: false, error: intl.formatMessage(i18n.failedToReadImage) }
-              : img
-          )
-        );
-      };
-      reader.readAsDataURL(file);
-    } else {
-      trackFileAttached('file');
-      const path = window.electron.getPathForFile(file);
-      const newValue = displayValue.trim() ? `${displayValue.trim()} ${path}` : path;
-      setDisplayValue(newValue);
-      setValue(newValue);
-    }
-
+  const handleFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    if (!files.length || inactive) return;
+    addFiles(files);
+    trackFileAttached('file');
     textAreaRef.current?.focus();
-    setIsFilePickerOpen(false);
-    if (e.target) {
-      e.target.value = '';
-    }
   };
 
   const handleMentionItemSelect = (itemText: string) => {
@@ -1442,6 +1263,7 @@ export default function ChatInput({
   const getSubmitButtonTooltip = (): string => {
     if (submitDisabled && submitDisabledReason) return submitDisabledReason;
     if (queueProcessingBlocked) return intl.formatMessage(i18n.waitingForCancellation);
+    if (attachmentError) return attachmentError;
     if (isAnyImageLoading) return intl.formatMessage(i18n.waitingForImages);
     if (isAnyDroppedFileLoading) return intl.formatMessage(i18n.processingDroppedFiles);
     if (micActive) return intl.formatMessage(i18n.recording);
@@ -1579,12 +1401,13 @@ export default function ChatInput({
           : 'border-border-primary hover:border-border-primary'
       } bg-background-primary z-10`}
       data-drop-zone="true"
-      onDrop={handleLocalDrop}
-      onDragOver={handleLocalDragOver}
+      onDrop={handleDrop}
+      onDragOver={handleDragOver}
     >
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         onChange={handleFileInputChange}
         style={{ display: 'none' }}
         accept="*/*"
@@ -1604,6 +1427,9 @@ export default function ChatInput({
           isPaused={queuePausedRef.current}
           className="border-b border-border-primary"
         />
+      )}
+      {transcriptRef && !inactive && !micActive && !isTranscribing && (
+        <QuoteSelectionButton transcriptRef={transcriptRef} onQuote={appendQuote} />
       )}
       {/* Input row with inline action buttons wrapped in form */}
       <form onSubmit={onFormSubmit} className="relative">
@@ -1656,49 +1482,14 @@ export default function ChatInput({
         </div>
       </form>
 
-      {/* Combined files and images preview */}
-      {(pastedImages.length > 0 || allDroppedFiles.length > 0) && (
-        <div className="flex flex-wrap gap-2 p-4 mt-2 border-t border-border-primary">
-          {/* Render pasted images first */}
-          {pastedImages.map((img) => (
-            <div key={img.id} className="relative group w-20 h-20">
-              {img.dataUrl && (
-                <img
-                  src={img.dataUrl}
-                  alt={`Pasted image ${img.id}`}
-                  className={`w-full h-full object-cover rounded border ${img.error ? 'border-red-500' : 'border-border-primary'}`}
-                />
-              )}
-              {img.isLoading && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-50 rounded">
-                  <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white"></div>
-                </div>
-              )}
-              {img.error && !img.isLoading && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-black bg-opacity-75 rounded p-1 text-center">
-                  <p className="text-red-400 text-[10px] leading-tight break-all">
-                    {img.error.substring(0, 50)}
-                  </p>
-                </div>
-              )}
-              {!img.isLoading && (
-                <Button
-                  type="button"
-                  shape="round"
-                  onClick={() => handleRemovePastedImage(img.id)}
-                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
-                  aria-label={intl.formatMessage(i18n.removeImage)}
-                  variant="outline"
-                  size="xs"
-                >
-                  <Close />
-                </Button>
-              )}
-            </div>
-          ))}
-
-          {/* Render dropped files after pasted images */}
-          {allDroppedFiles.map((file) => (
+      {(limitError || attachmentError) && (
+        <p role="alert" className="px-3 pt-2 text-sm text-red-500">
+          {limitError || attachmentError}
+        </p>
+      )}
+      {droppedFiles.length > 0 && (
+        <div className="flex flex-wrap gap-2 p-4 mt-2 max-h-56 overflow-y-auto border-t border-border-primary">
+          {droppedFiles.map((file) => (
             <div key={file.id} className="relative group">
               {file.isImage ? (
                 // Image preview
@@ -1713,13 +1504,6 @@ export default function ChatInput({
                   {file.isLoading && (
                     <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-50 rounded">
                       <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white"></div>
-                    </div>
-                  )}
-                  {file.error && !file.isLoading && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black bg-opacity-75 rounded p-1 text-center">
-                      <p className="text-red-400 text-[10px] leading-tight break-all">
-                        {file.error.substring(0, 30)}
-                      </p>
                     </div>
                   )}
                 </div>
@@ -1739,19 +1523,18 @@ export default function ChatInput({
                   </div>
                 </div>
               )}
-              {!file.isLoading && (
-                <Button
-                  type="button"
-                  shape="round"
-                  onClick={() => handleRemoveDroppedFile(file.id)}
-                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
-                  aria-label={intl.formatMessage(i18n.removeFile)}
-                  variant="outline"
-                  size="xs"
-                >
-                  <Close />
-                </Button>
-              )}
+              <Button
+                type="button"
+                shape="round"
+                onClick={() => removeFile(file.id)}
+                className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
+                aria-label={intl.formatMessage(file.isImage ? i18n.removeImage : i18n.removeFile)}
+                title={file.name}
+                variant="outline"
+                size="xs"
+              >
+                <Close />
+              </Button>
             </div>
           ))}
         </div>
@@ -1845,16 +1628,12 @@ export default function ChatInput({
               <TooltipTrigger asChild>
                 <Button
                   type="button"
-                  onClick={handleFileSelect}
-                  disabled={isFilePickerOpen}
+                  onClick={() => fileInputRef.current?.click()}
                   aria-label={intl.formatMessage(i18n.attachFile)}
                   variant="ghost"
                   size="sm"
                   shape="round"
-                  className={cn(
-                    'text-text-primary/70 hover:text-text-primary transition-colors',
-                    isFilePickerOpen ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-                  )}
+                  className="text-text-primary/70 hover:text-text-primary transition-colors cursor-pointer"
                 >
                   <Attach className="w-4 h-4" />
                 </Button>

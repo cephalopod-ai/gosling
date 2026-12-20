@@ -9,6 +9,7 @@ import {
   acpSetProviderAuthentication,
 } from '../../acp/authentication';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { testExtensionConnection } from '../../acp/extensions';
 import { listWebsiteLogins } from '../../acp/websiteLogins';
 import { AuthenticationDialog } from './AuthenticationDialog';
 import { IntlTestWrapper } from '../../i18n/test-utils';
@@ -31,6 +32,7 @@ vi.mock('../../acp/authentication', () => ({
   acpSetProviderAuthentication: vi.fn(),
 }));
 vi.mock('../../contexts/WorkspaceContext', () => ({ useWorkspace: vi.fn() }));
+vi.mock('../../acp/extensions', () => ({ testExtensionConnection: vi.fn() }));
 vi.mock('./CredentialProfileManagerDialog', () => ({ CredentialProfileManagerDialog: () => null }));
 
 const target = { type: 'session' as const, id: 'chat-1' };
@@ -184,6 +186,31 @@ describe('AuthenticationDialog', () => {
     expect(acpSetProviderAuthentication).toHaveBeenCalledWith(workspaceTarget, null);
     await waitFor(() => expect(broadcastWorkspaceChange).toHaveBeenCalledOnce());
     expect(refreshWorkspaces).toHaveBeenCalledOnce();
+  });
+
+  it('tests workspace credential drafts without saving or reconnecting', async () => {
+    const user = userEvent.setup();
+    vi.mocked(testExtensionConnection).mockResolvedValueOnce({ status: 'timedOut' });
+    render(
+      <AuthenticationDialog
+        open
+        target={{ type: 'workspace', id: 'workspace-2' }}
+        onOpenChange={vi.fn()}
+      />
+    );
+    const input = await screen.findByLabelText('API_TOKEN');
+    await user.type(input, 'draft-value');
+    expect(testExtensionConnection).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/timed out/);
+    expect(testExtensionConnection).toHaveBeenCalledWith(
+      { type: 'workspace', id: 'workspace-2', name: 'Example MCP' },
+      [{ key: 'API_TOKEN', value: 'draft-value' }]
+    );
+    expect(acpSetExtensionAuthentication).not.toHaveBeenCalled();
+    expect(input).toHaveValue('draft-value');
+    await user.clear(input);
+    expect(screen.queryByText(/timed out/)).not.toBeInTheDocument();
   });
 
   it('sends secret inputs only to the selected extension and clears them after saving', async () => {

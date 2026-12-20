@@ -7,6 +7,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { getElicitationRequester, type ElicitationRequester } from '../types/elicitation';
 
 const MAX_ELICITATION_BYTES = 8 * 1024;
 const MAX_ELICITATION_FIELDS = 32;
@@ -63,6 +64,7 @@ export type ShellInteraction =
       kind: 'elicitation';
       summary: {
         message: string;
+        requester?: ElicitationRequester;
         title: string | null;
         description: string | null;
         toolCallId: string | null;
@@ -487,6 +489,7 @@ export function createShellInteractionController(input: {
           kind: 'elicitation',
           summary: {
             message,
+            requester: getElicitationRequester(request),
             title: null,
             description: null,
             toolCallId: boundedOptionalText(request.toolCallId, 512),
