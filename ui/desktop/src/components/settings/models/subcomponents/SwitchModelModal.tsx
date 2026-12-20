@@ -512,11 +512,13 @@ export const SwitchModelModal = ({
     (!/^\d+$/.test(contextOverride.trim()) ||
       !Number.isSafeInteger(Number(contextOverride)) ||
       Number(contextOverride) <= 0);
+  // Discovery is scoped to the listing account. Let the selected provider
+  // resolve its own budget unless a user or predefined model set one.
   const selectedContextLimit = hasContextOverride
     ? Number(contextOverride)
-    : selectedProviderId === 'chatgpt_codex' && !usePredefinedModels
-      ? undefined
-      : discoveredContextLimit || undefined;
+    : usePredefinedModels
+      ? selectedPredefinedModel?.context_limit || undefined
+      : undefined;
 
   useEffect(() => {
     if (forEmail) return;

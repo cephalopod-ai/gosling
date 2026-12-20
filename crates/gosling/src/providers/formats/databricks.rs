@@ -1110,6 +1110,7 @@ mod tests {
         // Test default medium reasoning effort for O3 model
         let model_config = ModelConfig {
             model_name: "gpt-4o".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1144,6 +1145,7 @@ mod tests {
         params.insert("thinking_effort".to_string(), serde_json::json!("high"));
         let model_config = ModelConfig {
             model_name: "o3-mini".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1163,6 +1165,7 @@ mod tests {
         params.insert("thinking_effort".to_string(), serde_json::json!("off"));
         let model_config = ModelConfig {
             model_name: "databricks-o3-mini".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1183,6 +1186,7 @@ mod tests {
         params.insert("thinking_effort".to_string(), serde_json::json!("max"));
         let model_config = ModelConfig {
             model_name: "databricks-gpt-5.2-pro".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1201,6 +1205,7 @@ mod tests {
     fn test_create_request_reasoning_effort_xhigh() -> anyhow::Result<()> {
         let model_config = ModelConfig {
             model_name: "o3-xhigh".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1219,6 +1224,7 @@ mod tests {
     fn test_create_request_reasoning_effort_none() -> anyhow::Result<()> {
         let model_config = ModelConfig {
             model_name: "o3-none".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1237,6 +1243,7 @@ mod tests {
     fn test_create_request_reasoning_effort_for_prefixed_gpt5_model() -> anyhow::Result<()> {
         let model_config = ModelConfig {
             model_name: "databricks-gpt-5.4-high".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(4096),
             temperature: None,
             max_tokens: Some(1024),
@@ -1742,6 +1749,7 @@ mod tests {
     fn test_create_request_claude_has_cache_control() -> anyhow::Result<()> {
         let model_config = ModelConfig {
             model_name: "databricks-claude-sonnet-4".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(200000),
             temperature: None,
             max_tokens: Some(8192),
@@ -1794,6 +1802,7 @@ mod tests {
     fn test_create_request_non_claude_no_cache_control() -> anyhow::Result<()> {
         let model_config = ModelConfig {
             model_name: "gpt-4o".to_string(),
+            inferred_context_limit: None,
             context_limit: Some(128000),
             temperature: None,
             max_tokens: Some(4096),

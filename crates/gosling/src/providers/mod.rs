@@ -45,6 +45,8 @@ mod init;
 pub mod inventory;
 pub mod kimicode;
 pub mod litellm;
+mod model_catalog;
+pub use model_catalog::refresh_model_catalog;
 pub mod muse_code;
 pub mod nanogpt;
 pub mod oauth;

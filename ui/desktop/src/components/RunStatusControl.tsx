@@ -28,6 +28,14 @@ const i18n = defineMessages({
     id: 'runStatus.backend',
     defaultMessage: 'Backend answered the last check. This alone does not confirm progress.',
   },
+  active: {
+    id: 'runStatus.active',
+    defaultMessage: 'A run was active on this server at the last check.',
+  },
+  idleServer: {
+    id: 'runStatus.idleServer',
+    defaultMessage: 'No run was active on this server at the last check.',
+  },
   lastCheck: { id: 'runStatus.lastCheck', defaultMessage: 'Last check: {time}' },
   noCheck: { id: 'runStatus.noCheck', defaultMessage: 'No verified status check yet' },
   lastOutput: { id: 'runStatus.lastOutput', defaultMessage: 'Last output: {time}' },
@@ -143,7 +151,17 @@ export function RunStatusControl({
                 : intl.formatMessage(i18n.noOutput)}
             </p>
           )}
-          {status.result?.backendResponded && <p>{intl.formatMessage(i18n.backend)}</p>}
+          {status.result?.backendResponded && (
+            <p>
+              {intl.formatMessage(
+                status.result.activeRunId === undefined
+                  ? i18n.backend
+                  : status.result.activeRunId === null
+                    ? i18n.idleServer
+                    : i18n.active
+              )}
+            </p>
+          )}
           {status.quiet && (
             <p className="text-text-warning">{intl.formatMessage(i18n.quietHint)}</p>
           )}

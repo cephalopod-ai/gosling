@@ -188,6 +188,7 @@ fn base_model_config_from_user_config(model_name: &str) -> Result<ModelConfig> {
     let config = Config::global();
     let mut model = ModelConfig {
         model_name: model_name.to_string(),
+        inferred_context_limit: None,
         context_limit: None,
         temperature: get_gosling_temperature(config)?,
         max_tokens: None,

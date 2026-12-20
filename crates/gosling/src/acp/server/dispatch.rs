@@ -251,7 +251,7 @@ impl HandleDispatchFrom<Client> for GoslingAcpHandler {
                                         .await
                                         {
                                             Ok(()) => match AssertUnwindSafe(
-                                                provider.fetch_recommended_models(
+                                                provider.fetch_recommended_model_info(
                                                     crate::model_config::global_toolshim(),
                                                 ),
                                             )

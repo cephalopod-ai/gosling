@@ -285,13 +285,15 @@ describe('SwitchModelModal model search', () => {
     await waitFor(() =>
       expect(changeModel).toHaveBeenCalledWith(
         null,
-        expect.objectContaining({ name: promo, context_limit: 1_048_576 }),
+        expect.objectContaining({ name: promo, context_limit: undefined }),
         expect.any(Object)
       )
     );
   });
 
-  it('reloads a saved default override', async () => {
+  it('preserves a saved override even when it matches the automatic limit', async () => {
+    const user = userEvent.setup();
+    vi.mocked(acpListProviderModels).mockResolvedValue([{ id: llama, contextLimit: 64_000 }]);
     vi.mocked(acpReadDefaults).mockResolvedValue({
       providerId: 'together',
       modelId: llama,
@@ -300,6 +302,14 @@ describe('SwitchModelModal model search', () => {
     openModal();
     await waitFor(() =>
       expect(screen.getByRole('textbox', { name: 'Context window (tokens)' })).toHaveValue('64000')
+    );
+    await user.click(screen.getByRole('button', { name: 'Select model' }));
+    await waitFor(() =>
+      expect(changeModel).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({ name: llama, context_limit: 64_000 }),
+        expect.any(Object)
+      )
     );
   });
 
@@ -379,6 +389,7 @@ describe('SwitchModelModal model search', () => {
 
   it('requires a fresh review of the chosen account when switching a pinned chat', async () => {
     mockHandoffPreview();
+    vi.mocked(acpListProviderModels).mockResolvedValue([{ id: llama, contextLimit: 128_000 }]);
     const user = userEvent.setup();
     render(
       <SwitchModelModal
@@ -404,9 +415,15 @@ describe('SwitchModelModal model search', () => {
     await user.click(screen.getByRole('button', { name: 'Review checkpoint' }));
     await user.click(await screen.findByRole('button', { name: 'Confirm switch' }));
     expect(acpPreviewSessionHandoff).toHaveBeenCalledTimes(2);
+    expect(acpPreviewSessionHandoff).toHaveBeenLastCalledWith(
+      'session-1',
+      'together',
+      llama,
+      undefined
+    );
     expect(changeModel).toHaveBeenCalledWith(
       'session-1',
-      expect.objectContaining({ provider: 'together' }),
+      expect.objectContaining({ provider: 'together', context_limit: undefined }),
       expect.objectContaining({ account: { kind: 'profile', id: 'work', name: 'Work account' } })
     );
   });

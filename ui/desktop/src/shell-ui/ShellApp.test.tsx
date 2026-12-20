@@ -370,7 +370,10 @@ describe('permission requests', () => {
 describe('elicitation forms', () => {
   it('blocks submit until required fields are answered', async () => {
     const { fake } = await mount();
-    act(() => fake.emitInteraction(elicitationInteraction()));
+    const form = elicitationInteraction();
+    form.summary.requester = { kind: 'provider', name: 'my-agent' };
+    act(() => fake.emitInteraction(form));
+    expect(screen.getByText('Requested by provider my-agent')).toBeInTheDocument();
     const submit = screen.getByRole('button', { name: 'Submit' });
     expect(submit).toBeDisabled();
     await userEvent.type(screen.getByLabelText(/Version/), '1.4.0');

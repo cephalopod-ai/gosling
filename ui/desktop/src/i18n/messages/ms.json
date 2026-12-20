@@ -779,9 +779,6 @@
   "externalBackendSection.certFingerprint": {
     "defaultMessage": "Cap Jari Sijil (pilihan)"
   },
-  "externalBackendSection.certFingerprintHelp": {
-    "defaultMessage": "Sematkan cap jari sijil TLS tertentu. Jika ditinggalkan, sijil akan dipercayai pada penggunaan pertama (TOFU)."
-  },
   "externalBackendSection.certFingerprintPlaceholder": {
     "defaultMessage": "AA:BB:CC:... atau sha256/base64"
   },
@@ -1520,14 +1517,8 @@
   "permissionSetting.permissionRulesDescription": {
     "defaultMessage": "Configure how Gosling handles extension tool permissions, including broad allow or deny rules for an entire toolset."
   },
-  "progressiveMessageList.loadingMessages": {
-    "defaultMessage": "Memuatkan mesej... ({renderedCount}/{totalCount})"
-  },
   "progressiveMessageList.modelChanged": {
     "defaultMessage": "Model ditukar: {previousModel} → {currentModel}"
-  },
-  "progressiveMessageList.searchHint": {
-    "defaultMessage": "Tekan Cmd/Ctrl+F untuk memuatkan semua mesej dengan serta-merta untuk carian"
   },
   "promptsSettings.allPromptsReset": {
     "defaultMessage": "Semua gesaan ditetapkan semula kepada lalai"
@@ -4315,5 +4306,143 @@
   },
   "settings.tools.autoApprove.title": {
     "defaultMessage": "Auto approve tool requests"
+  },
+  "baseChat.loadingHistory": {
+    "defaultMessage": "Loading older history"
+  },
+  "baseChat.newerMessages": {
+    "defaultMessage": "Show newer messages"
+  },
+  "baseChat.olderHistory": {
+    "defaultMessage": "Older history available"
+  },
+  "baseChat.olderMessages": {
+    "defaultMessage": "Show older messages"
+  },
+  "chatInput.failedToReadFile": {
+    "defaultMessage": "Could not get a local path for {name}."
+  },
+  "chatInput.imageLimit": {
+    "defaultMessage": "Attach up to {limit} images per message."
+  },
+  "chatInput.quoteSelection": {
+    "defaultMessage": "Quote selection"
+  },
+  "elicitationRequest.extension": {
+    "defaultMessage": "Requested by extension {name}"
+  },
+  "elicitationRequest.provider": {
+    "defaultMessage": "Requested by provider {name}"
+  },
+  "elicitationRequest.unknownRequester": {
+    "defaultMessage": "Requester could not be verified"
+  },
+  "extensionConnection.commandNotice": {
+    "defaultMessage": "Testing runs the command above with the entered credentials."
+  },
+  "extensionConnection.connected": {
+    "defaultMessage": "Connected. No settings were saved."
+  },
+  "extensionConnection.connectedVersion": {
+    "defaultMessage": "Connected using MCP {version}. No settings were saved."
+  },
+  "extensionConnection.failed": {
+    "defaultMessage": "Could not initialize MCP. Check the command or endpoint and credentials."
+  },
+  "extensionConnection.httpNotice": {
+    "defaultMessage": "Testing contacts this endpoint with the entered credentials."
+  },
+  "extensionConnection.signIn": {
+    "defaultMessage": "Sign-in required. This test does not use existing OAuth grants or open a browser."
+  },
+  "extensionConnection.test": {
+    "defaultMessage": "Test connection"
+  },
+  "extensionConnection.testing": {
+    "defaultMessage": "Testing connection…"
+  },
+  "extensionConnection.timeout": {
+    "defaultMessage": "Connection timed out. Check the server and startup timeout."
+  },
+  "extensionConnection.unavailable": {
+    "defaultMessage": "Could not test this connection. Check the destination and credentials."
+  },
+  "extensionConnection.workspaceNotice": {
+    "defaultMessage": "Testing starts this MCP server, including any configured local command, with the workspace credentials and edits above."
+  },
+  "extensionsView.importRegistry": {
+    "defaultMessage": "Import MCP server"
+  },
+  "externalBackendSection.tlsPinHelp": {
+    "defaultMessage": "Enter the SHA-256 fingerprint for a self-signed TLS certificate. Leave blank to use the system trust store."
+  },
+  "mcpAppRenderer.resizePipWindow": {
+    "defaultMessage": "Resize Picture-in-Picture from the top left (use arrow keys)"
+  },
+  "registryImport.empty": {
+    "defaultMessage": "No compatible servers found. Try another name or add a custom extension."
+  },
+  "registryImport.formats": {
+    "defaultMessage": "Supports public HTTPS Streamable HTTP endpoints and pinned npm or PyPI stdio packages with literal arguments. Other configurations are omitted. Search checks the first 30 matches."
+  },
+  "registryImport.help": {
+    "defaultMessage": "Review the exact command or endpoint before adding an extension. Registry listings and local files may contain untrusted software."
+  },
+  "registryImport.inspect": {
+    "defaultMessage": "Inspect JSON"
+  },
+  "registryImport.invalid": {
+    "defaultMessage": "Choose a valid server.json file up to 1 MiB."
+  },
+  "registryImport.local": {
+    "defaultMessage": "Choose server.json"
+  },
+  "registryImport.notes": {
+    "defaultMessage": "{source} · {name} · {version}. Verify the destination before testing or saving. Enter your own credentials and remove unused optional fields."
+  },
+  "registryImport.optional": {
+    "defaultMessage": "Optional fields"
+  },
+  "registryImport.paste": {
+    "defaultMessage": "Paste server.json"
+  },
+  "registryImport.query": {
+    "defaultMessage": "Server name"
+  },
+  "registryImport.review": {
+    "defaultMessage": "Review"
+  },
+  "registryImport.search": {
+    "defaultMessage": "Search MCP Registry"
+  },
+  "registryImport.searchError": {
+    "defaultMessage": "Unable to reach the MCP Registry. Try again or import a local file."
+  },
+  "registryImport.title": {
+    "defaultMessage": "Import an MCP server"
+  },
+  "responseStyle.expandThinking": {
+    "defaultMessage": "Auto-expand thinking blocks"
+  },
+  "responseStyle.expandThinkingDescription": {
+    "defaultMessage": "Open thinking blocks automatically until the answer starts. You can always open them manually."
+  },
+  "responseStyle.saveThinkingError": {
+    "defaultMessage": "Could not save the thinking preference. Try again."
+  },
+  "runStatus.active": {
+    "defaultMessage": "A run was active on this server at the last check."
+  },
+  "runStatus.idleServer": {
+    "defaultMessage": "No run was active on this server at the last check."
+  },
+  "sessionActionsHeader.exportFailed": {
+    "defaultMessage": "Failed to export session: {error}"
+  },
+  "sessions.action.exportHtml": {
+    "defaultMessage": "Export session as HTML"
+  },
+  "thinkingContent.thinking": {
+    "defaultMessage": "Thinking"
   }
 }

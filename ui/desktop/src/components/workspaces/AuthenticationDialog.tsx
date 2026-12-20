@@ -10,6 +10,12 @@ import {
   acpSetProviderAuthentication,
 } from '../../acp/authentication';
 import { listWebsiteLogins, type WebsiteLoginDto } from '../../acp/websiteLogins';
+import { testExtensionConnection } from '../../acp/extensions';
+import { useIntl } from '../../i18n';
+import {
+  connectionTestMessage,
+  connectionTestMessages,
+} from '../settings/extensions/connectionTest';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { workspaceErrorMessage } from '../../utils/workspaceError';
 import { Button } from '../ui/button';
@@ -38,10 +44,14 @@ export function AuthenticationDialog({
   onChanged,
 }: AuthenticationDialogProps) {
   const { credentialProfiles, refreshWorkspaces } = useWorkspace();
+  const intl = useIntl();
   const [authentication, setAuthentication] = useState<AuthenticationResponse | null>(null);
   const [profileId, setProfileId] = useState('');
   const [values, setValues] = useState<Record<string, Record<string, string>>>({});
   const [busy, setBusy] = useState(false);
+  const [connectionTest, setConnectionTest] = useState<{ name: string; message: string } | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
   const [logins, setLogins] = useState<WebsiteLoginDto[] | null>(null);
   const [retryLogins, setRetryLogins] = useState(0);
@@ -73,6 +83,7 @@ export function AuthenticationDialog({
   useEffect(() => {
     generation.current += 1;
     setBusy(false);
+    setConnectionTest(null);
     setAuthentication(null);
     setValues({});
     if (!open) return;
@@ -99,10 +110,37 @@ export function AuthenticationDialog({
       return next;
     });
 
+  const testWorkspaceConnection = async (
+    name: string,
+    fields: { key: string; value: string }[]
+  ) => {
+    if (busy || type !== 'workspace') return;
+    const startedGeneration = generation.current;
+    setBusy(true);
+    setError(null);
+    setConnectionTest({ name, message: intl.formatMessage(connectionTestMessages.testing) });
+    try {
+      const result = await testExtensionConnection({ type: 'workspace', id, name }, fields);
+      if (startedGeneration === generation.current) {
+        setConnectionTest({ name, message: connectionTestMessage(intl, result) });
+      }
+    } catch {
+      if (startedGeneration === generation.current) {
+        setConnectionTest({
+          name,
+          message: intl.formatMessage(connectionTestMessages.unavailable),
+        });
+      }
+    } finally {
+      if (startedGeneration === generation.current) setBusy(false);
+    }
+  };
+
   const apply = async (action: () => Promise<AuthenticationResponse>, savedExtension?: string) => {
     if (busy) return;
     const startedGeneration = generation.current;
     setBusy(true);
+    setConnectionTest(null);
     setError(null);
     try {
       const result = await action();
@@ -387,15 +425,17 @@ export function AuthenticationDialog({
                                     ? 'Saved — enter a replacement'
                                     : 'Enter credential'
                                 }
-                                onChange={(event) =>
+                                onChange={(event) => {
+                                  setConnectionTest(null);
+                                  const value = event.target.value;
                                   setValues((current) => ({
                                     ...current,
                                     [extension.name]: {
                                       ...current[extension.name],
-                                      [field]: event.target.value,
+                                      [field]: value,
                                     },
-                                  }))
-                                }
+                                  }));
+                                }}
                               />
                             </label>
                           ))}
@@ -404,7 +444,25 @@ export function AuthenticationDialog({
                             Save or clear the edited fields before reconnecting or disconnecting.
                           </p>
                         )}
+                        {!managed && type === 'workspace' && (
+                          <div className="space-y-1 text-xs text-text-secondary">
+                            {intl.formatMessage(connectionTestMessages.workspaceNotice)}
+                            {connectionTest?.name === extension.name && (
+                              <p role="status">{connectionTest.message}</p>
+                            )}
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-2">
+                          {!managed && type === 'workspace' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => void testWorkspaceConnection(extension.name, fields)}
+                            >
+                              {intl.formatMessage(connectionTestMessages.test)}
+                            </Button>
+                          )}
                           {!managed && fields.length > 0 && (
                             <Button
                               size="sm"

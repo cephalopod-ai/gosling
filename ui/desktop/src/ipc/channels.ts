@@ -63,6 +63,7 @@ export const desktopCommandChannels = {
   getResearchLibraryPath: 'get-research-library-path',
   chooseResearchLibraryPath: 'choose-research-library-path',
   listResearchLibraryFiles: 'list-research-library-files',
+  searchMcpRegistry: 'search-mcp-registry',
   importResearchLibraryFiles: 'import-research-library-files',
   grantSessionDirectories: 'grant-session-directories',
   logInfo: 'logInfo',
@@ -163,6 +164,7 @@ export const desktopInvokeChannels = [
   desktopCommandChannels.getResearchLibraryPath,
   desktopCommandChannels.chooseResearchLibraryPath,
   desktopCommandChannels.listResearchLibraryFiles,
+  desktopCommandChannels.searchMcpRegistry,
   desktopCommandChannels.importResearchLibraryFiles,
   desktopCommandChannels.grantSessionDirectories,
   desktopCommandChannels.showMessageBox,
@@ -242,6 +244,7 @@ export interface DesktopCommandPayloads {
   [desktopCommandChannels.getResearchLibraryPath]: [];
   [desktopCommandChannels.chooseResearchLibraryPath]: [];
   [desktopCommandChannels.listResearchLibraryFiles]: [];
+  [desktopCommandChannels.searchMcpRegistry]: [query: string];
   [desktopCommandChannels.importResearchLibraryFiles]: [];
   [desktopCommandChannels.grantSessionDirectories]: [directories: string[]];
   [desktopCommandChannels.logInfo]: [text: string];

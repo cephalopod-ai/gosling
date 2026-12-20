@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { IntlTestWrapper } from '../../i18n/test-utils';
 import { SearchView } from './SearchView';
+import { SearchHighlighter } from '../../utils/searchHighlighter';
 
 const FIND_CHANNELS = ['find-command', 'find-next', 'find-previous', 'use-selection-find'];
 
@@ -46,6 +47,9 @@ describe('SearchView menu listeners', () => {
   afterEach(() => {
     window.electron = originalElectron;
     ipc.removeAllListeners();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('routes global search to the active chat when both chats stay mounted', () => {
@@ -66,6 +70,34 @@ describe('SearchView menu listeners', () => {
     });
     expect(screen.queryByPlaceholderText('First chat')).toBeNull();
     expect(screen.getByPlaceholderText('Second chat')).toBeVisible();
+  });
+
+  it('cancels delayed highlights and releases the expanded search when a chat becomes inactive', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const highlight = vi.spyOn(SearchHighlighter.prototype, 'highlight').mockReturnValue([]);
+    const onSearch = vi.fn();
+    const chat = (active: boolean) => (
+      <SearchView active={active} placeholder="Find here" onSearch={onSearch} />
+    );
+    const { rerender } = render(chat(true), { wrapper: IntlTestWrapper });
+    act(() => {
+      ipc.emit('find-command');
+    });
+    fireEvent.change(screen.getByPlaceholderText('Find here'), { target: { value: 'older' } });
+    act(() => vi.advanceTimersByTime(210));
+    expect(onSearch).toHaveBeenCalledWith('older', false);
+    rerender(chat(false));
+    act(() => vi.advanceTimersByTime(500));
+    expect(onSearch).toHaveBeenLastCalledWith('', false);
+    expect(highlight).not.toHaveBeenCalled();
+    for (const channel of FIND_CHANNELS) expect(ipc.listenerCount(channel)).toBe(0);
   });
 
   it('does not grow the IPC listener count as chats mount and unmount it', () => {

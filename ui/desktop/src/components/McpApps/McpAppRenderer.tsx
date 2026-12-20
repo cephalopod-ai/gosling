@@ -17,13 +17,11 @@
 
 import {
   AppBridge,
-  PostMessageTransport,
   type AppInfo,
   type RequestHandlerExtra,
   type SandboxConfig,
 } from '@mcp-ui/client';
 import type {
-  McpUiDisplayMode,
   McpUiHostCapabilities,
   McpUiHostContext,
   McpUiResourceCsp,
@@ -31,10 +29,11 @@ import type {
   McpUiSizeChangedNotification,
 } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type { CallToolResult, JSONRPCRequest, Tool } from '@modelcontextprotocol/sdk/types.js';
-import { GripHorizontal, Maximize2, PictureInPicture2, X } from 'lucide-react';
+import { GripHorizontal, Maximize2, MoveDiagonal2, PictureInPicture2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { callMcpAppTool, readMcpAppResource } from '../../acp/mcp-apps';
 import { confirmMcpAppMessage } from './messageAuthority';
+import { createProxyTransport } from './proxyTransport';
 import { getCachedTools } from './toolsCache';
 import { AppEvents } from '../../constants/events';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -53,14 +52,7 @@ import {
   DimensionLayout,
   OnDisplayModeChange,
 } from './types';
-import {
-  useDisplayMode,
-  AVAILABLE_DISPLAY_MODES,
-  PIP_WIDTH,
-  PIP_HEIGHT,
-  PIP_MARGIN_RIGHT,
-  PIP_MARGIN_BOTTOM,
-} from './useDisplayMode';
+import { useDisplayMode, AVAILABLE_DISPLAY_MODES, type DisplayModeState } from './useDisplayMode';
 
 const i18n = defineMessages({
   appFallbackTitle: {
@@ -90,6 +82,10 @@ const i18n = defineMessages({
   movePipWindow: {
     id: 'mcpAppRenderer.movePipWindow',
     defaultMessage: 'Move Picture-in-Picture window (use arrow keys)',
+  },
+  resizePipWindow: {
+    id: 'mcpAppRenderer.resizePipWindow',
+    defaultMessage: 'Resize Picture-in-Picture from the top left (use arrow keys)',
   },
   playingInPip: {
     id: 'mcpAppRenderer.playingInPip',
@@ -250,6 +246,7 @@ interface GoslingAppFrameProps {
     extra: RequestHandlerExtra
   ) => Promise<Record<string, unknown>>;
   onSizeChanged?: (params: McpUiSizeChangedNotification['params']) => void;
+  display: Pick<DisplayModeState, 'onAppInitialize' | 'requestDisplayMode'>;
   onInitialized?: (appInfo: AppInfo) => void;
   onError?: (error: Error) => void;
 }
@@ -271,6 +268,7 @@ function GoslingAppFrame({
   onLoggingMessage,
   onFallbackRequest,
   onSizeChanged,
+  display,
   onInitialized,
   onError,
 }: GoslingAppFrameProps) {
@@ -287,6 +285,7 @@ function GoslingAppFrame({
   const onLoggingMessageRef = useRef(onLoggingMessage);
   const onFallbackRequestRef = useRef(onFallbackRequest);
   const onSizeChangedRef = useRef(onSizeChanged);
+  const displayRef = useRef(display);
   const onInitializedRef = useRef(onInitialized);
   const onErrorRef = useRef(onError);
 
@@ -299,6 +298,7 @@ function GoslingAppFrame({
     onLoggingMessageRef.current = onLoggingMessage;
     onFallbackRequestRef.current = onFallbackRequest;
     onSizeChangedRef.current = onSizeChanged;
+    displayRef.current = display;
     onInitializedRef.current = onInitialized;
     onErrorRef.current = onError;
   });
@@ -325,9 +325,14 @@ function GoslingAppFrame({
     bridge.onloggingmessage = (params) => onLoggingMessageRef.current(params);
     bridge.oncalltool = (params) => onCallToolRef.current(params);
     bridge.onreadresource = (params) => onReadResourceRef.current(params);
+    // The default SDK reply reads the previous host context before React commits the new layout.
+    bridge.onrequestdisplaymode = async ({ mode }) => ({
+      mode: displayRef.current.requestDisplayMode(mode),
+    });
     (bridge as FallbackRequestHandler).fallbackRequestHandler = (request, extra) =>
       onFallbackRequestRef.current(request, extra);
 
+    const proxyOrigin = sandbox.url.origin;
     const iframe = document.createElement('iframe');
     iframe.style.width = '100%';
     iframe.style.height = '600px';
@@ -357,7 +362,7 @@ function GoslingAppFrame({
       void connectBridge();
     };
     function handleReadyMessage(event: MessageEvent) {
-      if (event.source !== iframe.contentWindow) return;
+      if (event.source !== iframe.contentWindow || event.origin !== proxyOrigin) return;
       if (event.data?.method === SANDBOX_PROXY_READY_METHOD) {
         ready();
       }
@@ -388,7 +393,11 @@ function GoslingAppFrame({
             appCapabilities: bridge.getAppCapabilities(),
           });
         };
-        await bridge.connect(new PostMessageTransport(iframe.contentWindow, iframe.contentWindow));
+        await bridge.connect(
+          createProxyTransport(iframe.contentWindow, proxyOrigin, (params) =>
+            displayRef.current.onAppInitialize(params)
+          )
+        );
         if (!active) return;
         bridgeRef.current = bridge;
         setConnected(true);
@@ -416,7 +425,7 @@ function GoslingAppFrame({
       bridge.close();
       iframe.remove();
     };
-  }, [sandbox.permissions, sandbox.url.href]);
+  }, [sandbox.permissions, sandbox.url.href, sandbox.url.origin]);
 
   useEffect(() => {
     const bridge = bridgeRef.current;
@@ -591,7 +600,8 @@ function McpAppInstance({
     appTitle,
     changeDisplayMode,
     inlineHeight,
-    pipPosition,
+    pipBounds,
+    pipResizeHandlers,
     pipHandlers,
     fullscreenCloseRef,
   } = dm;
@@ -980,9 +990,9 @@ function McpAppInstance({
       toolInfo: mcpTool ? { tool: mcpTool } : undefined,
       theme: resolvedTheme,
       styles: mcpHostStyles,
-      displayMode: activeDisplayMode as McpUiDisplayMode,
+      displayMode: activeDisplayMode === 'standalone' ? 'fullscreen' : activeDisplayMode,
       availableDisplayModes: isStandalone
-        ? [activeDisplayMode as McpUiDisplayMode]
+        ? ['fullscreen']
         : effectiveDisplayModes.length > 0
           ? effectiveDisplayModes
           : AVAILABLE_DISPLAY_MODES,
@@ -1066,6 +1076,7 @@ function McpAppInstance({
         onLoggingMessage={handleLoggingMessage}
         onFallbackRequest={handleFallbackRequest}
         onSizeChanged={handleSizeChanged}
+        display={dm}
         onError={handleError}
       />
     );
@@ -1177,7 +1188,7 @@ function McpAppInstance({
     'mcp-app-container bg-background-primary [&_iframe]:!w-full',
     isFillsViewport && 'fixed inset-0 z-[1000] overflow-hidden [&_iframe]:!h-full',
     isPip &&
-      'fixed z-[900] overflow-y-auto overflow-x-hidden rounded-xl border border-border-primary shadow-2xl',
+      'fixed z-[900] overflow-hidden rounded-xl border border-border-primary shadow-2xl [&_iframe]:!h-full',
     isInline && 'group/mcp-app relative overflow-hidden',
     isInline && !isError && 'mt-6 mb-2',
     isInline && !isError && meta.prefersBorder && 'border border-border-primary rounded-lg',
@@ -1188,12 +1199,7 @@ function McpAppInstance({
     ...(isFillsViewport
       ? {}
       : isPip
-        ? {
-            width: `${PIP_WIDTH}px`,
-            height: `${PIP_HEIGHT}px`,
-            right: `${PIP_MARGIN_RIGHT - pipPosition.x}px`,
-            bottom: `${PIP_MARGIN_BOTTOM - pipPosition.y}px`,
-          }
+        ? pipBounds
         : {
             width: '100%',
             height: `${effectiveInlineHeight}px`,
@@ -1232,24 +1238,32 @@ function McpAppInstance({
       >
         {isFullscreen && renderFullscreenHeader()}
         {isPip && (
-          <div className="pointer-events-none sticky top-1 z-20 flex h-0 items-start justify-between px-1 opacity-0 transition-opacity group-hover/pip:pointer-events-auto group-hover/pip:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-            <div
-              role="button"
-              tabIndex={0}
+          <div className="pointer-events-none absolute inset-x-0 top-1 z-20 flex items-start justify-between px-1 opacity-0 transition-opacity group-hover/pip:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              title={intl.formatMessage(i18n.resizePipWindow)}
+              aria-label={intl.formatMessage(i18n.resizePipWindow)}
+              className="pointer-events-auto touch-none cursor-nwse-resize rounded-md bg-black/50 p-1 text-white backdrop-blur-sm hover:bg-black/70"
+              {...pipResizeHandlers}
+            >
+              <MoveDiagonal2 size={14} />
+            </button>
+            <button
+              type="button"
+              title={intl.formatMessage(i18n.movePipWindow)}
               aria-label={intl.formatMessage(i18n.movePipWindow)}
-              className="pointer-events-auto cursor-grab rounded-md bg-black/50 p-1 text-white backdrop-blur-sm hover:bg-black/70 active:cursor-grabbing"
-              onPointerDown={pipHandlers.onPointerDown}
-              onPointerMove={pipHandlers.onPointerMove}
-              onPointerUp={pipHandlers.onPointerUp}
-              onLostPointerCapture={pipHandlers.onLostPointerCapture}
-              onKeyDown={pipHandlers.onKeyDown}
+              className="pointer-events-auto touch-none cursor-grab rounded-md bg-black/50 p-1 text-white backdrop-blur-sm hover:bg-black/70 active:cursor-grabbing"
+              {...pipHandlers}
             >
               <GripHorizontal size={14} />
-            </div>
-            <div className="flex gap-1">{renderDisplayModeControls()}</div>
+            </button>
+            <div className="pointer-events-auto flex gap-1">{renderDisplayModeControls()}</div>
           </div>
         )}
-        <div ref={contentRef} className={cn('relative w-full', !isPip && 'flex-1 min-h-0')}>
+        <div
+          ref={contentRef}
+          className={cn('relative w-full', isPip ? 'h-full' : 'flex-1 min-h-0')}
+        >
           {!isPip && renderDisplayModeControls()}
           {renderContent()}
         </div>

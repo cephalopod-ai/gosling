@@ -5,6 +5,12 @@ import ExtensionModal from './ExtensionModal';
 import { ExtensionFormData } from '../utils';
 import { IntlTestWrapper } from '../../../../i18n/test-utils';
 import { acpUpsertConfig } from '../../../../acp/config';
+import { testExtensionConnection } from '../../../../acp/extensions';
+
+vi.mock('../../../../acp/extensions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../acp/extensions')>()),
+  testExtensionConnection: vi.fn(),
+}));
 
 vi.mock('../../../../acp/config', async () => {
   const actual =
@@ -21,6 +27,56 @@ const renderWithIntl = (ui: React.ReactElement, options?: RenderOptions) =>
   render(ui, { wrapper: IntlTestWrapper, ...options });
 
 describe('ExtensionModal', () => {
+  it('tests a disabled draft only on request, without saving it, and clears stale results', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const onClose = vi.fn();
+    vi.mocked(testExtensionConnection).mockResolvedValueOnce({
+      status: 'connected',
+      protocolVersion: '2025-11-25',
+    });
+    renderWithIntl(
+      <ExtensionModal
+        title="Edit extension"
+        modalType="edit"
+        submitLabel="Save"
+        initialData={{
+          name: 'Local',
+          description: '',
+          type: 'stdio',
+          cmd: 'server --stdio',
+          enabled: false,
+          timeout: 30,
+          envVars: [],
+          headers: [],
+        }}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />
+    );
+    expect(screen.getByText(/Testing runs the command/)).toBeInTheDocument();
+    expect(testExtensionConnection).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Connected using MCP 2025-11-25');
+    expect(testExtensionConnection).toHaveBeenCalledWith(
+      {
+        type: 'config',
+        extension: expect.objectContaining({
+          server: { name: 'Local', command: 'server', args: ['--stdio'], env: [] },
+        }),
+      },
+      []
+    );
+    await user.type(screen.getByDisplayValue('server --stdio'), ' --new');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    vi.mocked(testExtensionConnection).mockRejectedValueOnce(new Error('secret from stderr'));
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not test');
+    expect(screen.queryByText(/secret from stderr/)).not.toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('requires a fresh OAuth client secret when changing the endpoint', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
@@ -343,6 +399,22 @@ describe('ExtensionModal', () => {
       await user.type(headerValueInput, 'Bearer abc123');
     }
 
+    vi.mocked(testExtensionConnection).mockResolvedValueOnce({ status: 'signInRequired' });
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Sign-in required');
+    expect(testExtensionConnection).toHaveBeenLastCalledWith(
+      {
+        type: 'config',
+        extension: expect.objectContaining({
+          server: expect.objectContaining({
+            url: 'https://foo.bar.com/mcp/',
+            headers: [{ name: 'Authorization', value: 'Bearer abc123' }],
+          }),
+        }),
+      },
+      []
+    );
+    expect(mockOnSubmit).not.toHaveBeenCalled();
     await user.click(submitButton);
 
     await waitFor(() => {

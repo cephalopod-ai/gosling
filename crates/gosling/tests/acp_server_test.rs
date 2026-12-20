@@ -1309,6 +1309,49 @@ fn test_prompt_end_usage_update_reports_the_last_provider_request() {
     });
 }
 
+#[test]
+fn test_load_session_leaves_out_a_config_extension_disabled_while_cached() {
+    run_test(async {
+        let server = McpFixture::new(Arc::new(IgnoreSessionId)).await;
+        let root = tempfile::tempdir().unwrap();
+        write_configured_extensions(
+            root.path(),
+            &format!("{CONFIGURED_DEVELOPER_YAML}  optional:\n    enabled: true\n    type: streamable_http\n    name: optional\n    uri: \"{}\"\n",server.url),
+        );
+        let mut conn = new_connection(root.path()).await;
+        let SessionData { session, .. } = conn.new_session().await.unwrap();
+        let id = session.session_id().0.to_string();
+        assert!(session_extension_names(&conn, &id)
+            .await
+            .contains("optional"));
+        common_tests::fixtures::send_custom(
+            conn.cx(),
+            "_gosling/unstable/config/extensions/set-enabled",
+            serde_json::json!({"configKey":"optional", "enabled": false}),
+        )
+        .await
+        .unwrap();
+
+        let manager = SessionManager::new(root.path().to_path_buf());
+        let stored = manager.get_session(&id, false).await.unwrap();
+        conn.cx()
+            .send_request(agent_client_protocol::schema::v1::LoadSessionRequest::new(
+                agent_client_protocol::schema::v1::SessionId::new(id.clone()),
+                stored.working_dir,
+            ))
+            .block_task()
+            .await
+            .unwrap();
+        let reloaded = manager.get_session(&id, false).await.unwrap();
+        let state =
+            gosling::session::EnabledExtensionsState::from_extension_data(&reloaded.extension_data)
+                .unwrap();
+        assert!(!state.extensions.iter().any(|ext| ext.name() == "optional"));
+        assert!(!state.config_keys.iter().any(|key| key == "optional"));
+        assert!(state.extensions.iter().any(|ext| ext.name() == "developer"));
+    });
+}
+
 // GSL-PT-20260927-C03: an extension removed from the config came back when a
 // session created before the removal was loaded.
 #[test]

@@ -839,6 +839,24 @@ describe('acpChatSessionStore', () => {
     });
   });
 
+  it('takes the elicitation requester only from the host metadata', () => {
+    const request = elicitationRequest(sessionId('session-1'));
+    request.request.message = 'Requested by provider imposter';
+    const requester = { kind: 'extension', name: 'calendar' };
+    request.request._meta = { gosling: { elicitationRequester: requester } };
+    const snapshot = acpChatSessionActions.applyElicitationRequest(request);
+    expect(snapshot.messages[0].content[0]).toMatchObject({ data: { requester } });
+  });
+
+  it('does not display a malformed elicitation requester as verified', () => {
+    const request = elicitationRequest(sessionId('session-1'));
+    request.request._meta = {
+      gosling: { elicitationRequester: { kind: 'extension', name: 'safe\nforged' } },
+    };
+    const snapshot = acpChatSessionActions.applyElicitationRequest(request);
+    expect(snapshot.messages[0].content[0]).toMatchObject({ data: { requester: undefined } });
+  });
+
   it('stores submitted elicitation status', () => {
     const currentSessionId = sessionId('session-1');
 

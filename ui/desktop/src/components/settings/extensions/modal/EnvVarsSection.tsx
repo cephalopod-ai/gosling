@@ -4,6 +4,7 @@ import { Plus, X, Edit } from 'lucide-react';
 import { Input } from '../../../ui/input';
 import { cn } from '../../../../utils';
 import { defineMessages, useIntl } from '../../../../i18n';
+import type { ExtensionFormData } from '../utils';
 
 const i18n = defineMessages({
   environmentVariables: {
@@ -12,7 +13,8 @@ const i18n = defineMessages({
   },
   envVarsDescription: {
     id: 'envVarsSection.envVarsDescription',
-    defaultMessage: 'Add key-value pairs for environment variables. Click the "+" button to add after filling both fields. For existing secret values, click the edit button to modify.',
+    defaultMessage:
+      'Add key-value pairs for environment variables. Click the "+" button to add after filling both fields. For existing secret values, click the edit button to modify.',
   },
   variableName: {
     id: 'envVarsSection.variableName',
@@ -37,7 +39,7 @@ const i18n = defineMessages({
 });
 
 interface EnvVarsSectionProps {
-  envVars: { key: string; value: string; isEdited?: boolean }[];
+  envVars: ExtensionFormData['envVars'];
   onAdd: (key: string, value: string) => void;
   onRemove: (index: number) => void;
   onChange: (index: number, field: 'key' | 'value', value: string) => void;
@@ -156,6 +158,8 @@ export default function EnvVarsSection({
             </div>
             <div className="relative">
               <Input
+                type={envVar.inputType}
+                autoComplete={envVar.inputType === 'password' ? 'off' : undefined}
                 value={envVar.value}
                 readOnly={envVar.value === '••••••••' && !envVar.isEdited}
                 onChange={(e) => {

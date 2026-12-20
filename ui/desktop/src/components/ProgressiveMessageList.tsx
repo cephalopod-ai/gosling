@@ -1,20 +1,4 @@
-/**
- * ProgressiveMessageList Component
- *
- * A performance-optimized message list that renders messages progressively
- * to prevent UI blocking when loading long chat sessions. This component
- * renders messages in batches with a loading indicator, maintaining full
- * compatibility with the search functionality.
- *
- * Key Features:
- * - Progressive rendering in configurable batches
- * - Loading indicator during batch processing
- * - Maintains search functionality compatibility
- * - Smooth user experience with responsive UI
- * - Configurable batch size and delay
- */
-
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { defineMessages, useIntl } from '../i18n';
 import GoslingMessage from './GoslingMessage';
 import UserMessage from './UserMessage';
@@ -31,6 +15,7 @@ import { getToolResultError } from './ToolCallWithResponse';
 import { getTurnClosureNotice, isToolNotRunError } from '../utils/turnClosure';
 import {
   getAnyToolConfirmationData,
+  getElicitationContent,
   getPendingToolConfirmationIds,
   getTextAndImageContent,
   getToolRequests,
@@ -41,7 +26,7 @@ import {
   type ToolConfirmationData,
   type ToolResponseMessageContent,
 } from '../types/message';
-import LoadingGosling from './LoadingGosling';
+import { isTranscriptMessage, messageWindow } from './conversation/messageWindow';
 import { ChatType } from '../types/chat';
 import {
   identifyCollapsibleToolActivityGroups,
@@ -51,14 +36,6 @@ import { getModelDisplayName } from './settings/models/predefinedModelsUtils';
 import ToolActivityGroup from './ToolActivityGroup';
 
 const i18n = defineMessages({
-  loadingMessages: {
-    id: 'progressiveMessageList.loadingMessages',
-    defaultMessage: 'Loading messages... ({renderedCount}/{totalCount})',
-  },
-  searchHint: {
-    id: 'progressiveMessageList.searchHint',
-    defaultMessage: 'Press Cmd/Ctrl+F to load all messages immediately for search',
-  },
   modelChanged: {
     id: 'progressiveMessageList.modelChanged',
     defaultMessage: 'Model changed: {previousModel} → {currentModel}',
@@ -71,9 +48,7 @@ interface ProgressiveMessageListProps {
   toolCallNotifications?: Map<string, NotificationEvent[]>; // Make optional
   append?: (value: string) => void; // Make optional
   isUserMessage: (message: Message) => boolean;
-  batchSize?: number;
-  batchDelay?: number;
-  showLoadingThreshold?: number; // Only show loading if more than X messages
+  page?: Pick<ReturnType<typeof messageWindow>, 'start' | 'end'>;
   // Custom render function for messages
   renderMessage?: (message: Message, index: number) => React.ReactNode | null;
   isStreamingMessage?: boolean; // Whether messages are currently being streamed
@@ -87,7 +62,6 @@ interface ProgressiveMessageListProps {
   workspaceId?: string;
   threadTurnAttribute?: string;
   forceRenderAll?: boolean;
-  onThreadTurnsRendered?: () => void;
   /** Ids of local steer echoes the agent hasn't applied yet — see `AcpChatSessionSnapshot.pendingSteerMessageIds`. */
   pendingSteerMessageIds?: ReadonlySet<string>;
 }
@@ -103,10 +77,6 @@ interface MessageRenderIndex {
   toolRequestIds: Set<string>;
   toolResponseByRequestId: Map<string, ToolResponseMessageContent>;
   toolCallChainIndexes: Set<number>;
-}
-
-function hasOnlyToolResponses(message: Message): boolean {
-  return message.content.every((content) => content.type === 'toolResponse');
 }
 
 function isModelSwitchNotification(message: Message): boolean {
@@ -130,9 +100,7 @@ export default function ProgressiveMessageList({
   toolCallNotifications = new Map(),
   append = () => {},
   isUserMessage,
-  batchSize = 20,
-  batchDelay = 20,
-  showLoadingThreshold = 50,
+  page,
   renderMessage, // Custom render function
   isStreamingMessage = false, // Whether messages are currently being streamed
   onMessageUpdate,
@@ -142,23 +110,21 @@ export default function ProgressiveMessageList({
   workspaceId,
   threadTurnAttribute,
   forceRenderAll = false,
-  onThreadTurnsRendered,
   pendingSteerMessageIds,
 }: ProgressiveMessageListProps) {
   const intl = useIntl();
-  const [renderedCount, setRenderedCount] = useState(() => {
-    // Initialize with either all messages (if small) or first batch (if large)
-    return forceRenderAll || messages.length <= showLoadingThreshold
-      ? messages.length
-      : Math.min(batchSize, messages.length);
-  });
-  const [isLoading, setIsLoading] = useState(
-    () => !forceRenderAll && messages.length > showLoadingThreshold
-  );
-  const timeoutRef = useRef<number | null>(null);
-  const mountedRef = useRef(true);
-  const onThreadTurnsRenderedRef = useRef(onThreadTurnsRendered);
-  onThreadTurnsRenderedRef.current = onThreadTurnsRendered;
+  const [editingIds, setEditingIds] = useState<Set<string>>(new Set());
+  const onEditingChange = useCallback((id: string, editing: boolean) => {
+    setEditingIds((current) => {
+      const next = new Set(current);
+      if (editing) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const { start, end } = forceRenderAll
+    ? { start: 0, end: messages.length }
+    : (page ?? messageWindow(messages, null));
   const getResolvedModel = useCallback((message: Message): string | null => {
     if (message.role !== 'assistant' || !message.metadata.userVisible) return null;
     return message.metadata.inference?.resolvedModel ?? null;
@@ -195,110 +161,13 @@ export default function ProgressiveMessageList({
   };
 
   useEffect(() => {
-    if (!forceRenderAll) {
-      return;
-    }
-    if (timeoutRef.current) {
-      window.clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-    setRenderedCount(messages.length);
-    setIsLoading(false);
-    window.requestAnimationFrame(() => onThreadTurnsRenderedRef.current?.());
-  }, [forceRenderAll, messages.length]);
-
-  // Simple progressive loading - start immediately when component mounts if needed
-  useEffect(() => {
-    if (forceRenderAll || messages.length <= showLoadingThreshold) {
-      setRenderedCount(messages.length);
-      setIsLoading(false);
-      // For small lists, call completion callback immediately
-      if (onRenderingComplete) {
-        setTimeout(() => onRenderingComplete(), 50);
-      }
-      return;
-    }
-
-    // Large list - start progressive loading
-    const loadNextBatch = () => {
-      setRenderedCount((current) => {
-        const nextCount = Math.min(current + batchSize, messages.length);
-
-        if (nextCount >= messages.length) {
-          setIsLoading(false);
-          // Call the completion callback after a brief delay to ensure DOM is updated
-          if (onRenderingComplete) {
-            setTimeout(() => onRenderingComplete(), 50);
-          }
-        } else {
-          // Schedule next batch
-          timeoutRef.current = window.setTimeout(loadNextBatch, batchDelay);
-        }
-
-        return nextCount;
-      });
-    };
-
-    // Start loading after a short delay
-    timeoutRef.current = window.setTimeout(loadNextBatch, batchDelay);
-
-    return () => {
-      if (timeoutRef.current) {
-        window.clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
-    };
-  }, [
-    messages.length,
-    batchSize,
-    batchDelay,
-    showLoadingThreshold,
-    forceRenderAll,
-    renderedCount,
-    onRenderingComplete,
-  ]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timeoutRef.current) {
-        window.clearTimeout(timeoutRef.current);
-      }
-    };
-  }, []);
-
-  // Force complete rendering when search is active
-  useEffect(() => {
-    // Only add listener if we're actually loading
-    if (!isLoading) {
-      return;
-    }
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const isMac = window.electron.platform === 'darwin';
-      const isSearchShortcut = (isMac ? e.metaKey : e.ctrlKey) && e.key === 'f';
-
-      if (isSearchShortcut) {
-        // Immediately render all messages when search is triggered
-        setRenderedCount(messages.length);
-        setIsLoading(false);
-        if (timeoutRef.current) {
-          window.clearTimeout(timeoutRef.current);
-          timeoutRef.current = null;
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isLoading, messages.length]);
+    if (!forceRenderAll && end === messages.length) onRenderingComplete?.();
+  }, [end, forceRenderAll, messages.length, onRenderingComplete]);
 
   const lastUserPromptIndex = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
-      if (isUserMessage(message) && !hasOnlyToolResponses(message)) {
+      if (isUserMessage(message) && isTranscriptMessage(message)) {
         return index;
       }
     }
@@ -361,26 +230,29 @@ export default function ProgressiveMessageList({
       }
     }
 
-    const toolCallChains = identifyConsecutiveToolCalls(messages);
+    // Group within the page, but associate approvals and tool results across page boundaries.
+    const pageMessages = messages.slice(start, end);
+    const toolCallChains = identifyConsecutiveToolCalls(pageMessages);
     const toolCallChainIndexes = new Set<number>();
     const hiddenTimestampIndexes = new Set<number>();
-    const collapsibleToolCallGroups = identifyCollapsibleToolActivityGroups(messages);
+    const collapsibleToolCallGroups = identifyCollapsibleToolActivityGroups(pageMessages);
     const collapsibleToolCallGroupIndexes = new Set<number>();
     const collapsibleToolCallGroupsByStart = new Map<number, number[]>();
 
     for (const chain of toolCallChains) {
       for (const index of chain) {
-        toolCallChainIndexes.add(index);
+        toolCallChainIndexes.add(index + start);
       }
 
       for (const index of chain.slice(0, -1)) {
-        hiddenTimestampIndexes.add(index);
+        hiddenTimestampIndexes.add(index + start);
       }
     }
 
     for (const group of collapsibleToolCallGroups) {
-      collapsibleToolCallGroupsByStart.set(group[0], group);
-      for (const index of group) {
+      const indexes = group.map((index) => index + start);
+      collapsibleToolCallGroupsByStart.set(indexes[0], indexes);
+      for (const index of indexes) {
         collapsibleToolCallGroupIndexes.add(index);
       }
     }
@@ -397,11 +269,35 @@ export default function ProgressiveMessageList({
       toolResponseByRequestId,
       toolCallChainIndexes,
     };
-  }, [getResolvedModel, messages]);
+  }, [getResolvedModel, messages, start, end]);
 
-  // Render messages up to the current rendered count
+  const renderedIndexes = useMemo(() => {
+    const indexes: number[] = [];
+    for (const [index, message] of messages.entries()) {
+      if (!isTranscriptMessage(message)) continue;
+      if (index < start || index >= end) {
+        // An open editor or unanswered prompt must survive moving to a different page.
+        const pending = messageRenderIndex.pendingConfirmationIds;
+        const confirmation = getAnyToolConfirmationData(message);
+        const elicitation = getElicitationContent(message)?.data;
+        if (
+          !editingIds.has(message.id ?? '') &&
+          !(confirmation && pending.has(confirmation.id)) &&
+          !getToolRequests(message).some((request) => pending.has(request.id)) &&
+          !(
+            elicitation?.actionType === 'elicitation' &&
+            !elicitation.isSubmitted &&
+            !elicitation.isCancelled
+          )
+        )
+          continue;
+      }
+      indexes.push(index);
+    }
+    return indexes;
+  }, [editingIds, end, messageRenderIndex.pendingConfirmationIds, messages, start]);
+
   const renderMessages = useCallback(() => {
-    const messagesToRender = messages.slice(0, renderedCount);
     const renderModelDisclosure = (message: Message, index: number) => {
       const currentResolvedModel = getResolvedModel(message);
       const previousResolvedModel = currentResolvedModel
@@ -454,14 +350,13 @@ export default function ProgressiveMessageList({
             {...(isUser && threadTurnAttribute ? { [threadTurnAttribute]: String(index) } : {})}
           >
             {isUser ? (
-              !hasOnlyToolResponses(message) && (
-                <UserMessage
-                  message={message}
-                  canRetry={!isStreamingMessage && index === lastUserPromptIndex}
-                  isQueuedSteer={Boolean(message.id && pendingSteerMessageIds?.has(message.id))}
-                  onMessageUpdate={onMessageUpdate}
-                />
-              )
+              <UserMessage
+                message={message}
+                canRetry={!isStreamingMessage && index === lastUserPromptIndex}
+                isQueuedSteer={Boolean(message.id && pendingSteerMessageIds?.has(message.id))}
+                onMessageUpdate={onMessageUpdate}
+                onEditingChange={onEditingChange}
+              />
             ) : (
               <GoslingMessage
                 sessionId={chat.sessionId}
@@ -489,11 +384,9 @@ export default function ProgressiveMessageList({
       );
     };
 
-    return messagesToRender
-      .map((message, index) => {
-        if (!message.metadata.userVisible) {
-          return null;
-        }
+    return renderedIndexes
+      .map((index) => {
+        const message = messages[index];
         if (renderMessage) {
           return renderMessage(message, index);
         }
@@ -508,9 +401,6 @@ export default function ProgressiveMessageList({
 
         const activityGroup = messageRenderIndex.collapsibleToolCallGroupsByStart.get(index);
         if (activityGroup) {
-          const visibleIndexes = activityGroup.filter(
-            (messageIndex) => messageIndex < messagesToRender.length
-          );
           const toolCount = activityGroup.reduce(
             (count, messageIndex) => count + getToolRequests(messages[messageIndex]).length,
             0
@@ -565,7 +455,7 @@ export default function ProgressiveMessageList({
 
           return (
             <Fragment key={`activity-${message.id ?? index}`}>
-              {visibleIndexes.map((messageIndex) => (
+              {activityGroup.map((messageIndex) => (
                 <Fragment key={`disclosure-${messages[messageIndex].id ?? messageIndex}`}>
                   {renderModelDisclosure(messages[messageIndex], messageIndex)}
                 </Fragment>
@@ -576,7 +466,7 @@ export default function ProgressiveMessageList({
                 status={activityStatus}
                 className={index === 0 ? undefined : 'mt-4'}
               >
-                {visibleIndexes.map((messageIndex, activityIndex) =>
+                {activityGroup.map((messageIndex, activityIndex) =>
                   renderDefaultMessage(
                     messages[messageIndex],
                     messageIndex,
@@ -598,7 +488,8 @@ export default function ProgressiveMessageList({
       .filter(Boolean);
   }, [
     messages,
-    renderedCount,
+    renderedIndexes,
+    onEditingChange,
     renderMessage,
     isUserMessage,
     chat,
@@ -618,24 +509,5 @@ export default function ProgressiveMessageList({
     renderModelChangeDisclosure,
   ]);
 
-  return (
-    <>
-      {renderMessages()}
-
-      {/* Loading indicator when progressively rendering */}
-      {isLoading && (
-        <div className="flex flex-col items-center justify-center py-8">
-          <LoadingGosling
-            message={intl.formatMessage(i18n.loadingMessages, {
-              renderedCount,
-              totalCount: messages.length,
-            })}
-          />
-          <div className="text-xs text-text-secondary mt-2">
-            {intl.formatMessage(i18n.searchHint)}
-          </div>
-        </div>
-      )}
-    </>
-  );
+  return <>{renderMessages()}</>;
 }

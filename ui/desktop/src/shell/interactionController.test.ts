@@ -69,6 +69,7 @@ describe('shell interaction controller', () => {
       mode: 'form',
       sessionId: 'session-a',
       message: 'Choose a mode',
+      _meta: { gosling: { elicitationRequester: { kind: 'provider', name: 'my-agent' } } },
       requestedSchema: {
         properties: {
           count: { type: 'integer', title: 'Count', minimum: 1, maximum: 3 },
@@ -81,6 +82,7 @@ describe('shell interaction controller', () => {
       kind: 'elicitation',
       summary: {
         message: 'Choose a mode',
+        requester: { kind: 'provider', name: 'my-agent' },
         fields: [
           {
             name: 'count',

@@ -116,6 +116,11 @@ const ElicitationForm = ({
   return (
     <>
       <h2 className="gsh-dock__heading">{summary.title ?? COPY.formHeading}</h2>
+      <strong className="gsh-dock__message">
+        {summary.requester
+          ? `Requested by ${summary.requester.kind} ${summary.requester.name}`
+          : 'Requester could not be verified'}
+      </strong>
       <p className="gsh-dock__message">{summary.message}</p>
       {summary.description ? <p className="gsh-dock__message">{summary.description}</p> : null}
       <div className="gsh-form">

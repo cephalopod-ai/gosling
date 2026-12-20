@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntlTestWrapper } from '../../i18n/test-utils';
 import type { Message } from '../../types/message';
 import ThreadNavigator, { THREAD_TURN_ATTRIBUTE } from './ThreadNavigator';
+import { MESSAGE_PAGE_SIZE } from './messageWindow';
 
 type ElementRect = ReturnType<HTMLElement['getBoundingClientRect']>;
 
@@ -110,6 +111,37 @@ describe('ThreadNavigator', () => {
     expect(secondTurn).toHaveFocus();
     expect(secondTurn).toHaveAttribute('aria-current', 'location');
     expect(secondTurn).toHaveAttribute('tabindex', '0');
+  });
+
+  it('bounds markers and keeps keyboard focus across unmounted turns', async () => {
+    const viewport = document.createElement('div');
+    const onPrepareNavigation = vi.fn();
+    const { container } = render(
+      <ThreadNavigator
+        messages={Array.from({ length: 500 }, (_, index) =>
+          message('user', `prompt ${index}`, String(index))
+        )}
+        viewport={viewport}
+        onPrepareNavigation={onPrepareNavigation}
+        onJumpToStart={vi.fn()}
+        onJumpToLatest={vi.fn()}
+      />,
+      { wrapper: IntlTestWrapper }
+    );
+    expect(container.querySelectorAll('[data-thread-turn-control]')).toHaveLength(
+      MESSAGE_PAGE_SIZE
+    );
+    const first = screen.getByRole('button', { name: /Turn 1 of 500/ });
+    first.focus();
+    await userEvent.keyboard('{End}');
+    expect(onPrepareNavigation).toHaveBeenLastCalledWith(499);
+    expect(screen.getByRole('button', { name: /Turn 500 of 500/ })).toHaveFocus();
+    await userEvent.keyboard('{Home}');
+    expect(onPrepareNavigation).toHaveBeenLastCalledWith(0);
+    expect(screen.getByRole('button', { name: /Turn 1 of 500/ })).toHaveFocus();
+    expect(container.querySelectorAll('[data-thread-turn-control]')).toHaveLength(
+      MESSAGE_PAGE_SIZE
+    );
   });
 
   it('tracks the active turn as the viewport scrolls', async () => {

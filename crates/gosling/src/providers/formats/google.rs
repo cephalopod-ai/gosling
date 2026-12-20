@@ -308,27 +308,28 @@ pub fn response_to_message(response: Value) -> Result<Message> {
     let role = Role::Assistant;
     let created = chrono::Utc::now().timestamp();
 
-    let parts = response
-        .get("candidates")
-        .and_then(|v| v.as_array())
-        .and_then(|c| c.first())
-        .and_then(|c| c.get("content"))
-        .and_then(|c| c.get("parts"))
-        .and_then(|p| p.as_array());
-
-    let Some(parts) = parts else {
-        return Ok(Message::new(role, created, Vec::new()));
-    };
-
-    let mut content = Vec::new();
+    let candidate = &response["candidates"][0];
+    let reason = candidate["finishReason"].as_str().unwrap_or_default();
     let mut last_signature: Option<String> = None;
-
-    for part in parts {
-        if let Some(msg_content) = process_response_part_impl(part, &mut last_signature) {
-            content.push(msg_content);
-        }
+    let content = candidate["content"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| process_response_part_impl(part, &mut last_signature))
+        .collect();
+    let message = Message::new(role, created, content);
+    let has_tool_request = message
+        .content
+        .iter()
+        .any(|part| part.as_tool_request().is_some());
+    match reason {
+        "MAX_TOKENS" if !has_tool_request => Ok(message.with_output_token_limit()),
+        "" | "FINISH_REASON_UNSPECIFIED" | "STOP" => Ok(message),
+        _ => Err(ProviderError::RequestFailed(
+            "Google stopped before completing the response".into(),
+        )
+        .into()),
     }
-    Ok(Message::new(role, created, content))
 }
 
 /// Extract usage information from Google's API response
@@ -379,6 +380,7 @@ where
         let mut incomplete_data = String::new();
         let mut completed = false;
         let mut interrupted = false;
+        let mut reached_limit = false;
         // The agent can execute a tool as soon as it is yielded. Keep the tail
         // from the first tool onward in order until the stream is complete.
         let mut pending = Vec::new();
@@ -460,7 +462,8 @@ where
             if let Some(reason) = candidate.and_then(|c| c.get("finishReason")).and_then(Value::as_str) {
                 if !matches!(reason, "" | "FINISH_REASON_UNSPECIFIED") {
                     completed = true;
-                    interrupted |= reason != "STOP";
+                    reached_limit |= reason == "MAX_TOKENS";
+                    interrupted |= !matches!(reason, "STOP" | "MAX_TOKENS");
                 }
             }
             if let Some(parts) = parts {
@@ -491,11 +494,17 @@ where
         if !completed || !incomplete_data.is_empty() {
             Err(ProviderError::NetworkError("Google stream ended before completion".into()))?;
         }
-        if interrupted && !pending.is_empty() {
+        if (interrupted || reached_limit) && !pending.is_empty() {
             Err(ProviderError::RequestFailed("Google stopped before completing its tool calls".into()))?;
+        }
+        if interrupted {
+            Err(ProviderError::RequestFailed("Google stopped before completing the response".into()))?;
         }
         for message in pending {
             yield (Some(message), None);
+        }
+        if reached_limit {
+            yield (Some(Message::assistant().with_output_token_limit()), None);
         }
         if let Some(usage) = final_usage {
             yield (None, Some(usage));
@@ -1412,6 +1421,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn output_limit_distinguishes_google_exhaustion_from_a_blocked_reply() {
+        use futures::StreamExt;
+        for reason in ["MAX_TOKENS", "SAFETY"] {
+            let chunk = json!({"candidates":[{"finishReason":reason}]});
+            let stream = futures::stream::iter([Ok(format!("data:{chunk}"))]);
+            let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+            let result = messages.next().await.unwrap();
+            if reason == "MAX_TOKENS" {
+                assert!(
+                    response_to_message(chunk)
+                        .unwrap()
+                        .metadata
+                        .output_token_limit_reached
+                );
+                assert!(
+                    result
+                        .unwrap()
+                        .0
+                        .unwrap()
+                        .metadata
+                        .output_token_limit_reached
+                );
+            } else {
+                assert!(response_to_message(chunk).is_err());
+                assert!(result.is_err());
+            }
+            assert!(messages.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn done_does_not_release_interrupted_google_tool_calls() {
         use futures::StreamExt;
         for reason in ["MAX_TOKENS", "SAFETY", "MALFORMED_FUNCTION_CALL"] {
@@ -1419,6 +1459,7 @@ mod tests {
                 {"functionCall":{"name":"read","args":{}}}
             ]}}]});
             let lines = [Ok(format!("data:{chunk}")), Ok("data:[DONE]".to_owned())];
+            assert!(response_to_message(chunk).is_err());
             let mut messages =
                 std::pin::pin!(response_to_streaming_message(futures::stream::iter(lines)));
             let error = messages.next().await.unwrap().unwrap_err();

@@ -192,7 +192,7 @@ pub fn create_custom_provider(
     let model_infos: Vec<ModelInfo> = params
         .models
         .into_iter()
-        .map(|name| ModelInfo::new(name, 128000))
+        .map(|name| ModelInfo::new(name, 0))
         .collect();
 
     let engine = ProviderEngine::from_str(&params.engine)?;
@@ -261,10 +261,23 @@ pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> 
     };
 
     if editable {
+        // The form supplies IDs only. Keep intentional file overrides and
+        // leave new IDs at zero so each deployment can report its own limit.
+        let configured: HashMap<_, _> = existing_config
+            .models
+            .iter()
+            .map(|model| (model.name.as_str(), model))
+            .collect();
         let model_infos: Vec<ModelInfo> = params
             .models
             .into_iter()
-            .map(|name| ModelInfo::new(name, 128000))
+            .map(|name| {
+                configured
+                    .get(name.as_str())
+                    .copied()
+                    .cloned()
+                    .unwrap_or_else(|| ModelInfo::new(name, 0))
+            })
             .collect();
 
         let engine = ProviderEngine::from_str(&params.engine)?;
@@ -844,6 +857,51 @@ mod tests {
 
         assert!(matches!(config.engine, ProviderEngine::OpenAI));
         assert!(!config.preserves_thinking);
+    }
+
+    #[test]
+    fn custom_provider_form_leaves_new_context_limits_automatic_and_keeps_explicit_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([("GOSLING_PATH_ROOT", root.path().to_str())]);
+        let mut provider = create_custom_provider(CreateCustomProviderParams {
+            engine: "openai".into(),
+            display_name: "Local Gateway".into(),
+            api_url: "https://example.invalid/v1".into(),
+            api_key: None,
+            models: vec!["gpt-4o".into()],
+            supports_streaming: None,
+            headers: None,
+            requires_auth: false,
+            catalog_provider_id: None,
+            base_path: None,
+            preserves_thinking: None,
+        })
+        .unwrap();
+        assert_eq!(provider.models[0].context_limit, 0);
+        provider.models[0].context_limit = 64_000;
+        std::fs::write(
+            custom_provider_file_path(&provider.name).unwrap(),
+            serde_json::to_vec(&provider).unwrap(),
+        )
+        .unwrap();
+        update_custom_provider(UpdateCustomProviderParams {
+            id: provider.name.clone(),
+            engine: "openai".into(),
+            display_name: "Updated Gateway".into(),
+            api_url: provider.base_url,
+            api_key: None,
+            models: vec!["new-deployment".into(), "gpt-4o".into()],
+            supports_streaming: None,
+            headers: None,
+            requires_auth: false,
+            catalog_provider_id: None,
+            base_path: None,
+            preserves_thinking: None,
+        })
+        .unwrap();
+        let updated = load_provider(&provider.name).unwrap().config;
+        assert_eq!(updated.models[0].context_limit, 0);
+        assert_eq!(updated.models[1].context_limit, 64_000);
     }
 
     #[test]

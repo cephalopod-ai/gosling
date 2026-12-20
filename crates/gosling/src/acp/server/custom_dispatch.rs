@@ -388,6 +388,14 @@ impl GoslingAcpAgent {
         self.on_add_config_extension(req).await
     }
 
+    #[custom_method(TestExtensionConnectionRequest)]
+    async fn dispatch_test_extension_connection(
+        &self,
+        req: TestExtensionConnectionRequest,
+    ) -> Result<TestExtensionConnectionResponse, agent_client_protocol::Error> {
+        self.on_test_extension_connection(req).await
+    }
+
     #[custom_method(RemoveConfigExtensionRequest)]
     async fn dispatch_remove_config_extension(
         &self,

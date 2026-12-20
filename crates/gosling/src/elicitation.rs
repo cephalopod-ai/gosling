@@ -6,6 +6,35 @@ use crate::action_required_manager::{ActionRequiredManager, ElicitationOutcome};
 use crate::conversation::message::{Message, MessageContent};
 use crate::session::SessionManager;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "name")]
+pub enum ElicitationRequester {
+    Extension(String),
+    Provider(String),
+}
+
+/// Only a matching, live request can vouch for the destination of an answer.
+/// Messages, stored history and peer-supplied metadata carry no such authority.
+pub async fn elicitation_requester(
+    session_id: &str,
+    request_id: &str,
+) -> Option<ElicitationRequester> {
+    let requester = ActionRequiredManager::global()
+        .requester(session_id, request_id)
+        .await?;
+    let name = match &requester {
+        ElicitationRequester::Extension(name) | ElicitationRequester::Provider(name) => name,
+    };
+    if name.trim().is_empty()
+        || name.len() > 256
+        || name.chars().any(char::is_control)
+        || crate::utils::contains_unicode_tags(name)
+    {
+        return None;
+    }
+    Some(requester)
+}
+
 fn elicitation_response_user_data(response: &ElicitationOutcome) -> Value {
     match response {
         ElicitationOutcome::Accept(user_data) => user_data.clone(),

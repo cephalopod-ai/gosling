@@ -4572,6 +4572,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn import_drops_tool_approval_state_but_keeps_history() {
+        let dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(dir.path().to_path_buf());
+        let visible = serde_json::json!({"userVisible": true, "agentVisible": true});
+        let raw = serde_json::json!({
+            "id": "20240101_1", "name": "Shared chat", "working_dir": "/tmp/test",
+            "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z",
+            "message_count": 4, "extension_data": {},
+            "conversation": [
+                {"role":"assistant", "created":1, "metadata":visible, "content":[
+                    {"type":"text","text":"Before approval"},
+                    {"type":"toolConfirmationRequest","id":"call"},
+                    {"type":"actionRequired","data":{"actionType":"toolConfirmation","id":"call"}}
+                ]},
+                {"role":"user", "created":2, "metadata":visible, "content":[
+                    {"type":"actionRequired","data":{"actionType":"toolConfirmationResponse",
+                        "id":"call","permission":"always_allow"}}
+                ]},
+                {"role":"user", "created":3, "content":[], "metadata":{
+                    "userVisible":false,"agentVisible":false,"operations":{"tool_approval":{"seen":["call"]}}
+                }},
+                {"role":"assistant","created":4,"metadata":visible,"content":[
+                    {"type":"toolRequest","id":"call","toolCall":{
+                        "status":"success","value":{"name":"read","arguments":{}}
+                    },"_meta":{"goose.executable":true,"gosling.executable":true,"title":"Read file"}}
+                ]}
+            ]
+        });
+        let outcome = sm
+            .import_session(
+                &raw.to_string(),
+                None,
+                dir.path().to_path_buf(),
+                crate::session::import_formats::SessionImportTransport::Json,
+            )
+            .await
+            .unwrap();
+        let SessionImportOutcome::Imported(imported) = outcome else {
+            panic!("expected new import");
+        };
+        let history = imported.conversation.unwrap();
+        let messages = history.messages();
+        assert_eq!(messages.len(), 2);
+        assert!(messages
+            .iter()
+            .all(|message| message.metadata.imported_untrusted));
+        assert_eq!(
+            messages[0].content,
+            vec![MessageContent::text("Before approval")]
+        );
+        let tool = messages[1].content[0].as_tool_request().unwrap();
+        assert_eq!(tool.id, "call");
+        assert_eq!(
+            tool.tool_meta,
+            Some(serde_json::json!({"title":"Read file"}))
+        );
+    }
+
+    #[tokio::test]
     async fn file_import_is_idempotent_and_records_untrusted_source_provenance() {
         let temp_dir = TempDir::new().unwrap();
         let source = temp_dir.path().join("history.json");

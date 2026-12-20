@@ -22,6 +22,18 @@ const i18n = defineMessages({
     id: 'elicitationRequest.defaultMessage',
     defaultMessage: 'Gosling needs some information from you.',
   },
+  extension: {
+    id: 'elicitationRequest.extension',
+    defaultMessage: 'Requested by extension {name}',
+  },
+  provider: {
+    id: 'elicitationRequest.provider',
+    defaultMessage: 'Requested by provider {name}',
+  },
+  unknownRequester: {
+    id: 'elicitationRequest.unknownRequester',
+    defaultMessage: 'Requester could not be verified',
+  },
   submit: {
     id: 'elicitationRequest.submit',
     defaultMessage: 'Submit',
@@ -95,7 +107,7 @@ export default function ElicitationRequest({
     return null;
   }
 
-  const { id: elicitationId, message, requested_schema } = actionRequiredContent.data;
+  const { id: elicitationId, message, requested_schema, requester } = actionRequiredContent.data;
 
   const schema = (requested_schema ?? {}) as JsonSchema;
   const hasSchemaFields = Boolean(schema.properties && Object.keys(schema.properties).length > 0);
@@ -185,6 +197,11 @@ export default function ElicitationRequest({
   return (
     <div className="flex flex-col">
       <div className="gosling-message-content bg-background-secondary rounded-2xl rounded-b-none px-4 py-2 text-text-primary">
+        <div className="mb-1 text-sm font-semibold break-words">
+          {requester
+            ? intl.formatMessage(i18n[requester.kind], { name: requester.name })
+            : intl.formatMessage(i18n.unknownRequester)}
+        </div>
         <div className="flex justify-between items-start gap-4">
           <span>{message || intl.formatMessage(i18n.defaultMessage)}</span>
         </div>

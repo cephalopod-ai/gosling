@@ -8,6 +8,7 @@ import {
   Download,
   Edit2,
   ExternalLink,
+  FileCode2,
   Folder,
   LoaderCircle,
   MessageSquareText,
@@ -197,6 +198,7 @@ const i18n = defineMessages({
   editSessionName: { id: 'sessions.action.editName', defaultMessage: 'Edit session name' },
   duplicateSession: { id: 'sessions.action.duplicate', defaultMessage: 'Duplicate session' },
   deleteSession: { id: 'sessions.action.delete', defaultMessage: 'Delete session' },
+  exportSessionHtml: { id: 'sessions.action.exportHtml', defaultMessage: 'Export session as HTML' },
   exportSession: { id: 'sessions.action.export', defaultMessage: 'Export session' },
   shareNostrSession: {
     id: 'sessions.action.shareNostr',
@@ -570,16 +572,11 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
   }, [mode]);
 
   useEffect(() => {
-    if (!isLoading && showSkeleton) {
-      setShowSkeleton(false);
-      startTransition(() => {
-        setTimeout(() => {
-          setShowContent(true);
-        }, 10);
-      });
-    }
-    return () => void 0;
-  }, [isLoading, showSkeleton]);
+    if (isLoading) return;
+    setShowSkeleton(false);
+    const timer = setTimeout(() => setShowContent(true), 10);
+    return () => clearTimeout(timer);
+  }, [isLoading]);
 
   const memoizedDateGroups = useMemo(() => {
     if (sessions.length === 0) {
@@ -773,11 +770,11 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
   }, [intl, loadSessions, restoreSession]);
 
   const handleExportSession = useCallback(
-    async (session: SessionListItem, event: React.MouseEvent) => {
+    async (session: SessionListItem, event: React.MouseEvent, format: 'html' | 'json' = 'json') => {
       event.stopPropagation();
 
       try {
-        const result = await saveSessionArtifactExport(session, saveArtifact);
+        const result = await saveSessionArtifactExport(session, saveArtifact, format);
         if (!result.canceled) toast.success(intl.formatMessage(i18n.exportSuccess));
       } catch (exportError) {
         // Bind success to the export actually resolving; on failure surface an
@@ -786,6 +783,27 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
       }
     },
     [intl, saveArtifact]
+  );
+
+  const exportButtons = (session: SessionListItem) => (
+    <>
+      <button
+        type="button"
+        onClick={(event) => void handleExportSession(session, event)}
+        className="cursor-pointer rounded p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700"
+        title={intl.formatMessage(i18n.exportSession)}
+      >
+        <Download className="h-3 w-3 text-text-secondary hover:text-text-primary" />
+      </button>
+      <button
+        type="button"
+        onClick={(event) => void handleExportSession(session, event, 'html')}
+        className="cursor-pointer rounded p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700"
+        title={intl.formatMessage(i18n.exportSessionHtml)}
+      >
+        <FileCode2 className="h-3 w-3 text-text-secondary hover:text-text-primary" />
+      </button>
+    </>
   );
 
   const handleShareSessionNostr = useCallback(
@@ -819,7 +837,7 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
     });
   }, []);
 
-  const SessionItem = React.memo(function SessionItem({ session }: { session: SessionListItem }) {
+  const renderSessionItem = (session: SessionListItem) => {
     const displayName = session.name;
     const snippet = session.lastMessageSnippet?.trim()
       ? session.lastMessageSnippet
@@ -832,6 +850,7 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
 
     return (
       <Card
+        key={session.id}
         onClick={handleCardClick}
         className={`group relative flex min-h-56 min-w-0 flex-col justify-between overflow-hidden px-4 py-3 transition-all duration-150 ${
           mode === 'active' ? 'cursor-pointer hover:shadow-default' : ''
@@ -939,13 +958,7 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
             >
               <Trash2 className="h-3 w-3 text-red-500 hover:text-red-600" />
             </button>
-            <button
-              onClick={(event) => void handleExportSession(session, event)}
-              className="cursor-pointer rounded p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700"
-              title={intl.formatMessage(i18n.exportSession)}
-            >
-              <Download className="h-3 w-3 text-text-secondary hover:text-text-primary" />
-            </button>
+            {exportButtons(session)}
             {nostrEnabled && (
               <button
                 onClick={(event) => void handleShareSessionNostr(session, event)}
@@ -983,18 +996,12 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
             >
               <Trash2 className="h-3 w-3 text-red-500 hover:text-red-600" />
             </button>
-            <button
-              onClick={(event) => void handleExportSession(session, event)}
-              className="cursor-pointer rounded p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700"
-              title={intl.formatMessage(i18n.exportSession)}
-            >
-              <Download className="h-3 w-3 text-text-secondary hover:text-text-primary" />
-            </button>
+            {exportButtons(session)}
           </div>
         )}
       </Card>
     );
-  });
+  };
 
   const SessionSkeleton = React.memo(({ variant = 0 }: { variant?: number }) => {
     const titleWidths = ['w-3/4', 'w-2/3', 'w-4/5', 'w-1/2'];
@@ -1082,11 +1089,7 @@ export default function SessionListPane({ mode, isActive, onSelectSession }: Ses
             <div className="sticky top-0 z-10 bg-background-primary/95 backdrop-blur-sm">
               <h2 className="text-text-secondary">{group.label}</h2>
             </div>
-            <div className={sessionGridClassName}>
-              {group.sessions.map((session) => (
-                <SessionItem key={session.id} session={session} />
-              ))}
-            </div>
+            <div className={sessionGridClassName}>{group.sessions.map(renderSessionItem)}</div>
           </div>
         ))}
 

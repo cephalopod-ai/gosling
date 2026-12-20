@@ -82,6 +82,16 @@ impl OpenAiFixture {
         exchanges: Vec<(String, &'static str)>,
         expected_session_id: Arc<dyn ExpectedSessionId>,
     ) -> Self {
+        Self::with_first_request(exchanges, expected_session_id, None).await
+    }
+
+    /// Signal the first matching completion request after model discovery and
+    /// startup checks, so tests can interact with an in-flight turn.
+    pub async fn with_first_request(
+        exchanges: Vec<(String, &'static str)>,
+        expected_session_id: Arc<dyn ExpectedSessionId>,
+        first_request: Option<(Arc<tokio::sync::Notify>, std::time::Duration)>,
+    ) -> Self {
         let mock_server = MockServer::start().await;
         let queue = Arc::new(Mutex::new(exchanges.clone()));
 
@@ -101,6 +111,7 @@ impl OpenAiFixture {
             .respond_with({
                 let queue = queue.clone();
                 let expected_session_id = expected_session_id.clone();
+                let first_request = Mutex::new(first_request);
                 move |req: &wiremock::Request| {
                     let body = std::str::from_utf8(&req.body).unwrap_or("");
 
@@ -120,10 +131,17 @@ impl OpenAiFixture {
                     let mut q = queue.lock().unwrap();
                     if let Some(index) = q.iter().position(|(pattern, _)| body.contains(pattern)) {
                         let (_, response) = q.remove(index);
+                        let delay = match first_request.lock().unwrap().take() {
+                            Some((started, delay)) => {
+                                started.notify_one();
+                                delay
+                            }
+                            None => std::time::Duration::from_millis(50),
+                        };
                         return ResponseTemplate::new(200)
                             .insert_header("content-type", "text/event-stream")
                             .set_body_string(response)
-                            .set_delay(std::time::Duration::from_millis(50));
+                            .set_delay(delay);
                     }
                     let pending: Vec<String> =
                         q.iter().map(|(pattern, _)| pattern.clone()).collect();

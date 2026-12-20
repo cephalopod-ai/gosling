@@ -18,6 +18,12 @@ While gosling is responding, the keyboard shortcut follows the [message queue](#
 Switching chats keeps each chat's draft and queue. Only the visible composer takes automatic focus;
 an inactive chat does not take focus when its draft changes.
 
+Select text in the conversation and choose **Quote selection** to append it to your draft. You can edit the quote and add a question before you send it.
+
+Thinking blocks start collapsed. To expand them automatically, open **Settings → Chat → Response Styles** and turn on **Auto-expand thinking blocks**. You can still expand or collapse individual blocks.
+
+Long conversations open on the most recent messages. Use **Show older messages** and **Show newer messages** to page through the conversation. Searching with an active Find term includes earlier messages already loaded in the window.
+
 ## Background Response Notifications
 
 Enable **Task completion notifications** under **Settings → App** and allow notifications in your
@@ -328,15 +334,9 @@ Provide gosling with context from your codebase, documents, and other files to g
 
 <Tabs groupId="interface">
     <TabItem value="ui" label="gosling Desktop" default>
-        Share files with gosling in several ways:
+        Select several files with the <Paperclip className="inline" size={16} /> button or drag them into the composer. You can combine files and images and remove individual attachments before sending. Pasted images count toward the limit of ten images per message.
 
-        1. **Drag and Drop**: Simply drag files from your computer's file explorer/finder and drop them anywhere in the chat window. The file paths will be automatically added to your message.
-
-        2. **File Browser**: Click the <Paperclip className="inline" size={16} /> button at the bottom of the app to open your system's file browser and select files
-
-        3. **Manual Path**: Type or paste the file path directly into the chat input
-
-        4. **Quick File Search**: Use the [`@` shortcut key](/docs/guides/file-management#quick-file-search-in-gosling-desktop) to quickly find and include files
+        Images are sent as image data. Other files are referenced by their local paths, so the agent needs access to those paths to read them. You can also type a path or use the [`@` shortcut](/docs/guides/file-management#quick-file-search-in-gosling-desktop).
     </TabItem>
     <TabItem value="cli" label="gosling CLI">
         You can reference files by their paths directly in your messages. Since you're already in a terminal, you can use standard shell commands to help with file paths:

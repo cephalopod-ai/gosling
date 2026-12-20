@@ -36,6 +36,14 @@ impl SessionStorage {
             );
         }
 
+        // Early v35 stores ran the plan migration before it included revision
+        // tracking. Upgrades through v38 never revisited that migration.
+        if (35..=38).contains(&current_version)
+            && !Self::table_exists(&mut tx, "session_plan_source_versions").await?
+        {
+            Self::create_session_plan_source_schema(&mut tx).await?;
+        }
+
         if current_version < CURRENT_SCHEMA_VERSION {
             info!(
                 "Running database migrations from v{} to v{}...",
@@ -56,19 +64,17 @@ impl SessionStorage {
         Ok(())
     }
 
-    async fn get_schema_version(tx: &mut sqlx::Transaction<'_, Sqlite>) -> Result<i32> {
-        let table_exists = sqlx::query_scalar::<_, bool>(
-            r#"
-            SELECT EXISTS (
-                SELECT name FROM sqlite_master
-                WHERE type='table' AND name='schema_version'
-            )
-        "#,
+    async fn table_exists(tx: &mut sqlx::Transaction<'_, Sqlite>, name: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
         )
+        .bind(name)
         .fetch_one(&mut **tx)
-        .await?;
+        .await?)
+    }
 
-        if !table_exists {
+    async fn get_schema_version(tx: &mut sqlx::Transaction<'_, Sqlite>) -> Result<i32> {
+        if !Self::table_exists(tx, "schema_version").await? {
             return Ok(0);
         }
 

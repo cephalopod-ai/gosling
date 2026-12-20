@@ -18,6 +18,18 @@ gosling automatically checks external extensions for known malware before activa
 Check out the [step-by-step tutorials](/docs/category/mcp-servers) for adding and using various gosling extensions
 :::
 
+## Import an MCP server
+
+1. Open **Settings → Extensions → Import MCP server** in gosling Desktop.
+2. To search the [MCP Registry](https://modelcontextprotocol.io/registry/quickstart), enter at least three characters of a server name and click **Search MCP Registry**. Only this action sends your query to the Registry. Desktop checks the first 30 latest-version matches.
+3. For a local import, choose a `server.json` file up to 1 MiB, or paste JSON and click **Inspect JSON**. You can also use a Registry response containing one or more server records. This step works offline.
+4. Select **Review** for the exact command or endpoint you want. Check the publisher, package version, destination and requested credentials before testing or adding the extension. Enter your own environment variables or HTTP headers and remove unused optional fields. Choose an unused extension name.
+5. Choose **Test connection** to try the MCP handshake with your draft. A successful test confirms that the server initialized. Save the extension separately when you're ready.
+
+Reviewing a draft does not run a command, connect to a listed server or save the extension. Testing or enabling a server can run third-party code or send credentials to its endpoint. An npm or PyPI tool runner can download software on first use. The test skips browser sign-in and saved OAuth grants, so a protected server may report that sign-in is required. You can also test a configured server with the credentials for a particular workspace in its authentication dialog.
+
+The importer supports Streamable HTTP over HTTPS and version-pinned npm or PyPI packages using stdio with literal arguments. It leaves environment variables and headers blank. For a custom registry, a URL template, interactive arguments or a different runtime, review the publisher's instructions and use **Add custom extension**.
+
 ## Built-in Extensions
 gosling includes several built-in extensions you can start using out of the box:
 

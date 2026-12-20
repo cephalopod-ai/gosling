@@ -25,13 +25,9 @@ fn config_with_yaml(yaml: &str) -> (Config, NamedTempFile, NamedTempFile) {
     (config, config_file, secrets_file)
 }
 
-#[tokio::test]
-async fn notification_tasks_are_started_once_and_stopped_with_the_connection() {
+fn test_server(temp: &tempfile::TempDir) -> crate::acp::server_factory::AcpServer {
     use crate::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
-    use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
-
-    let temp = tempfile::tempdir().unwrap();
-    let server = AcpServer::new(AcpServerFactoryConfig {
+    AcpServer::new(AcpServerFactoryConfig {
         builtins: vec![],
         state_dir: temp.path().join("state"),
         data_dir: temp.path().join("data"),
@@ -40,7 +36,71 @@ async fn notification_tasks_are_started_once_and_stopped_with_the_connection() {
         gosling_platform: GoslingPlatform::GoslingCli,
         additional_source_roots: vec![],
         shell_runtime: Default::default(),
-    });
+    })
+}
+
+#[tokio::test]
+async fn session_info_shares_active_run_status_without_granting_steering() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = test_server(&temp);
+    let owner = server.create_agent().await.unwrap();
+    let observer = server.create_agent().await.unwrap();
+    let session = owner
+        .session_manager
+        .create_session(
+            temp.path().to_owned(),
+            "observed".into(),
+            SessionType::User,
+            GoslingMode::default(),
+        )
+        .await
+        .unwrap();
+    let request = GetSessionInfoRequest {
+        session_id: session.id.clone(),
+    };
+    let status = || async {
+        let info = observer
+            .on_get_session_info(request.clone())
+            .await
+            .unwrap()
+            .session;
+        let meta = info.meta.unwrap();
+        assert_eq!(meta["gosling"]["resumeIntegrity"], "uncertain");
+        meta["gosling"].get("activeRunId").unwrap().clone()
+    };
+    assert!(status().await.is_null());
+    let agent = owner
+        .agent_manager
+        .get_or_create_agent(session.id.clone())
+        .await
+        .unwrap();
+    owner
+        .register_acp_session(session.id.clone(), agent, HashMap::new(), true, 50)
+        .await;
+    let cancel = CancellationToken::new();
+    let _claim = owner
+        .start_active_run(&session.id, "run-1".into(), cancel.clone())
+        .await
+        .unwrap();
+    assert_eq!(status().await, "run-1");
+    assert!(observer
+        .require_active_run(&session.id, "run-1")
+        .await
+        .is_err());
+    assert!(owner.clear_active_run(&session.id, "older").await.is_none());
+    assert_eq!(status().await, "run-1");
+    cancel.cancel();
+    let _finishing = owner.clear_active_run(&session.id, "run-1").await.unwrap();
+    assert!(status().await.is_null());
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn notification_tasks_are_started_once_and_stopped_with_the_connection() {
+    use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let server = test_server(&temp);
     let agent = server.create_agent().await.unwrap();
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
@@ -138,6 +198,7 @@ async fn acp_active_run_pins_the_agent_manager_lru_entry() {
 
     register_active_prompt_run(
         &active_prompt_runs,
+        &PromptRunShutdown::new(),
         &manager,
         active_id,
         "run-1".into(),

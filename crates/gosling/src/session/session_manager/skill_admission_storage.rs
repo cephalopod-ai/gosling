@@ -9,7 +9,7 @@
 
 use super::{Session, SessionManager, SessionStorage, SessionType};
 use crate::config::GoslingMode;
-use crate::session::extension_data::ExtensionData;
+use crate::session::extension_data::{DelegateCheckpoint, ExtensionData, ExtensionState};
 use crate::skills::admission::{
     ActiveSkillCeiling, AdmissionScope, AuthorityCeiling, SkillAdmission, SkillCeilingDenied,
 };
@@ -34,6 +34,93 @@ pub(crate) enum SkillScopeGate {
 }
 
 impl SessionManager {
+    /// The parent may lose the tool result (and ID) on cancellation. Keep
+    /// discovery scoped to its own assignments, even after a process restart.
+    pub(crate) async fn recent_delegates(&self, parent_id: &str) -> Result<Vec<(String, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT id, name FROM sessions
+               WHERE session_type = 'sub_agent' AND archived_at IS NULL
+                 AND CASE WHEN json_valid(extension_data) THEN
+                     json_extract(extension_data, '$."summon_delegate.v1".parent_id') END = ?
+               ORDER BY updated_at DESC, rowid DESC LIMIT 10"#,
+        )
+        .bind(parent_id)
+        .fetch_all(self.storage.pool().await?)
+        .await?)
+    }
+
+    async fn ensure_delegating_parent(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        parent: &Session,
+    ) -> Result<()> {
+        self.storage.ensure_turn_write_in_tx(tx, &parent.id).await?;
+        let current = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+            .bind(&parent.id)
+            .fetch_one(&mut **tx)
+            .await?;
+        anyhow::ensure!(
+            current.session_type != SessionType::SubAgent
+                && current.gosling_mode == GoslingMode::Auto
+                && current.working_dir == parent.working_dir
+                && current.restrict_tools_to_working_dirs == parent.restrict_tools_to_working_dirs
+                && current.additional_working_dirs == parent.additional_working_dirs
+                && current.workspace_context == parent.workspace_context
+                && current.workspace_id == parent.workspace_id
+                && current.credential_profile_id == parent.credential_profile_id
+                && current.credential_binding_id == parent.credential_binding_id
+                && current.provider_name == parent.provider_name
+                && DelegateCheckpoint::authority(&current)?
+                    == DelegateCheckpoint::authority(parent)?
+                && current.extension_data.extension_states
+                    == parent.extension_data.extension_states
+                && !SessionStorage::has_open_plan_in_tx(tx, &parent.id).await?,
+            "Parent no longer permits this delegation. Retry in the current session."
+        );
+
+        Ok(())
+    }
+
+    /// Check both ends of the assignment with the child's exclusive turn
+    /// already claimed. Additional restrictions accumulate for the child's
+    /// lifetime, even when the next follow-up is in a different parent turn.
+    pub(crate) async fn authorize_delegate_run(
+        &self,
+        parent: &Session,
+        child_id: &str,
+        lease: &super::SessionTurnLease,
+        checkpoint: &DelegateCheckpoint,
+        resuming: bool,
+    ) -> Result<()> {
+        let _write_guard = self.storage.acquire_write_guard().await;
+        let pool = self.storage.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.ensure_delegating_parent(&mut tx, parent).await?;
+        lease
+            .scope(self.storage.ensure_turn_write_in_tx(&mut tx, child_id))
+            .await?;
+        let mut child = SessionStorage::fetch_session_row(&mut *tx, child_id).await?;
+        anyhow::ensure!(
+            checkpoint.matches(parent, &child)?
+                && !SessionStorage::has_open_plan_in_tx(&mut tx, child_id).await?,
+            "This delegate changed or has an open plan and cannot resume."
+        );
+        if resuming {
+            anyhow::ensure!(
+                DelegateCheckpoint::from_extension_data(&child.extension_data).as_ref()
+                    == Some(checkpoint),
+                "This delegate can no longer resume."
+            );
+            SessionStorage::inherit_skill_admissions_in_tx(&mut tx, &parent.id, child_id).await?;
+        } else {
+            checkpoint.to_extension_data(&mut child.extension_data)?;
+            let update = self.update(child_id).extension_data(child.extension_data);
+            SessionStorage::apply_update_in_tx(&mut tx, update).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// A child must never be observable (or resumable) without all the restrictions
     /// of the parent snapshot used to prepare its provider and extensions.
     pub(crate) async fn create_subagent_session(
@@ -49,30 +136,7 @@ impl SessionManager {
         let _write_guard = self.storage.acquire_write_guard().await;
         let pool = self.storage.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        self.storage
-            .ensure_turn_write_in_tx(&mut tx, &parent.id)
-            .await?;
-        let current = sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
-            .bind(&parent.id)
-            .fetch_one(&mut *tx)
-            .await?;
-        anyhow::ensure!(
-            current.session_type != SessionType::SubAgent
-                && current.gosling_mode == GoslingMode::Auto
-                && current.working_dir == parent.working_dir
-                && current.restrict_tools_to_working_dirs == parent.restrict_tools_to_working_dirs
-                && current.additional_working_dirs == parent.additional_working_dirs
-                && current.workspace_context == parent.workspace_context
-                && current.workspace_id == parent.workspace_id
-                && current.credential_profile_id == parent.credential_profile_id
-                && current.credential_binding_id == parent.credential_binding_id
-                && current.provider_name == parent.provider_name
-                && current.extension_data.extension_states
-                    == parent.extension_data.extension_states
-                && !SessionStorage::has_open_plan_in_tx(&mut tx, &parent.id).await?,
-            "Parent no longer permits this delegation. Retry in the current session."
-        );
-
+        self.ensure_delegating_parent(&mut tx, parent).await?;
         let child = SessionStorage::create_session_in_tx(
             &mut tx,
             working_dir,

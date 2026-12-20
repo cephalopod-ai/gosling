@@ -5,7 +5,7 @@ use crate::authentication::{session_authentication, SESSION_AUTHENTICATION_KEY};
 use crate::config::extensions::name_to_key;
 
 impl GoslingAcpAgent {
-    async fn authentication_extensions(
+    pub(super) async fn authentication_extensions(
         &self,
         target: &AuthenticationTarget,
     ) -> Result<Vec<ExtensionConfig>, agent_client_protocol::Error> {

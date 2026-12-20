@@ -39,6 +39,22 @@ describe('RunStatusControl', () => {
     expect(current.checkNow).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { activeRunId: 'run-1', label: 'A run was active on this server at the last check.' },
+    { activeRunId: null, label: 'No run was active on this server at the last check.' },
+  ])('shows the server status for activeRunId $activeRunId', async ({ activeRunId, label }) => {
+    const user = userEvent.setup();
+    const current = status({
+      result: { checkedAt: 0, backendResponded: true, error: null, tasks: [], activeRunId },
+    });
+    render(<RunStatusControl status={current} onOpenTask={vi.fn()} />, {
+      wrapper: IntlTestWrapper,
+    });
+    await user.click(screen.getByRole('button', { name: 'Activity' }));
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.queryByText(/This alone does not confirm progress/)).not.toBeInTheDocument();
+  });
+
   it('surfaces stalled and unavailable states visibly, even when a spinner could keep running', () => {
     const { rerender } = render(
       <RunStatusControl status={status({ quiet: true })} onOpenTask={vi.fn()} />,

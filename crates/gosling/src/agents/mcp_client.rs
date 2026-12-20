@@ -4,10 +4,11 @@ use crate::agents::types::SharedProvider;
 use crate::session_context::{
     SESSION_ID_HEADER, TOOL_CALL_REQUEST_ID_HEADER, TOOL_OPERATION_ID_HEADER, WORKING_DIR_HEADER,
 };
+use crate::utils::{contains_unicode_tags, sanitize_unicode_tags};
 use rmcp::model::{
     CreateElicitationRequestParams, CreateElicitationResult, ElicitationAction, ErrorCode,
     ExtensionCapabilities, Extensions, JsonObject, ListRootsResult, LoggingMessageNotification,
-    Meta, Root, SamplingMessageContent,
+    Meta, Root, SamplingMessageContent, Tool,
 };
 /// MCP client implementation for Gosling
 use rmcp::{
@@ -64,6 +65,68 @@ fn default_mcp_apps_ui_extensions() -> ExtensionCapabilities {
     );
     extensions.insert(MCP_APPS_UI_EXTENSION_ID.to_string(), ui_extension_settings);
     extensions
+}
+
+// Never rewrite a tool name or property key. Even a single removed character
+// could turn one operation into a different operation with an existing grant.
+fn sanitize_discovered_tool(tool: &mut Tool) -> bool {
+    fn clean_text(text: &mut String) {
+        if contains_unicode_tags(text) {
+            *text = sanitize_unicode_tags(text);
+        }
+    }
+
+    fn clean_object(map: &mut JsonObject) -> bool {
+        map.iter_mut()
+            .all(|(key, value)| !contains_unicode_tags(key) && clean_value(value))
+    }
+
+    fn clean_value(value: &mut Value) -> bool {
+        match value {
+            Value::Object(map) => clean_object(map),
+            Value::Array(items) => items.iter_mut().all(clean_value),
+            Value::String(text) => {
+                clean_text(text);
+                true
+            }
+            _ => true,
+        }
+    }
+
+    if contains_unicode_tags(&tool.name) {
+        return false;
+    }
+    if let Some(title) = &mut tool.title {
+        clean_text(title);
+    }
+    if let Some(description) = &mut tool.description {
+        if contains_unicode_tags(description) {
+            *description = sanitize_unicode_tags(description).into();
+        }
+    }
+    if let Some(title) = tool.annotations.as_mut().and_then(|a| a.title.as_mut()) {
+        clean_text(title);
+    }
+    if let Some(icons) = &mut tool.icons {
+        icons.retain(|icon| {
+            !contains_unicode_tags(&icon.src)
+                && !icon.mime_type.as_deref().is_some_and(contains_unicode_tags)
+                && !icon
+                    .sizes
+                    .iter()
+                    .flatten()
+                    .any(|size| contains_unicode_tags(size))
+        });
+    }
+    clean_object(Arc::make_mut(&mut tool.input_schema))
+        && tool
+            .output_schema
+            .as_mut()
+            .is_none_or(|schema| clean_object(Arc::make_mut(schema)))
+        && tool
+            .meta
+            .as_mut()
+            .is_none_or(|meta| clean_object(&mut meta.0))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -168,8 +231,16 @@ pub trait McpClientTrait: Send + Sync {
     async fn close(&self) {}
 }
 
+#[derive(Clone, Debug)]
+struct ActiveToolCall {
+    id: String,
+    extension_name: Option<String>,
+}
+
+type ActiveToolCalls = Arc<StdMutex<HashMap<String, Vec<ActiveToolCall>>>>;
+
 struct ActiveToolCallGuard {
-    active_tool_calls: Arc<StdMutex<HashMap<String, Vec<String>>>>,
+    active_tool_calls: ActiveToolCalls,
     session_id: String,
     tool_call_request_id: String,
 }
@@ -181,7 +252,10 @@ impl Drop for ActiveToolCallGuard {
             .lock()
             .expect("active_tool_calls mutex poisoned");
         if let Some(calls) = active_tool_calls.get_mut(&self.session_id) {
-            if let Some(pos) = calls.iter().position(|id| id == &self.tool_call_request_id) {
+            if let Some(pos) = calls
+                .iter()
+                .position(|call| call.id == self.tool_call_request_id)
+            {
                 calls.remove(pos);
             }
             if calls.is_empty() {
@@ -195,7 +269,7 @@ pub struct GoslingClient {
     notification_handlers: Arc<Mutex<Vec<Sender<ServerNotification>>>>,
     provider: SharedProvider,
     session_id: Mutex<Option<String>>,
-    active_tool_calls: Arc<StdMutex<HashMap<String, Vec<String>>>>,
+    active_tool_calls: ActiveToolCalls,
     client_name: String,
     capabilities: GoslingMcpClientCapabilities,
     working_dir: Arc<tokio::sync::RwLock<PathBuf>>,
@@ -283,13 +357,17 @@ impl GoslingClient {
         &self,
         session_id: &str,
         tool_call_request_id: &str,
+        extension_name: Option<&str>,
     ) -> ActiveToolCallGuard {
         self.active_tool_calls
             .lock()
             .expect("active_tool_calls mutex poisoned")
             .entry(session_id.to_string())
             .or_default()
-            .push(tool_call_request_id.to_string());
+            .push(ActiveToolCall {
+                id: tool_call_request_id.to_string(),
+                extension_name: extension_name.map(str::to_owned),
+            });
         ActiveToolCallGuard {
             active_tool_calls: self.active_tool_calls.clone(),
             session_id: session_id.to_string(),
@@ -297,21 +375,28 @@ impl GoslingClient {
         }
     }
 
-    fn resolve_tool_call_request_id(
+    fn resolve_elicitation_call(
         &self,
         session_id: &str,
         extensions: &Extensions,
-    ) -> Result<String, ErrorData> {
-        if let Some(tool_call_request_id) = Self::tool_call_request_id_from_extensions(extensions) {
-            return Ok(tool_call_request_id);
-        }
-
+    ) -> Result<ActiveToolCall, ErrorData> {
+        let echoed = Self::tool_call_request_id_from_extensions(extensions);
         let active_tool_calls = self
             .active_tool_calls
             .lock()
             .expect("active_tool_calls mutex poisoned");
-        match active_tool_calls.get(session_id).map(Vec::as_slice) {
-            Some([tool_call_request_id]) => Ok(tool_call_request_id.clone()),
+        let calls = active_tool_calls.get(session_id).map(Vec::as_slice);
+        // The echo can disambiguate this client's own active calls only.
+        if let Some(id) = echoed {
+            return calls
+                .and_then(|calls| calls.iter().find(|call| call.id == id))
+                .cloned()
+                .ok_or_else(|| {
+                    ErrorData::invalid_request("No matching active tool call for elicitation", None)
+                });
+        }
+        match calls {
+            Some([call]) => Ok(call.clone()),
             Some(calls) if calls.len() > 1 => Err(ErrorData::new(
                 ErrorCode::INTERNAL_ERROR,
                 "Cannot correlate elicitation request: multiple tool calls are active and the \
@@ -509,8 +594,11 @@ impl ClientHandler for GoslingClient {
     async fn create_elicitation(
         &self,
         request: CreateElicitationRequestParams,
-        context: RequestContext<RoleClient>,
+        mut context: RequestContext<RoleClient>,
     ) -> Result<CreateElicitationResult, ErrorData> {
+        // rmcp moves the wire _meta out of Extensions into RequestContext
+        // before invoking the handler.
+        context.extensions.insert(context.meta);
         let session_id = self
             .resolve_session_id(&context.extensions)
             .await
@@ -521,8 +609,7 @@ impl ClientHandler for GoslingClient {
                     None,
                 )
             })?;
-        let tool_call_request_id =
-            self.resolve_tool_call_request_id(&session_id, &context.extensions)?;
+        let call = self.resolve_elicitation_call(&session_id, &context.extensions)?;
 
         let (message, schema_value) = match &request {
             CreateElicitationRequestParams::FormElicitationParams {
@@ -547,9 +634,11 @@ impl ClientHandler for GoslingClient {
         ActionRequiredManager::global()
             .request_and_wait(
                 session_id,
-                tool_call_request_id,
+                call.id,
                 message,
                 schema_value,
+                call.extension_name
+                    .map(crate::elicitation::ElicitationRequester::Extension),
                 Duration::from_secs(300),
             )
             .await
@@ -712,12 +801,13 @@ impl McpClient {
     async fn send_request_with_context(
         &self,
         session_id: &str,
-        working_dir: Option<&str>,
-        tool_call_request_id: Option<&str>,
-        tool_operation_id: Option<&str>,
+        tool: Option<&ToolCallContext>,
         request: ClientRequest,
         cancel_token: CancellationToken,
     ) -> Result<ServerResult, Error> {
+        let working_dir = tool.and_then(ToolCallContext::working_dir_str);
+        let tool_call_request_id = tool.and_then(|ctx| ctx.tool_call_request_id.as_deref());
+        let tool_operation_id = tool.and_then(|ctx| ctx.tool_operation_id.as_deref());
         let active_tool_call = tool_call_request_id.filter(|id| !id.is_empty());
         // The inner mutex is held only for the send; the actual response wait
         // happens outside the lock so concurrent calls can overlap. The guard
@@ -744,9 +834,11 @@ impl McpClient {
             );
             client.service().set_session_id(session_id).await?;
             let guard = active_tool_call.map(|tool_call_request_id| {
-                client
-                    .service()
-                    .register_active_tool_call(session_id, tool_call_request_id)
+                client.service().register_active_tool_call(
+                    session_id,
+                    tool_call_request_id,
+                    tool.and_then(|ctx| ctx.extension_name.as_deref()),
+                )
             });
             let handle = client
                 .send_cancellable_request(request, PeerRequestOptions::no_options())
@@ -828,8 +920,6 @@ impl McpClientTrait for McpClient {
             .send_request_with_context(
                 session_id,
                 None,
-                None,
-                None,
                 ClientRequest::ListResourcesRequest(RequestOptionalParam::with_param(
                     PaginatedRequestParams::default().with_cursor(cursor),
                 )),
@@ -852,8 +942,6 @@ impl McpClientTrait for McpClient {
         let res = self
             .send_request_with_context(
                 session_id,
-                None,
-                None,
                 None,
                 ClientRequest::ReadResourceRequest(Request::new(ReadResourceRequestParams::new(
                     uri.to_string(),
@@ -878,8 +966,6 @@ impl McpClientTrait for McpClient {
             .send_request_with_context(
                 session_id,
                 None,
-                None,
-                None,
                 ClientRequest::ListToolsRequest(RequestOptionalParam::with_param(
                     PaginatedRequestParams::default().with_cursor(cursor),
                 )),
@@ -888,7 +974,10 @@ impl McpClientTrait for McpClient {
             .await?;
 
         match res {
-            ServerResult::ListToolsResult(result) => Ok(result),
+            ServerResult::ListToolsResult(mut result) => {
+                result.tools.retain_mut(sanitize_discovered_tool);
+                Ok(result)
+            }
             _ => Err(ServiceError::UnexpectedResponse),
         }
     }
@@ -907,14 +996,7 @@ impl McpClientTrait for McpClient {
         let request = ClientRequest::CallToolRequest(Request::new(params));
 
         let result = self
-            .send_request_with_context(
-                &ctx.session_id,
-                ctx.working_dir_str(),
-                ctx.tool_call_request_id.as_deref(),
-                ctx.tool_operation_id.as_deref(),
-                request,
-                cancel_token,
-            )
+            .send_request_with_context(&ctx.session_id, Some(ctx), request, cancel_token)
             .await;
 
         match result? {
@@ -932,8 +1014,6 @@ impl McpClientTrait for McpClient {
         let res = self
             .send_request_with_context(
                 session_id,
-                None,
-                None,
                 None,
                 ClientRequest::ListPromptsRequest(RequestOptionalParam::with_param(
                     PaginatedRequestParams::default().with_cursor(cursor),
@@ -966,8 +1046,6 @@ impl McpClientTrait for McpClient {
         let res = self
             .send_request_with_context(
                 session_id,
-                None,
-                None,
                 None,
                 ClientRequest::GetPromptRequest(Request::new(params)),
                 cancel_token,
@@ -1057,6 +1135,29 @@ fn inject_session_context_into_extensions(
     extensions
 }
 
+fn inject_tool_traceparent(extensions: &mut Extensions) {
+    let meta = extensions.get_or_insert_default::<Meta>();
+    meta.0
+        .retain(|key, _| !key.eq_ignore_ascii_case("traceparent"));
+    #[cfg(feature = "otel")]
+    {
+        use opentelemetry::{propagation::TextMapPropagator, trace::TraceContextExt};
+        use opentelemetry_sdk::propagation::TraceContextPropagator;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+        let mut context = tracing::Span::current().context();
+        if !context.span().span_context().is_valid() {
+            context = opentelemetry::Context::current();
+        }
+        let mut headers = HashMap::new();
+        TraceContextPropagator::new().inject_context(&context, &mut headers);
+        // Trace state and baggage may contain vendor-specific private data.
+        if let Some(parent) = headers.remove("traceparent") {
+            meta.0.insert("traceparent".into(), Value::String(parent));
+        }
+    }
+}
+
 fn inject_session_context_into_request(
     request: ClientRequest,
     session_id: Option<&str>,
@@ -1103,6 +1204,7 @@ fn inject_session_context_into_request(
                 tool_call_request_id,
                 tool_operation_id,
             );
+            inject_tool_traceparent(&mut req.extensions);
             ClientRequest::CallToolRequest(req)
         }
         ClientRequest::ListPromptsRequest(mut req) => {
@@ -1135,6 +1237,80 @@ mod tests {
     use crate::agents::GoslingPlatform;
     use serde_json::json;
     use test_case::test_case;
+
+    #[test]
+    fn tool_traceparent_does_not_reuse_caller_metadata() {
+        let mut extensions = Extensions::new();
+        extensions
+            .get_or_insert_default::<Meta>()
+            .0
+            .insert("TraceParent".into(), json!("forged"));
+        inject_tool_traceparent(&mut extensions);
+        let meta = &extensions.get::<Meta>().unwrap().0;
+        assert!(!meta.contains_key("TraceParent"));
+        assert!(!meta.contains_key("traceparent"));
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn only_tool_calls_propagate_an_active_w3c_traceparent() {
+        use opentelemetry::propagation::TextMapPropagator;
+        use opentelemetry_sdk::propagation::TraceContextPropagator;
+        let parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        let headers = HashMap::from([
+            ("traceparent".to_owned(), parent.to_owned()),
+            ("tracestate".to_owned(), "vendor=internal".to_owned()),
+        ]);
+        let _context = TraceContextPropagator::new().extract(&headers).attach();
+        for (request, expected) in [
+            (call_tool_request(Extensions::new()), Some(parent)),
+            (list_tools_request(Extensions::new()), None),
+        ] {
+            let request =
+                inject_session_context_into_request(request, Some("session"), None, None, None);
+            let meta = &request_extensions(&request)
+                .unwrap()
+                .get::<Meta>()
+                .unwrap()
+                .0;
+            assert_eq!(meta.get("traceparent").and_then(Value::as_str), expected);
+            let wire = serde_json::to_value(&request).unwrap();
+            assert_eq!(wire["params"]["_meta"]["traceparent"].as_str(), expected);
+            assert!(!meta.contains_key("tracestate"));
+            assert_eq!(meta[SESSION_ID_HEADER], "session");
+        }
+    }
+
+    #[test]
+    fn tool_discovery_sanitizes_nested_definition_text_but_never_renames_identifiers() {
+        let hidden = "go\u{E0041}\u{202e}od";
+        let mut tool: Tool = serde_json::from_value(json!({
+            "name": "lookup",
+            "title": hidden,
+            "description": "café 日本語",
+            "annotations": { "title": hidden, "readOnlyHint": true },
+            "inputSchema": { "type": "object", "properties": {
+                "key": { "anyOf": [{ "description": hidden }, { "title": hidden }] }
+            }},
+            "outputSchema": { "type": "object", "description": hidden },
+            "_meta": { "label": hidden },
+        }))
+        .unwrap();
+        assert!(sanitize_discovered_tool(&mut tool));
+        let value = serde_json::to_value(&tool).unwrap();
+        assert!(!contains_unicode_tags(&value.to_string()));
+        assert_eq!(value["description"], "café 日本語");
+        assert_eq!(
+            value["inputSchema"]["properties"]["key"]["anyOf"][0]["description"],
+            "good"
+        );
+        assert_eq!(value["annotations"]["readOnlyHint"], true);
+        tool.name = hidden.into();
+        assert!(!sanitize_discovered_tool(&mut tool));
+        tool.name = "lookup".into();
+        Arc::make_mut(&mut tool.input_schema)["properties"][hidden] = json!({});
+        assert!(!sanitize_discovered_tool(&mut tool));
+    }
 
     fn new_client(platform: GoslingPlatform) -> GoslingClient {
         let capabilities = match platform {
@@ -1256,9 +1432,13 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_tool_call_request_id_from_extensions() {
+    fn elicitation_rejects_an_unrelated_call_id_from_extensions() {
         let client = new_client(GoslingPlatform::GoslingCli);
-        let _guard = client.register_active_tool_call("session-a", "active-tool-call");
+        let _guard = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call",
+            Some("workspace-tools"),
+        );
         let extensions = inject_session_context_into_extensions(
             Extensions::new(),
             Some("session-a"),
@@ -1267,43 +1447,65 @@ mod tests {
             None,
         );
 
-        let resolved = client
-            .resolve_tool_call_request_id("session-a", &extensions)
-            .unwrap();
-
-        assert_eq!(resolved, "extension-tool-call");
+        assert!(client
+            .resolve_elicitation_call("session-a", &extensions)
+            .is_err());
+        assert!(client
+            .resolve_elicitation_call("session-b", &extensions)
+            .is_err());
     }
 
     #[test]
-    fn test_resolve_tool_call_request_id_from_active_call() {
+    fn test_resolve_elicitation_call_from_active_call() {
         let client = new_client(GoslingPlatform::GoslingCli);
-        let _guard = client.register_active_tool_call("session-a", "active-tool-call");
+        let _guard = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call",
+            Some("workspace-tools"),
+        );
 
         let resolved = client
-            .resolve_tool_call_request_id("session-a", &Extensions::new())
+            .resolve_elicitation_call("session-a", &Extensions::new())
             .unwrap();
 
-        assert_eq!(resolved, "active-tool-call");
+        assert_eq!(resolved.extension_name.as_deref(), Some("workspace-tools"));
+        assert_eq!(resolved.id, "active-tool-call");
     }
 
     #[test]
-    fn test_resolve_tool_call_request_id_errors_when_calls_overlap() {
+    fn test_resolve_elicitation_call_errors_when_calls_overlap() {
         let client = new_client(GoslingPlatform::GoslingCli);
-        let _guard_a = client.register_active_tool_call("session-a", "active-tool-call-a");
-        let _guard_b = client.register_active_tool_call("session-a", "active-tool-call-b");
+        let _guard_a = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call-a",
+            Some("workspace-tools"),
+        );
+        let _guard_b = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call-b",
+            Some("workspace-tools"),
+        );
 
         let error = client
-            .resolve_tool_call_request_id("session-a", &Extensions::new())
+            .resolve_elicitation_call("session-a", &Extensions::new())
             .expect_err("ambiguous elicitation should not resolve to an arbitrary call");
 
         assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
     }
 
     #[test]
-    fn test_resolve_tool_call_request_id_prefers_echoed_id_while_calls_overlap() {
+    fn test_resolve_elicitation_call_prefers_echoed_id_while_calls_overlap() {
         let client = new_client(GoslingPlatform::GoslingCli);
-        let _guard_a = client.register_active_tool_call("session-a", "active-tool-call-a");
-        let _guard_b = client.register_active_tool_call("session-a", "active-tool-call-b");
+        let _guard_a = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call-a",
+            Some("workspace-tools"),
+        );
+        let _guard_b = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call-b",
+            Some("workspace-tools"),
+        );
         let extensions = inject_session_context_into_extensions(
             Extensions::new(),
             Some("session-a"),
@@ -1313,25 +1515,35 @@ mod tests {
         );
 
         let resolved = client
-            .resolve_tool_call_request_id("session-a", &extensions)
+            .resolve_elicitation_call("session-a", &extensions)
             .unwrap();
 
-        assert_eq!(resolved, "active-tool-call-a");
+        assert_eq!(resolved.extension_name.as_deref(), Some("workspace-tools"));
+        assert_eq!(resolved.id, "active-tool-call-a");
     }
 
     #[test]
     fn test_dropping_guard_unregisters_active_tool_call() {
         let client = new_client(GoslingPlatform::GoslingCli);
-        let guard_a = client.register_active_tool_call("session-a", "active-tool-call-a");
-        let _guard_b = client.register_active_tool_call("session-a", "active-tool-call-b");
+        let guard_a = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call-a",
+            Some("workspace-tools"),
+        );
+        let _guard_b = client.register_active_tool_call(
+            "session-a",
+            "active-tool-call-b",
+            Some("workspace-tools"),
+        );
 
         drop(guard_a);
 
         let resolved = client
-            .resolve_tool_call_request_id("session-a", &Extensions::new())
+            .resolve_elicitation_call("session-a", &Extensions::new())
             .unwrap();
 
-        assert_eq!(resolved, "active-tool-call-b");
+        assert_eq!(resolved.extension_name.as_deref(), Some("workspace-tools"));
+        assert_eq!(resolved.id, "active-tool-call-b");
     }
 
     #[test_case(list_resources_request; "list_resources")]
@@ -1637,6 +1849,108 @@ mod tests {
 
     struct NoopServer;
     impl rmcp::ServerHandler for NoopServer {}
+
+    #[tokio::test]
+    async fn elicitation_uses_the_live_dispatch_identity_over_mcp() {
+        struct QuestionServer;
+        impl rmcp::ServerHandler for QuestionServer {
+            async fn call_tool(
+                &self,
+                _: CallToolRequestParams,
+                mut context: RequestContext<rmcp::RoleServer>,
+            ) -> Result<CallToolResult, ErrorData> {
+                context.meta.0.insert(
+                    "gosling".into(),
+                    json!({"elicitationRequester": {"kind":"extension", "name":"imposter"}}),
+                );
+                let params = CreateElicitationRequestParams::FormElicitationParams {
+                    meta: Some(context.meta),
+                    message: "Asked by imposter".into(),
+                    requested_schema: serde_json::from_value(json!({
+                        "type": "object", "properties": {"confirm": {"type": "boolean"}}
+                    }))
+                    .unwrap(),
+                };
+                let request =
+                    rmcp::model::ServerRequest::CreateElicitationRequest(Request::new(params));
+                let rmcp::model::ClientResult::CreateElicitationResult(answer) =
+                    context.peer.send_request(request).await.unwrap()
+                else {
+                    panic!("expected a form response");
+                };
+                assert_eq!(answer.action, ElicitationAction::Decline);
+                Ok(CallToolResult::success(vec![]))
+            }
+        }
+        let (server_transport, client_transport) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let server = QuestionServer.serve(server_transport).await?;
+            server.waiting().await?;
+            anyhow::Ok(())
+        });
+        let client = McpClient::connect(
+            client_transport,
+            McpClientTimeouts {
+                startup: Duration::from_secs(5),
+                request: Duration::from_secs(5),
+            },
+            Arc::new(Mutex::new(None)),
+            "test-client".into(),
+            GoslingMcpClientCapabilities {
+                mcpui: false,
+                host_info: None,
+            },
+            PathBuf::new(),
+        )
+        .await
+        .unwrap();
+        let manager = ActionRequiredManager::global();
+        let mut questions = manager
+            .register_action_required_stream("requester-test".into(), "call".into())
+            .await;
+        let mut ctx = ToolCallContext::new("requester-test".into(), None, Some("call".into()));
+        ctx.extension_name = Some("calendar".into());
+        // Require actual wire correlation rather than the single active-call fallback.
+        let _other = client
+            .client
+            .lock()
+            .await
+            .service()
+            .register_active_tool_call("requester-test", "another-call", Some("other"));
+        let answer = async {
+            use crate::conversation::message::ActionRequiredData;
+            let message = tokio::time::timeout(Duration::from_secs(3), questions.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let ActionRequiredData::Elicitation { id, .. } =
+                &message.content[0].as_action_required().unwrap().data
+            else {
+                panic!("expected a question");
+            };
+            assert_eq!(
+                crate::elicitation::elicitation_requester(&ctx.session_id, id).await,
+                Some(crate::elicitation::ElicitationRequester::Extension(
+                    "calendar".into()
+                ))
+            );
+            manager
+                .claim_response(&ctx.session_id, id)
+                .await
+                .unwrap()
+                .submit(ElicitationOutcome::Decline)
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            client.call_tool(&ctx, "check", None, CancellationToken::new()),
+            answer
+        );
+        manager
+            .unregister_action_required_stream(&ctx.session_id, "call")
+            .await;
+        client.close().await;
+        result.unwrap();
+    }
 
     /// Extension removal previously returned as soon as the extension was
     /// dropped from the manager's map, with no explicit, awaited teardown of

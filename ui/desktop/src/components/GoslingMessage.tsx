@@ -85,12 +85,7 @@ function GoslingMessage({
   const hasToolConfirmation = toolConfirmationContent !== undefined;
   const hasElicitation = elicitationContent !== undefined;
   const elicitationData =
-    elicitationContent?.data.actionType === 'elicitation'
-      ? (elicitationContent.data as typeof elicitationContent.data & {
-          isSubmitted?: boolean;
-          isCancelled?: boolean;
-        })
-      : undefined;
+    elicitationContent?.data.actionType === 'elicitation' ? elicitationContent.data : undefined;
 
   const toolConfirmationShownInline = useMemo(() => {
     if (!toolConfirmationContent) return false;
@@ -106,7 +101,7 @@ function GoslingMessage({
         {thinkingContent && (
           <ThinkingContent
             content={thinkingContent}
-            isExpanded={
+            isThinking={
               isStreaming &&
               !displayText.trim() &&
               imagePaths.length === 0 &&

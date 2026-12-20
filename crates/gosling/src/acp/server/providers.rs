@@ -608,6 +608,7 @@ impl GoslingAcpAgent {
             .create_provider(&req.provider_id, Vec::new(), None)
             .await
             .internal_err_ctx("Failed to initialize provider")?;
+        crate::providers::refresh_model_catalog().await;
         let models = provider
             .fetch_supported_model_info()
             .await
@@ -702,6 +703,7 @@ impl GoslingAcpAgent {
         &self,
         req: ProviderCatalogTemplateRequest,
     ) -> Result<ProviderCatalogTemplateResponse, agent_client_protocol::Error> {
+        crate::providers::refresh_model_catalog().await;
         let template = crate::providers::catalog::get_provider_template(&req.provider_id)
             .ok_or_else(|| {
                 agent_client_protocol::Error::invalid_params()
@@ -916,28 +918,31 @@ impl GoslingAcpAgent {
             let identity = refresh_job.identity.clone();
             tokio::spawn(Paths::scope(self.runtime_paths.clone(), async move {
                 let mut refresh_guard = provider_inventory.refresh_guard(&identity);
+                crate::providers::refresh_model_catalog().await;
                 let provider_result = AssertUnwindSafe(async {
                     provider_factory(provider_id.clone(), Vec::new(), None).await
                 })
                 .catch_unwind()
                 .await;
 
-                let fetch_result: Result<Vec<String>> =
+                let fetch_result: Result<Vec<crate::providers::base::ModelInfo>> =
                     match provider_result {
                         Ok(Ok(provider)) => {
                             match ensure_refresh_identity_current(&provider_id, &identity).await {
-                                Ok(()) => match AssertUnwindSafe(provider.fetch_recommended_models(
-                                    crate::model_config::global_toolshim(),
-                                ))
-                                .catch_unwind()
-                                .await
-                                {
-                                    Ok(Ok(models)) => Ok(models),
-                                    Ok(Err(error)) => Err(anyhow::anyhow!(error.to_string())),
-                                    Err(_) => Err(anyhow::anyhow!(
-                                        "provider inventory refresh task panicked"
-                                    )),
-                                },
+                                Ok(()) => {
+                                    match AssertUnwindSafe(provider.fetch_recommended_model_info(
+                                        crate::model_config::global_toolshim(),
+                                    ))
+                                    .catch_unwind()
+                                    .await
+                                    {
+                                        Ok(Ok(models)) => Ok(models),
+                                        Ok(Err(error)) => Err(anyhow::anyhow!(error.to_string())),
+                                        Err(_) => Err(anyhow::anyhow!(
+                                            "provider inventory refresh task panicked"
+                                        )),
+                                    }
+                                }
                                 Err(error) => Err(error),
                             }
                         }

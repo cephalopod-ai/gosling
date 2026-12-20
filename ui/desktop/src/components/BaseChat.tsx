@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { defineMessages, useIntl } from '../i18n';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { SearchView } from './conversation/SearchView';
+import { messageWindow, type MessageAnchor } from './conversation/messageWindow';
 import LoadingGosling from './LoadingGosling';
 import ProgressiveMessageList from './ProgressiveMessageList';
 import { MainPanelLayout } from './Layout/MainPanelLayout';
@@ -63,6 +64,22 @@ import {
 import { describeAcpError, parseAcpPlanError } from '../acp/errors';
 
 const i18n = defineMessages({
+  olderMessages: {
+    id: 'baseChat.olderMessages',
+    defaultMessage: 'Show older messages',
+  },
+  newerMessages: {
+    id: 'baseChat.newerMessages',
+    defaultMessage: 'Show newer messages',
+  },
+  olderHistory: {
+    id: 'baseChat.olderHistory',
+    defaultMessage: 'Older history available',
+  },
+  loadingHistory: {
+    id: 'baseChat.loadingHistory',
+    defaultMessage: 'Loading older history',
+  },
   failedToLoadSession: {
     id: 'baseChat.failedToLoadSession',
     defaultMessage: 'Failed to Load Session',
@@ -186,6 +203,7 @@ export default function BaseChat({
   const location = useLocation();
   const navigate = useNavigate();
   const scrollRef = useRef<ScrollAreaHandle>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const disableAnimation = location.state?.disableAnimation || false;
   const isMobile = useIsMobile();
@@ -202,7 +220,7 @@ export default function BaseChat({
     runStatus.visible && 'pt-20',
     (isMobile || isNavCollapsed) && (runStatus.visible ? 'pt-24' : 'pt-16')
   );
-  const { droppedFiles, setDroppedFiles, handleDrop, handleDragOver } = useFileDrop();
+  const attachments = useFileDrop();
   const [isRecoveryModelPickerOpen, setIsRecoveryModelPickerOpen] = useState(false);
   const [isPlanReviewOpen, setIsPlanReviewOpen] = useState(false);
   const onStreamFinish = useCallback(() => {}, []);
@@ -238,6 +256,16 @@ export default function BaseChat({
     onStreamFinish,
     crashRecovery,
   });
+
+  const [pageAnchor, setPageAnchor] = useState<MessageAnchor>(null);
+  const page = useMemo(() => messageWindow(messages, pageAnchor), [messages, pageAnchor]);
+  const [hasSearchTerm, setHasSearchTerm] = useState(false);
+  const searching = isActiveSession && hasSearchTerm;
+  const handleSearch = useCallback((term: string) => setHasSearchTerm(Boolean(term)), []);
+  useEffect(() => {
+    setPageAnchor(null);
+    setHasSearchTerm(false);
+  }, [sessionId]);
 
   // The session's own folders are readable in the side pane without a picker trip.
   // Re-running on every change covers a directory added from the recent list, which
@@ -364,6 +392,7 @@ export default function BaseChat({
 
   const chatInputSubmit = useCallback(
     (input: UserInput) => {
+      setPageAnchor(null);
       scrollRef.current?.scrollToBottom('auto');
       void handleSubmit(input);
       window.requestAnimationFrame(() => scrollRef.current?.scrollToBottom('auto'));
@@ -641,19 +670,31 @@ export default function BaseChat({
     }
   }, [messages.length, requestScrollToBottom]);
 
+  const loadHistoryPage = useCallback(() => {
+    setPageAnchor('start');
+    void loadOlderMessages();
+  }, [loadOlderMessages]);
+
   const handleHistoryScroll = useCallback(
     (viewport: HTMLDivElement) => {
-      if (viewport.scrollTop < 240 && historyHasMore && !historyLoading) {
-        void loadOlderMessages();
+      if (searching) return;
+      if (viewport.scrollTop < 240 && !page.older && historyHasMore && !historyLoading) {
+        loadHistoryPage();
+      } else if (!page.newer && !historyLoading) {
+        // Pin the page while reading so streaming appends cannot evict its first message.
+        const atBottom = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
+        if (atBottom) setPageAnchor(null);
+        else if (!pageAnchor) setPageAnchor(messages[page.start]);
       }
     },
-    [historyHasMore, historyLoading, loadOlderMessages]
+    [page, pageAnchor, messages, historyHasMore, historyLoading, loadHistoryPage, searching]
   );
 
   // Listen for global scroll-to-bottom requests (e.g., from MCP App message actions)
   useEffect(() => {
     if (!isActiveSession) return;
     const handleGlobalScrollRequest = () => {
+      setPageAnchor(null);
       requestScrollToBottom(200);
     };
 
@@ -763,11 +804,6 @@ export default function BaseChat({
     noAutoSubmit && messages.length === 0 && initialMessage?.msg ? initialMessage.msg : '';
 
   const [threadViewport, setThreadViewport] = useState<HTMLDivElement | null>(null);
-  const [threadNavigationRenderSessionId, setThreadNavigationRenderSessionId] = useState<
-    string | null
-  >(null);
-  const pendingThreadNavigationRef = useRef<'latest' | number | null>(null);
-
   useEffect(() => {
     setThreadViewport(scrollRef.current?.viewportRef.current ?? null);
   }, [sessionId, messages.length]);
@@ -777,6 +813,7 @@ export default function BaseChat({
     if (!reachedStart) {
       return;
     }
+    setPageAnchor('start');
     window.requestAnimationFrame(() => {
       scrollRef.current?.scrollToPosition({
         top: 0,
@@ -786,30 +823,36 @@ export default function BaseChat({
   }, [loadAllOlderMessages]);
 
   const handleJumpToThreadLatest = useCallback(() => {
-    if (threadNavigationRenderSessionId === sessionId) {
+    setPageAnchor(null);
+    window.requestAnimationFrame(() => {
       scrollRef.current?.scrollToBottom(getMotionAwareScrollBehavior());
-      return;
-    }
-    setThreadNavigationRenderSessionId(sessionId);
-    pendingThreadNavigationRef.current = 'latest';
-  }, [sessionId, threadNavigationRenderSessionId]);
+    });
+  }, []);
 
-  const handleThreadTurnsRendered = useCallback(() => {
-    if (pendingThreadNavigationRef.current === 'latest') {
-      pendingThreadNavigationRef.current = null;
-      scrollRef.current?.scrollToBottom(getMotionAwareScrollBehavior());
-      return;
-    }
+  const showPage = (direction: 'older' | 'newer') => {
+    const anchor = page[direction];
+    if (!anchor) return;
+    setPageAnchor(anchor);
+    window.requestAnimationFrame(() => {
+      const scroll = scrollRef.current;
+      const viewport = scroll?.viewportRef.current;
+      if (!viewport) return;
+      scroll?.scrollToPosition({
+        top: direction === 'newer' ? 0 : viewport.scrollHeight,
+        behavior: 'auto',
+      });
+    });
+  };
 
-    if (typeof pendingThreadNavigationRef.current === 'number') {
-      const messageIndex = pendingThreadNavigationRef.current;
-      pendingThreadNavigationRef.current = null;
+  const showThreadTurn = (messageIndex: number) => {
+    setPageAnchor(messages[messageIndex]);
+    window.requestAnimationFrame(() => {
       const viewport = scrollRef.current?.viewportRef.current;
       viewport
         ?.querySelector<HTMLElement>(`[${THREAD_TURN_ATTRIBUTE}="${messageIndex}"]`)
         ?.scrollIntoView({ behavior: getMotionAwareScrollBehavior(), block: 'center' });
-    }
-  }, []);
+    });
+  };
 
   if (sessionLoadError) {
     return (
@@ -926,9 +969,9 @@ export default function BaseChat({
           <ScrollArea
             ref={scrollRef}
             className={`flex-1 min-h-0 relative ${contentClassName}`}
-            autoScroll
-            onDrop={handleDrop}
-            onDragOver={handleDragOver}
+            autoScroll={!page.newer && !searching}
+            onDrop={attachments.handleDrop}
+            onDragOver={attachments.handleDragOver}
             handleScroll={handleHistoryScroll}
             data-drop-zone="true"
             paddingX={6}
@@ -936,37 +979,64 @@ export default function BaseChat({
           >
             {messages.length > 0 ? (
               <>
-                <SearchView active={isActiveSession} className="pr-9">
-                  {historyHasMore ? (
+                <SearchView active={isActiveSession} className="pr-9" onSearch={handleSearch}>
+                  {page.older && !searching ? (
+                    <div className="flex justify-center py-3">
+                      <button
+                        type="button"
+                        className="rounded border border-border-primary px-3 py-1 text-xs text-text-secondary hover:bg-background-secondary"
+                        onClick={() => showPage('older')}
+                      >
+                        {intl.formatMessage(i18n.olderMessages)}
+                      </button>
+                    </div>
+                  ) : historyHasMore ? (
                     <div className="flex justify-center py-3">
                       <button
                         type="button"
                         className="rounded border border-border-primary px-3 py-1 text-xs text-text-secondary hover:bg-background-secondary disabled:opacity-60"
                         disabled={historyLoading}
-                        onClick={() => void loadOlderMessages()}
+                        onClick={loadHistoryPage}
                       >
-                        {historyLoading ? 'Loading older history' : 'Older history available'}
+                        {intl.formatMessage(
+                          historyLoading ? i18n.loadingHistory : i18n.olderHistory
+                        )}
                       </button>
                     </div>
                   ) : null}
-                  <ProgressiveMessageList
-                    key={sessionId}
-                    messages={messages}
-                    chat={{ sessionId }}
-                    toolCallNotifications={toolCallNotifications}
-                    append={(text: string) => handleSubmit({ msg: text, images: [] })}
-                    isUserMessage={(m: Message) => m.role === 'user'}
-                    isStreamingMessage={chatState !== ChatState.Idle}
-                    onRenderingComplete={handleRenderingComplete}
-                    onMessageUpdate={onMessageUpdate}
-                    submitElicitationResponse={submitElicitationResponse}
-                    workingDirectory={session?.working_dir}
-                    workspaceId={session?.workspace_id ?? undefined}
-                    threadTurnAttribute={THREAD_TURN_ATTRIBUTE}
-                    forceRenderAll={threadNavigationRenderSessionId === sessionId}
-                    onThreadTurnsRendered={handleThreadTurnsRendered}
-                    pendingSteerMessageIds={acpSessionSnapshot?.pendingLocalSteerMessageIds}
-                  />
+                  <div ref={transcriptRef}>
+                    <ProgressiveMessageList
+                      key={sessionId}
+                      messages={messages}
+                      chat={{ sessionId }}
+                      toolCallNotifications={toolCallNotifications}
+                      append={(text: string) => handleSubmit({ msg: text, images: [] })}
+                      isUserMessage={(m: Message) => m.role === 'user'}
+                      isStreamingMessage={chatState !== ChatState.Idle}
+                      onRenderingComplete={
+                        pageAnchor === null ? handleRenderingComplete : undefined
+                      }
+                      onMessageUpdate={onMessageUpdate}
+                      submitElicitationResponse={submitElicitationResponse}
+                      workingDirectory={session?.working_dir}
+                      workspaceId={session?.workspace_id ?? undefined}
+                      threadTurnAttribute={THREAD_TURN_ATTRIBUTE}
+                      page={page}
+                      forceRenderAll={searching}
+                      pendingSteerMessageIds={acpSessionSnapshot?.pendingLocalSteerMessageIds}
+                    />
+                  </div>
+                  {page.newer && !searching && (
+                    <div className="flex justify-center py-3">
+                      <button
+                        type="button"
+                        className="rounded border border-border-primary px-3 py-1 text-xs text-text-secondary hover:bg-background-secondary"
+                        onClick={() => showPage('newer')}
+                      >
+                        {intl.formatMessage(i18n.newerMessages)}
+                      </button>
+                    </div>
+                  )}
                 </SearchView>
 
                 <div className="block h-8" />
@@ -979,10 +1049,7 @@ export default function BaseChat({
             viewport={threadViewport}
             historyHasMore={historyHasMore}
             historyLoading={historyLoading}
-            onPrepareNavigation={(messageIndex) => {
-              pendingThreadNavigationRef.current = messageIndex;
-              setThreadNavigationRenderSessionId(sessionId);
-            }}
+            onPrepareNavigation={showThreadTurn}
             onJumpToStart={handleJumpToThreadStart}
             onJumpToLatest={handleJumpToThreadLatest}
           />
@@ -1129,8 +1196,8 @@ export default function BaseChat({
               undefined
             }
             accumulatedCost={tokenState?.accumulatedCost ?? session?.accumulated_cost ?? undefined}
-            droppedFiles={droppedFiles}
-            onFilesProcessed={() => setDroppedFiles([])} // Clear dropped files after processing
+            attachments={attachments}
+            transcriptRef={transcriptRef}
             messages={messages}
             disableAnimation={disableAnimation}
             initialPrompt={initialPrompt}

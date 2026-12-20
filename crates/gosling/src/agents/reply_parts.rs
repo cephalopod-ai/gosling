@@ -616,6 +616,7 @@ impl Agent {
                     if let Some(msg) = msg_opt {
                         accumulated_message = Some(match accumulated_message {
                             Some(mut prev) => {
+                                prev.metadata.output_token_limit_reached |= msg.metadata.output_token_limit_reached;
                                 for new_content in msg.content {
                                     match (&mut prev.content.last_mut(), &new_content) {
                                         (
@@ -644,7 +645,12 @@ impl Agent {
                 }
 
                 if let Some(msg) = accumulated_message {
-                    let processed = toolshim_postprocess(msg, &toolshim_tools).await?;
+                    let processed = if msg.metadata.output_token_limit_reached {
+                        // A truncated answer may contain an incomplete tool instruction.
+                        msg
+                    } else {
+                        toolshim_postprocess(msg, &toolshim_tools).await?
+                    };
                     yield (Some(processed), final_usage);
                 } else if final_usage.is_some() {
                     // Preserve usage-only responses (no message content)

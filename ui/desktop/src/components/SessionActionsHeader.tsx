@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Copy,
   Edit2,
+  FileCode2,
   FileJson,
   Forward,
   History,
@@ -30,6 +31,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
+import { useArtifactRouter } from '../contexts/ArtifactRouterContext';
+import { saveSessionArtifactExport } from '../utils/sessionArtifactExport';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { ContextHistoryDialog } from './conversation/ContextHistoryDialog';
 
@@ -45,6 +48,12 @@ const i18n = defineMessages({
   duplicateSession: {
     id: 'sessionActionsHeader.duplicateSession',
     defaultMessage: 'Duplicate session',
+  },
+  exportSessionHtml: { id: 'sessions.action.exportHtml', defaultMessage: 'Export session as HTML' },
+  exportSuccess: { id: 'sessions.toast.exported', defaultMessage: 'Session exported successfully' },
+  exportFailed: {
+    id: 'sessionActionsHeader.exportFailed',
+    defaultMessage: 'Failed to export session: {error}',
   },
   viewJson: {
     id: 'sessionActionsHeader.viewJson',
@@ -399,6 +408,8 @@ export default function SessionActionsHeader({
   const [isContextHistoryOpen, setIsContextHistoryOpen] = useState(false);
   const [fullTextSelection, setFullTextSelection] = useState<FullTextSelection | null>(null);
   const { activeWorkspace, workspaces } = useWorkspace();
+  const { saveArtifact } = useArtifactRouter();
+  const [isExporting, setIsExporting] = useState(false);
 
   const title = useMemo(() => (session ? getSessionDisplayName(session) : ''), [session]);
   const workspaceName = useMemo(
@@ -483,6 +494,25 @@ export default function SessionActionsHeader({
       setIsHandingOff(false);
     }
   }, [intl, isHandingOff, session]);
+
+  const handleExportHtml = async () => {
+    if (!session || isExporting) return;
+    setIsExporting(true);
+    try {
+      const result = await saveSessionArtifactExport(
+        { id: session.id, name: session.name, workspaceId: session.workspace_id ?? undefined },
+        saveArtifact,
+        'html'
+      );
+      if (!result.canceled) toast.success(intl.formatMessage(i18n.exportSuccess));
+    } catch (error) {
+      toast.error(
+        intl.formatMessage(i18n.exportFailed, { error: errorMessage(error, 'Unknown error') })
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const handleViewJson = useCallback(async () => {
     if (!session) return;
@@ -650,6 +680,10 @@ export default function SessionActionsHeader({
             <DropdownMenuItem onSelect={() => setIsContextHistoryOpen(true)}>
               <History className="size-4" />
               {intl.formatMessage(i18n.viewContextHistory)}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={isExporting} onSelect={() => void handleExportHtml()}>
+              <FileCode2 className="size-4" />
+              {intl.formatMessage(i18n.exportSessionHtml)}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void handleViewJson()}>
               {isJsonLoading ? (

@@ -181,6 +181,120 @@ impl GoslingAcpAgent {
         Ok(EmptyResponse {})
     }
 
+    pub(super) async fn on_test_extension_connection(
+        &self,
+        req: TestExtensionConnectionRequest,
+    ) -> Result<TestExtensionConnectionResponse, agent_client_protocol::Error> {
+        use crate::agents::extension::ExtensionError;
+        use crate::agents::extension_manager::{is_oauth_auth_failure, ExtensionManager};
+        use ExtensionConnectionStatus as Status;
+
+        self.require_authentication_controls()?;
+        let invalid = || {
+            agent_client_protocol::Error::invalid_params()
+                .data("Check the MCP destination and enter its credentials before testing.")
+        };
+        let (mut conversion, root, mut binding) = match req.source {
+            ExtensionConnectionSource::Config { extension } => (
+                gosling_extension_to_config(*extension)?,
+                None,
+                Default::default(),
+            ),
+            ExtensionConnectionSource::Workspace { id, name } => {
+                let workspace = self.workspace_service.get(&id).internal_err()?;
+                let root = PathBuf::from(workspace.working_folder);
+                let key = crate::config::extensions::name_to_key(&name);
+                let config = self
+                    .authentication_extensions(&AuthenticationTarget::Workspace { id })
+                    .await?
+                    .into_iter()
+                    .find(|ext| ext.key() == key)
+                    .ok_or_else(invalid)?;
+                let binding = workspace
+                    .authentication
+                    .extensions
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_default();
+                (
+                    ConfigExtensionConversion {
+                        config,
+                        secret_updates: vec![],
+                    },
+                    Some(root),
+                    binding,
+                )
+            }
+        };
+        for update in req.secret_updates {
+            let declared = match &conversion.config {
+                ExtensionConfig::Stdio { env_keys, .. } => env_keys.contains(&update.key),
+                ExtensionConfig::StreamableHttp {
+                    env_keys,
+                    client_secret_key,
+                    ..
+                } => {
+                    env_keys.contains(&update.key)
+                        || client_secret_key.as_ref() == Some(&update.key)
+                }
+                _ => false,
+            };
+            if !declared
+                || update.key.is_empty()
+                || update.value.is_empty()
+                || conversion
+                    .secret_updates
+                    .iter()
+                    .any(|(key, _)| key == &update.key)
+            {
+                return Err(invalid());
+            }
+            conversion
+                .secret_updates
+                .push((update.key, serde_json::Value::String(update.value)));
+        }
+        let mut config = conversion.config;
+        if root.is_none() {
+            config = crate::config::extensions::prepare_extension_test(
+                config,
+                &mut conversion.secret_updates,
+            )
+            .map_err(|_| invalid())?;
+        }
+        let envs = match &mut config {
+            ExtensionConfig::Stdio { envs, .. } | ExtensionConfig::StreamableHttp { envs, .. } => {
+                envs
+            }
+            _ => return Err(invalid()),
+        };
+        let mut values = envs.get_env();
+        for (field, value) in conversion.secret_updates {
+            binding.secret_fields.retain(|key| key != &field);
+            values.insert(field, value.as_str().ok_or_else(invalid)?.to_owned());
+        }
+        *envs = Envs::new(values);
+        // Never echo subprocess stderr, URLs, HTTP responses or credentials.
+        let (status, protocol_version) = match ExtensionManager::test_connection(
+            self.session_manager.clone(),
+            config,
+            root,
+            binding,
+        )
+        .await
+        {
+            Ok(version) => (Status::Connected, Some(version)),
+            Err(ExtensionError::InitializeTimeout { .. }) => (Status::TimedOut, None),
+            Err(ExtensionError::InitializeError(error)) if is_oauth_auth_failure(&error) => {
+                (Status::SignInRequired, None)
+            }
+            Err(_) => (Status::Failed, None),
+        };
+        Ok(TestExtensionConnectionResponse {
+            status,
+            protocol_version,
+        })
+    }
+
     pub(super) async fn on_remove_config_extension(
         &self,
         req: RemoveConfigExtensionRequest,

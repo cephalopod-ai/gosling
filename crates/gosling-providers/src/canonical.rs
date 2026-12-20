@@ -1,10 +1,13 @@
 pub mod catalog;
 mod model;
+mod models_dev;
 mod name_builder;
 mod overrides;
 mod registry;
 
-pub use model::{CanonicalModel, Limit, Modalities, Modality, Pricing, ThinkingMode};
+pub use model::{
+    CanonicalModel, ContextPricingTier, Limit, Modalities, Modality, Pricing, ThinkingMode,
+};
 pub use name_builder::{
     canonical_name, map_provider_name, map_to_canonical_model, strip_version_suffix,
 };
@@ -26,18 +29,16 @@ impl ModelMapping {
     }
 }
 
-/// Return recommended model names for a provider using only the bundled canonical registry.
+/// Return recommended models from the current registry without initiating network I/O.
 ///
 /// This avoids network calls by looking up all known models for the provider,
 /// filtering to text-input + tool-calling models, and sorting by release date.
 /// The returned names are the canonical short names (e.g. "claude-3.5-sonnet").
 ///
-/// TODO[POLISH-20260827-003]: This trades speed for correctness — the canonical registry may not perfectly
-/// match what the provider API returns (new models not yet in the registry, deprecated
-/// models still listed, or locally-installed models for providers like Ollama). Consider
-/// whether to reconcile with a live API call in the background.
+/// The configured provider's own inventory is authoritative for account access
+/// and locally installed models. The public catalog supplies metadata only.
 pub fn recommended_models_from_registry(provider: &str) -> Vec<String> {
-    let registry = match CanonicalModelRegistry::bundled() {
+    let registry = match CanonicalModelRegistry::current() {
         Ok(r) => r,
         Err(_) => return vec![],
     };
@@ -74,9 +75,9 @@ fn is_local_provider(provider: &str) -> bool {
 }
 
 pub fn maybe_get_canonical_model(provider: &str, model: &str) -> Option<CanonicalModel> {
-    let registry = CanonicalModelRegistry::bundled().ok()?;
+    let registry = CanonicalModelRegistry::current().ok()?;
 
-    let canonical_id = map_to_canonical_model(provider, model, registry)?;
+    let canonical_id = map_to_canonical_model(provider, model, &registry)?;
     let mut canonical = if let Some((canon_provider, canon_model)) = canonical_id.split_once('/') {
         registry.get(canon_provider, canon_model).cloned()?
     } else {

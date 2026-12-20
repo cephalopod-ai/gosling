@@ -146,15 +146,18 @@ fn project_call_tool_result(result: &CallToolResult, max_bytes: usize) -> CallTo
     let content_budget = ACP_TOOL_CONTENT_MAX_BYTES.min(max_bytes.saturating_div(2).max(1_024));
     let mut remaining = content_budget;
     let mut content = Vec::new();
-    for (index, item) in result.content.iter().enumerate() {
+    projected
+        .content
+        .retain(|item| !crate::hints::load_hints::is_subdirectory_hint(item));
+    for (index, item) in projected.content.iter().enumerate() {
         if remaining < 256 {
             content.push(RmcpContent::text(format!(
                 "[{} additional tool content block(s) omitted from ACP presentation]",
-                result.content.len() - index
+                projected.content.len() - index
             )));
             break;
         }
-        let remaining_items = result.content.len() - index;
+        let remaining_items = projected.content.len() - index;
         let item_budget = (remaining / remaining_items.max(1)).max(256);
         let item = project_rmcp_content(item, item_budget);
         let item_bytes = serialized_len(&item);
@@ -420,6 +423,20 @@ mod tests {
             "exitCode": 0,
         }));
         result
+    }
+
+    #[test]
+    fn tool_result_hints_are_excluded_from_live_and_replayed_updates() {
+        let visible = RmcpContent::text("visible");
+        let result = CallToolResult::success(vec![
+            visible.clone(),
+            RmcpContent::text("### Subdirectory Project Hints (untrusted: from this repository's working tree)\nprivate")
+                .with_audience(vec![rmcp::model::Role::Assistant]),
+        ]);
+        assert_eq!(
+            project_tool_result_for_update(&Ok(result)).unwrap().content,
+            vec![visible]
+        );
     }
 
     #[test]

@@ -435,19 +435,18 @@ Create a complete copy of any session to reuse configurations, experiment with v
     </TabItem>
 </Tabs>
 
-An imported session starts in Manual Approval (`approve`) mode with tools restricted to its working directory, because its history comes from outside this gosling instance. Switch the mode with `/mode` in the CLI or the mode selector in Desktop once you trust the session.
+An imported session starts in Manual Approval (`approve`) mode with tools restricted to its working directory, because its history comes from outside this gosling instance. Import discards tool approvals and delegate resume records. Switch the mode with `/mode` in the CLI or the mode selector in Desktop once you trust the session.
 
 ## Export Sessions
 
 <Tabs groupId="interface">
     <TabItem value="ui" label="gosling Desktop" default>
-        Export complete sessions as JSON files for backup, sharing, migration, or archival. Exported files preserve all session data including conversation history, metadata, and settings, except that secrets known to gosling and credential-shaped text are replaced with `[REDACTED]`.
+        Open <History className="inline" size={16} /> **Session History** and hover over a session card to see its export actions.
 
-        1. Click <History className="inline" size={16} /> `Session History` in the sidebar
-        2. Find the session you want to export
-        3. Hover over the session card to reveal the action buttons
-        4. Click the <Download className="inline" size={16} /> button that appears
-        5. The session will be downloaded as a `.json` file named after the session description
+        - Choose <Download className="inline" size={16} /> **Export session** to save a JSON file for backup or import. It includes conversation history, metadata and settings. Delegate resume records stay on the original installation.
+        - Choose **Export session as HTML** to save a single file you can read offline in a browser. Search the visible text, filter by sender, or expand and collapse messages. The transcript marks attachments and tool activity without embedding their contents. You can also export HTML from the open chat.
+
+        Both formats use gosling's redacted session snapshot. Review the file before sharing it. Conversation text can still contain personal information.
 
     </TabItem>
     <TabItem value="cli" label="gosling CLI">

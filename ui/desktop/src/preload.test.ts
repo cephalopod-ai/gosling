@@ -20,6 +20,7 @@ vi.mock('electron', async () => {
 
 type ExposedApi = {
   on: (channel: string, callback: (...args: unknown[]) => void) => unknown;
+  onUpdaterEvent: (callback: (...args: unknown[]) => void) => () => void;
   off?: (channel: string, callback: (...args: unknown[]) => void) => void;
 };
 
@@ -30,6 +31,7 @@ const acrossBridge =
     callback(...args);
 
 async function exposedElectronApi(): Promise<ExposedApi> {
+  electron.exposeInMainWorld.mockClear();
   vi.resetModules();
   await import('./preload');
   const call = electron.exposeInMainWorld.mock.calls.find(([name]) => name === 'electron');
@@ -37,6 +39,35 @@ async function exposedElectronApi(): Promise<ExposedApi> {
 }
 
 describe('preload renderer-event listeners', () => {
+  it('disposes one registration at a time without exposing the emitter or legacy mouse API', async () => {
+    const api = await exposedElectronApi();
+    const ipc = electron.ipc!;
+    const listener = vi.fn();
+    const first = api.on('mouse-back-button-clicked', listener) as () => void;
+    const second = api.on('mouse-back-button-clicked', listener) as () => void;
+    expect(api).not.toHaveProperty('offMouseBackButtonClicked');
+    expect(api).not.toHaveProperty('onMouseBackButtonClicked');
+    expect(first()).toBeUndefined();
+    first();
+    ipc.emit('mouse-back-button-clicked', {});
+    expect(listener).toHaveBeenCalledOnce();
+    second();
+    expect(ipc.listenerCount('mouse-back-button-clicked')).toBe(0);
+    expect(() => api.on('unlisted', listener)).toThrow('Unknown renderer event channel');
+  });
+
+  it('forwards only updater data and returns no Electron object on disposal', async () => {
+    const api = await exposedElectronApi();
+    const ipc = electron.ipc!;
+    const listener = vi.fn();
+    const dispose = api.onUpdaterEvent(acrossBridge(listener));
+    const data = { event: 'checking-for-update' };
+    ipc.emit('updater-event', {}, data);
+    expect(listener).toHaveBeenCalledWith(data);
+    expect(dispose()).toBeUndefined();
+    expect(ipc.listenerCount('updater-event')).toBe(0);
+  });
+
   it('removes the registered listener through the function on() returns, across the bridge', async () => {
     const api = await exposedElectronApi();
     const ipc = electron.ipc!;

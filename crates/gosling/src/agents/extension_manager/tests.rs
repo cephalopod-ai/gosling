@@ -1776,7 +1776,9 @@ async fn test_invalid_header_name_returns_config_error() {
         "test-ext",
         None,
         None,
-        Box::new(rmcp::transport::auth::InMemoryCredentialStore::new()),
+        Some(Box::new(
+            rmcp::transport::auth::InMemoryCredentialStore::new(),
+        )),
         provider,
         "gosling-test".to_string(),
         capabilities,
@@ -1812,7 +1814,9 @@ async fn test_invalid_header_value_returns_config_error() {
         "test-ext",
         None,
         None,
-        Box::new(rmcp::transport::auth::InMemoryCredentialStore::new()),
+        Some(Box::new(
+            rmcp::transport::auth::InMemoryCredentialStore::new(),
+        )),
         provider,
         "gosling-test".to_string(),
         capabilities,
@@ -1859,7 +1863,9 @@ async fn test_custom_headers_forwarded_to_http_extension() {
         "test-ext",
         None,
         None,
-        Box::new(rmcp::transport::auth::InMemoryCredentialStore::new()),
+        Some(Box::new(
+            rmcp::transport::auth::InMemoryCredentialStore::new(),
+        )),
         provider,
         "gosling-test".to_string(),
         capabilities,
@@ -2393,7 +2399,9 @@ async fn http_server_that_never_answers_initialize_fails_at_the_startup_deadline
         "hanging",
         None,
         None,
-        Box::new(rmcp::transport::auth::InMemoryCredentialStore::new()),
+        Some(Box::new(
+            rmcp::transport::auth::InMemoryCredentialStore::new(),
+        )),
         Arc::new(Mutex::new(None)),
         "gosling-test".to_string(),
         GoslingMcpClientCapabilities {
@@ -2437,7 +2445,9 @@ async fn refused_http_extension_names_the_url_and_the_cause() {
         "refused",
         None,
         None,
-        Box::new(rmcp::transport::auth::InMemoryCredentialStore::new()),
+        Some(Box::new(
+            rmcp::transport::auth::InMemoryCredentialStore::new(),
+        )),
         Arc::new(Mutex::new(None)),
         "gosling-test".to_string(),
         GoslingMcpClientCapabilities {

@@ -409,6 +409,12 @@ impl SessionStorage {
         .execute(&mut **tx)
         .await?;
 
+        Self::create_session_plan_source_schema(tx).await
+    }
+
+    pub(super) async fn create_session_plan_source_schema(
+        tx: &mut Transaction<'_, Sqlite>,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             r#"
             CREATE TABLE IF NOT EXISTS session_plan_source_versions (

@@ -89,6 +89,7 @@ mod oauth;
 mod operator_stdio;
 
 use oauth::create_streamable_http_client;
+pub(crate) use oauth::is_oauth_auth_failure;
 #[cfg(test)]
 use oauth::{
     build_streamable_http_client, clear_credentials_on_post_refresh_auth_failure,
@@ -408,15 +409,82 @@ impl ExtensionManager {
             .any(|ext| ext.supports_resources())
     }
 
+    /// Start an isolated MCP client without adding it to any chat, borrowing saved
+    /// OAuth grants, or opening a browser. Only the protocol version is returned.
+    pub(crate) async fn test_connection(
+        session_manager: Arc<crate::session::SessionManager>,
+        config: ExtensionConfig,
+        working_dir: Option<PathBuf>,
+        binding: crate::authentication::ExtensionAuthentication,
+    ) -> ExtensionResult<String> {
+        let timeout = match &config {
+            ExtensionConfig::Stdio { timeout, .. }
+            | ExtensionConfig::StreamableHttp { timeout, .. } => *timeout,
+            _ => {
+                return Err(ExtensionError::ConfigError(
+                    "Only MCP servers can be tested".into(),
+                ))
+            }
+        };
+        let key = config.key();
+        let manager = Arc::new(Self::new(
+            Arc::new(Mutex::new(None)),
+            session_manager,
+            "gosling".into(),
+            ExtensionManagerCapabilities {
+                mcpui: false,
+                host_info: None,
+            },
+            false,
+            CodeExecutionRuntime::Disabled,
+        ));
+        let limits = ExtensionTimeouts::resolve(timeout);
+        let result = tokio::time::timeout(limits.startup, async {
+            manager
+                .add_extension_inner(config, working_dir, None, None, Some(binding))
+                .await?;
+            manager
+                .extensions
+                .lock()
+                .await
+                .get(&key)
+                .and_then(|extension| extension.server_info.as_ref())
+                // rmcp can deserialize arbitrary text as a protocol version.
+                .filter(|info| {
+                    rmcp::model::ProtocolVersion::KNOWN_VERSIONS.contains(&info.protocol_version)
+                })
+                .map(|info| info.protocol_version.to_string())
+                .ok_or_else(|| {
+                    ExtensionError::SetupError("No supported MCP version negotiated".into())
+                })
+        })
+        .await
+        .unwrap_or_else(|_| Err(limits.startup_timeout_error(String::new())));
+        manager.shutdown().await;
+        result
+    }
+
     /// Add an extension with an optional working directory.
     /// If working_dir is None, falls back to current_dir.
-    #[allow(clippy::too_many_lines)]
     pub async fn add_extension(
         self: &Arc<Self>,
         config: ExtensionConfig,
         working_dir: Option<PathBuf>,
         container: Option<&Container>,
         session_id: Option<&str>,
+    ) -> ExtensionResult<()> {
+        self.add_extension_inner(config, working_dir, container, session_id, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn add_extension_inner(
+        self: &Arc<Self>,
+        config: ExtensionConfig,
+        working_dir: Option<PathBuf>,
+        container: Option<&Container>,
+        session_id: Option<&str>,
+        test_binding: Option<crate::authentication::ExtensionAuthentication>,
     ) -> ExtensionResult<()> {
         if config.key() == crate::agents::interaction_policy::PLANNING_EXTENSION_NAME {
             let trusted_shape = matches!(
@@ -455,10 +523,9 @@ impl ExtensionManager {
             }
             None => crate::authentication::AuthenticationSettings::default(),
         };
-        let auth_binding = authentication
-            .extensions
-            .get(&sanitized_name)
-            .cloned()
+        let allow_oauth = test_binding.is_none();
+        let auth_binding = test_binding
+            .or_else(|| authentication.extensions.get(&sanitized_name).cloned())
             .unwrap_or_default();
         if auth_binding.disconnected {
             self.runtime_blocked_extensions
@@ -585,9 +652,13 @@ impl ExtensionManager {
                     name,
                     resolved_socket.as_deref(),
                     static_oauth_client,
-                    Box::new(match &auth_binding.credential_namespace {
-                        Some(namespace) => GoslingCredentialStore::scoped(namespace, &resolved_uri),
-                        None => GoslingCredentialStore::new(name.to_string()),
+                    allow_oauth.then(|| {
+                        Box::new(match &auth_binding.credential_namespace {
+                            Some(namespace) => {
+                                GoslingCredentialStore::scoped(namespace, &resolved_uri)
+                            }
+                            None => GoslingCredentialStore::new(name.to_string()),
+                        }) as Box<dyn CredentialStore>
                     }),
                     self.provider.clone(),
                     self.client_name.clone(),

@@ -1,7 +1,7 @@
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::subagent_handler::{
-    run_subagent_task, OnMessageCallback, SubagentRunParams, SubagentTask,
+    run_subagent_task, OnMessageCallback, SubagentRunParams, SubagentSlot, SubagentTask,
 };
 use crate::agents::subagent_task_config::{TaskConfig, DEFAULT_SUBAGENT_MAX_TURNS};
 use crate::agents::tool_execution::ToolCallContext;
@@ -41,6 +41,7 @@ pub(super) use delegate_config::{
 mod delegation;
 mod loading;
 mod mcp;
+mod resume;
 mod source_discovery;
 mod task_tracking;
 
@@ -77,6 +78,7 @@ const TASK_LABEL_BUDGET: usize = 60;
 #[derive(Debug, Default, Deserialize)]
 pub struct DelegateParams {
     pub instructions: Option<String>,
+    pub resume_id: Option<String>,
     pub source: Option<String>,
     pub extensions: Option<Vec<String>>,
     pub provider: Option<String>,
@@ -962,7 +964,13 @@ You review code."#;
             ..Default::default()
         };
         let prepared = client
-            .prepare_delegate(&id, &params, &parent, "Child".into())
+            .prepare_delegate(
+                &id,
+                &params,
+                &parent,
+                "Child".into(),
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(prepared.task_config.extensions.len(), 1);
@@ -1002,7 +1010,13 @@ You review code."#;
             .await
             .unwrap();
         assert!(client
-            .prepare_delegate(&id, &params, &parent, "Stale".into())
+            .prepare_delegate(
+                &id,
+                &params,
+                &parent,
+                "Stale".into(),
+                &CancellationToken::new()
+            )
             .await
             .is_err());
         assert_eq!(
@@ -1125,7 +1139,13 @@ You review code."#;
             ..Default::default()
         };
         let prepared = client
-            .prepare_delegate(&id, &params, &parent, "Child".into())
+            .prepare_delegate(
+                &id,
+                &params,
+                &parent,
+                "Child".into(),
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert!(Arc::ptr_eq(
@@ -1138,7 +1158,13 @@ You review code."#;
         ));
         params.provider = Some("openai".into());
         assert!(client
-            .prepare_delegate(&id, &params, &parent, "Wrong provider".into())
+            .prepare_delegate(
+                &id,
+                &params,
+                &parent,
+                "Wrong provider".into(),
+                &CancellationToken::new()
+            )
             .await
             .err()
             .unwrap()
@@ -1250,10 +1276,7 @@ You review code."#;
             .unwrap();
     }
 
-    #[tokio::test]
-    #[serial]
-    async fn sync_delegate_that_finishes_within_its_budget_returns_its_answer() {
-        let server = wiremock::MockServer::start().await;
+    fn successful_delegate_response() -> wiremock::ResponseTemplate {
         let sse = format!(
             "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
             serde_json::json!({
@@ -1271,12 +1294,19 @@ You review code."#;
                 "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10}
             })
         );
+        wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(sse)
+    }
+
+    mod follow_ups;
+
+    #[tokio::test]
+    #[serial]
+    async fn sync_delegate_that_finishes_within_its_budget_returns_its_answer() {
+        let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .set_body_string(sse),
-            )
+            .respond_with(successful_delegate_response())
             .mount(&server)
             .await;
         let _env = openai_delegate_env(&server.uri(), "5");
@@ -1317,6 +1347,7 @@ You review code."#;
 
         assert_eq!(schema["properties"]["source"]["minLength"], 1);
         assert_eq!(schema["properties"]["instructions"]["minLength"], 1);
+        assert_eq!(schema["properties"]["resume_id"]["minLength"], 1);
         assert!(schema["properties"]["source"]["description"]
             .as_str()
             .unwrap()
@@ -1525,6 +1556,7 @@ You review code."#;
         client.background_tasks.lock().await.insert(
             "20261013_1".into(),
             BackgroundTask {
+                parent_id: "test".into(),
                 id: "20261013_1".into(),
                 description: "pending child".into(),
                 started_at: Instant::now(),
@@ -1536,7 +1568,7 @@ You review code."#;
                 _slot: slot,
             },
         );
-        let mut load = Box::pin(client.handle_load_task_result("20261013_1", false, false));
+        let mut load = Box::pin(client.handle_load_task_result("test", "20261013_1", false, false));
         tokio::select! {
             result = &mut load => panic!("pending child completed unexpectedly: {result:?}"),
             _ = tokio::task::yield_now() => {}
@@ -1557,7 +1589,7 @@ You review code."#;
         let temp_dir = TempDir::new().unwrap();
 
         let result = client
-            .handle_load_task_result("20260204_999", false, false)
+            .handle_load_task_result("test", "20260204_999", false, false)
             .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not found"));
@@ -1582,6 +1614,7 @@ You review code."#;
             running.insert(
                 "20260204_1".to_string(),
                 BackgroundTask {
+                    parent_id: "test".into(),
                     id: "20260204_1".to_string(),
                     description: "Running task".to_string(),
                     started_at: Instant::now(),
@@ -1601,7 +1634,7 @@ You review code."#;
         let mut subscriber = client.subscribe().await;
 
         let result = client
-            .handle_load_task_result("20260204_1", false, false)
+            .handle_load_task_result("test", "20260204_1", false, false)
             .await
             .expect("load should wait and return result");
         let text = extract_text(&result.content[0]);
@@ -1626,6 +1659,7 @@ You review code."#;
             completed.insert(
                 "20260204_2".to_string(),
                 CompletedTask {
+                    parent_id: "test".into(),
                     id: "20260204_2".to_string(),
                     description: "Successful task".to_string(),
                     result: Ok("Task completed successfully with output".to_string()),
@@ -1637,6 +1671,7 @@ You review code."#;
             completed.insert(
                 "20260204_3".to_string(),
                 CompletedTask {
+                    parent_id: "test".into(),
                     id: "20260204_3".to_string(),
                     description: "Failed task".to_string(),
                     result: Err("Something went wrong".to_string()),
@@ -1653,14 +1688,17 @@ You review code."#;
         assert!(moim.contains(r#"use load("20260204_2") to get result"#));
         assert!(moim.contains(r#"use load("20260204_3") to get result"#));
 
-        let discovery = client.handle_load_discovery(temp_dir.path()).await.unwrap();
+        let discovery = client
+            .handle_load_discovery("test", temp_dir.path())
+            .await
+            .unwrap();
         let discovery_text = extract_text(&discovery[0]);
         assert!(discovery_text.contains("Completed Tasks (awaiting retrieval)"));
         assert!(discovery_text.contains("20260204_2"));
         assert!(discovery_text.contains("20260204_3"));
 
         let result = client
-            .handle_load_task_result("20260204_2", false, false)
+            .handle_load_task_result("test", "20260204_2", false, false)
             .await
             .unwrap();
         let text = extract_text(&result.content[0]);
@@ -1680,7 +1718,7 @@ You review code."#;
             .contains_key("20260204_2"));
 
         let result = client
-            .handle_load_task_result("20260204_3", false, false)
+            .handle_load_task_result("test", "20260204_3", false, false)
             .await
             .unwrap();
         let text = extract_text(&result.content[0]);
@@ -1689,7 +1727,7 @@ You review code."#;
         assert_eq!(result.status, "failed");
 
         let result = client
-            .handle_load_task_result("20260204_3", false, false)
+            .handle_load_task_result("test", "20260204_3", false, false)
             .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not found"));
@@ -1708,6 +1746,7 @@ You review code."#;
             running.insert(
                 "20260204_1".to_string(),
                 BackgroundTask {
+                    parent_id: "test".into(),
                     id: "20260204_1".to_string(),
                     description: "Cancellable task".to_string(),
                     started_at: Instant::now(),
@@ -1725,7 +1764,7 @@ You review code."#;
         }
 
         let result = client
-            .handle_load_task_result("20260204_1", true, false)
+            .handle_load_task_result("test", "20260204_1", true, false)
             .await
             .unwrap();
         let text = extract_text(&result.content[0]);
@@ -1751,6 +1790,7 @@ You review code."#;
             running.insert(
                 "20260204_1".to_string(),
                 BackgroundTask {
+                    parent_id: "test".into(),
                     id: "20260204_1".to_string(),
                     description: "Long running analysis".to_string(),
                     started_at: Instant::now(),
@@ -1769,7 +1809,7 @@ You review code."#;
 
         // Peek should return status without removing the task
         let result = client
-            .handle_load_task_result("20260204_1", false, true)
+            .handle_load_task_result("test", "20260204_1", false, true)
             .await
             .unwrap();
         let text = extract_text(&result.content[0]);
@@ -1790,7 +1830,7 @@ You review code."#;
         let client = SummonClient::new(create_test_context()).unwrap();
 
         let result = client
-            .handle_load_task_result("20260204_999", false, true)
+            .handle_load_task_result("test", "20260204_999", false, true)
             .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not found"));
@@ -1805,6 +1845,7 @@ You review code."#;
             completed.insert(
                 "20260204_1".to_string(),
                 CompletedTask {
+                    parent_id: "test".into(),
                     id: "20260204_1".to_string(),
                     description: "Finished task".to_string(),
                     result: Ok("final output".to_string()),
@@ -1817,7 +1858,7 @@ You review code."#;
 
         // Peek on a completed task should return the full result (same as non-peek)
         let result = client
-            .handle_load_task_result("20260204_1", false, true)
+            .handle_load_task_result("test", "20260204_1", false, true)
             .await
             .unwrap();
         let text = extract_text(&result.content[0]);
@@ -1831,7 +1872,7 @@ You review code."#;
             .await
             .contains_key("20260204_1"));
         let result = client
-            .handle_load_task_result("20260204_1", false, false)
+            .handle_load_task_result("test", "20260204_1", false, false)
             .await
             .unwrap();
         assert!(extract_text(&result.content[0]).contains("final output"));

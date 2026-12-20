@@ -9,6 +9,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::conversation::message::{Message, MessageContent};
+use crate::elicitation::ElicitationRequester;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ElicitationOutcome {
@@ -19,6 +20,7 @@ pub(crate) enum ElicitationOutcome {
 
 struct PendingRequest {
     session_id: String,
+    requester: Option<ElicitationRequester>,
     response_tx: Option<tokio::sync::oneshot::Sender<ElicitationOutcome>>,
 }
 
@@ -92,11 +94,16 @@ impl ActionRequiredManager {
     /// Opens a pending elicitation whose action-required message the caller
     /// delivers itself (a provider that streams its own messages, for
     /// example). The user's answer still arrives through `claim_response`.
-    pub(crate) fn open_pending(&self, session_id: String) -> PendingElicitation {
+    pub(crate) fn open_pending(
+        &self,
+        session_id: String,
+        requester: Option<ElicitationRequester>,
+    ) -> PendingElicitation {
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = Arc::new(Mutex::new(PendingRequest {
             session_id,
+            requester,
             response_tx: Some(tx),
         }));
         self.pending
@@ -109,6 +116,19 @@ impl ActionRequiredManager {
             rx,
             requests: Arc::clone(&self.pending),
         }
+    }
+
+    pub(crate) async fn requester(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Option<ElicitationRequester> {
+        let request = self.pending_request(request_id).ok()?;
+        let pending = request.lock().await;
+        if pending.session_id != session_id || pending.response_tx.as_ref()?.is_closed() {
+            return None;
+        }
+        pending.requester.clone()
     }
 
     pub(crate) async fn wait_for_pending(
@@ -131,9 +151,10 @@ impl ActionRequiredManager {
         tool_call_request_id: String,
         message: String,
         schema: Value,
+        requester: Option<ElicitationRequester>,
         timeout_duration: Duration,
     ) -> Result<ElicitationOutcome> {
-        let pending = self.open_pending(session_id.clone());
+        let pending = self.open_pending(session_id.clone(), requester);
 
         let action_required_message = Message::assistant().with_content(
             MessageContent::action_required_elicitation(pending.id.clone(), message, schema),
@@ -304,12 +325,12 @@ mod tests {
     #[tokio::test]
     async fn abandoned_questions_release_their_registration_before_and_during_wait() {
         let manager = ActionRequiredManager::new();
-        let pending = manager.open_pending("child".into());
+        let pending = manager.open_pending("child".into(), None);
         let id = pending.id().to_owned();
         drop(pending);
         assert!(manager.pending_request(&id).is_err());
 
-        let pending = manager.open_pending("child".into());
+        let pending = manager.open_pending("child".into(), None);
         let id = pending.id().to_owned();
         let mut wait = Box::pin(manager.wait_for_pending(pending, Duration::from_secs(30)));
         assert!(futures::poll!(&mut wait).is_pending());
@@ -333,6 +354,7 @@ mod tests {
                         "tool-call-a".to_string(),
                         "Need input".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -380,6 +402,7 @@ mod tests {
                         "tool-call-a".to_string(),
                         "Need input A".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -394,6 +417,7 @@ mod tests {
                         "tool-call-b".to_string(),
                         "Need input B".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -448,6 +472,7 @@ mod tests {
                         "tool-call-a".to_string(),
                         "Need input A".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -462,6 +487,7 @@ mod tests {
                         "tool-call-a".to_string(),
                         "Need input B".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -511,6 +537,7 @@ mod tests {
                         "tool-call-a".to_string(),
                         "Need input".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_millis(25),
                     )
                     .await
@@ -555,6 +582,7 @@ mod tests {
                         "tool-call-a".to_string(),
                         "Need input A".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -569,6 +597,7 @@ mod tests {
                         "tool-call-b".to_string(),
                         "Need input B".to_string(),
                         json!({ "type": "object" }),
+                        None,
                         Duration::from_secs(5),
                     )
                     .await
@@ -613,6 +642,7 @@ mod tests {
                 "missing-tool-call".to_string(),
                 "Need input".to_string(),
                 json!({ "type": "object" }),
+                None,
                 Duration::from_secs(5),
             )
             .await;
@@ -637,6 +667,7 @@ mod tests {
                 "tool-call-a".to_string(),
                 "Need input".to_string(),
                 json!({ "type": "object" }),
+                None,
                 Duration::from_secs(5),
             )
             .await;

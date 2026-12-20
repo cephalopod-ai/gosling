@@ -820,6 +820,7 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
 
     let spin = spinner();
     spin.start("Attempting to fetch supported models...");
+    gosling::providers::refresh_model_catalog().await;
     let temp_provider = draft.resolve(create(provider_name, Vec::new())).await?;
     let models_res = draft
         .resolve(retry_operation(&RetryConfig::default(), || async {

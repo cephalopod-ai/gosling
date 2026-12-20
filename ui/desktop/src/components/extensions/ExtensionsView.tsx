@@ -8,11 +8,13 @@ import { GPSIcon } from '../ui/icons';
 import { useState, useEffect } from 'react';
 import kebabCase from 'lodash/kebabCase';
 import ExtensionModal from '../settings/extensions/modal/ExtensionModal';
+import RegistryImport from './RegistryImport';
 import {
   getDefaultFormData,
   ExtensionFormData,
   createExtensionConfig,
   editedCredentials,
+  nameToKey,
 } from '../settings/extensions/utils';
 import { activateExtensionDefault } from '../settings/extensions';
 import { useConfig } from '../ConfigContext';
@@ -43,6 +45,10 @@ const i18n = defineMessages({
     id: 'extensionsView.browseExtensions',
     defaultMessage: 'Browse extensions',
   },
+  importRegistry: {
+    id: 'extensionsView.importRegistry',
+    defaultMessage: 'Import MCP server',
+  },
   searchPlaceholder: {
     id: 'extensionsView.searchPlaceholder',
     defaultMessage: 'Search extensions...',
@@ -69,9 +75,11 @@ export default function ExtensionsView({
 }) {
   const intl = useIntl();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [showRegistry, setShowRegistry] = useState(false);
+  const [registryDraft, setRegistryDraft] = useState<ExtensionFormData>();
   const [refreshKey, setRefreshKey] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
-  const { addExtension } = useConfig();
+  const { addExtension, getExtensions } = useConfig();
 
   // Only trigger refresh when deep link config changes AND we don't need to show env vars
   useEffect(() => {
@@ -106,9 +114,17 @@ export default function ExtensionsView({
 
   const handleModalClose = () => {
     setIsAddModalOpen(false);
+    setRegistryDraft(undefined);
   };
 
   const handleAddExtension = async (formData: ExtensionFormData) => {
+    if (registryDraft) {
+      const key = nameToKey(formData.name);
+      const current = await getExtensions(true);
+      if (current.some((entry) => nameToKey(entry.name) === key || entry.configKey === key)) {
+        throw new Error('Choose an unused extension name.');
+      }
+    }
     const extensionConfig = createExtensionConfig(formData);
 
     try {
@@ -152,7 +168,7 @@ export default function ExtensionsView({
             </p>
 
             {/* Action Buttons */}
-            <div className="flex gap-4 mb-8">
+            <div className="flex flex-wrap gap-4 mb-8">
               <Button
                 className="flex items-center gap-2 justify-center"
                 variant="default"
@@ -160,6 +176,9 @@ export default function ExtensionsView({
               >
                 <Plus className="h-4 w-4" />
                 {intl.formatMessage(i18n.addCustomExtension)}
+              </Button>
+              <Button variant="secondary" onClick={() => setShowRegistry(true)}>
+                {intl.formatMessage(i18n.importRegistry)}
               </Button>
               <Button
                 className="flex items-center gap-2 justify-center"
@@ -194,10 +213,19 @@ export default function ExtensionsView({
         {!embedded && <div className="block h-8" />}
       </div>
 
-      {isAddModalOpen && (
+      {showRegistry && (
+        <RegistryImport
+          onClose={() => setShowRegistry(false)}
+          onReview={(draft) => {
+            setShowRegistry(false);
+            setRegistryDraft(draft);
+          }}
+        />
+      )}
+      {(isAddModalOpen || registryDraft) && (
         <ExtensionModal
           title={intl.formatMessage(i18n.addCustomExtension)}
-          initialData={getDefaultFormData()}
+          initialData={registryDraft ?? getDefaultFormData()}
           onClose={handleModalClose}
           onSubmit={handleAddExtension}
           submitLabel={intl.formatMessage(i18n.addExtension)}

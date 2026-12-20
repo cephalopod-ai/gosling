@@ -337,7 +337,8 @@ impl ExtensionManager {
         let resolved_tool = resolved;
         let should_hydrate_mcp_app = self.host_supports_mcp_apps();
         let read_cancellation_token = cancellation_token.clone();
-        let owned_ctx = ctx.clone();
+        let mut owned_ctx = ctx.clone();
+        owned_ctx.extension_name = Some(resolved_tool.extension_name.clone());
 
         let fut = async move {
             tracing::debug!(

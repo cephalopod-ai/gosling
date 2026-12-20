@@ -312,10 +312,12 @@ impl WorkspaceStore {
     fn write_document(&self, document: &WorkspaceStoreDocument) -> Result<()> {
         let mut bytes = serde_json::to_vec_pretty(document)?;
         bytes.push(b'\n');
-        let mut file = private_create_truncated(&self.temp_path)?;
+        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
         file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
+        file.as_file().sync_all()?;
+        // Only publish a complete snapshot at the fixed recovery path. Opening
+        // that path for truncation could overwrite an existing linked file.
+        file.persist(&self.temp_path).map_err(|error| error.error)?;
         fs::rename(&self.temp_path, &self.path)?;
         set_private_file_permissions(&self.path)?;
         self.sync_directory()?;
@@ -352,17 +354,6 @@ impl WorkspaceStore {
 fn private_create(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).read(true).write(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    Ok(options.open(path)?)
-}
-
-fn private_create_truncated(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -507,12 +498,15 @@ mod tests {
     }
 
     #[test]
-    fn stale_longer_temp_is_truncated_before_replacement() {
+    fn stale_recovery_link_is_replaced_without_overwriting_its_target() {
         let temp = tempfile::tempdir().unwrap();
         let working = tempfile::tempdir().unwrap();
         let store = WorkspaceStore::new(temp.path());
         store.load_or_initialize(working.path()).unwrap();
-        fs::write(&store.temp_path, vec![b'x'; 64 * 1024]).unwrap();
+        let unrelated = temp.path().join("unrelated");
+        let original = vec![b'x'; 64 * 1024];
+        fs::write(&unrelated, &original).unwrap();
+        fs::hard_link(&unrelated, &store.temp_path).unwrap();
 
         store
             .mutate(|document| {
@@ -522,6 +516,8 @@ mod tests {
             .unwrap();
 
         assert!(store.load().is_ok());
+        assert_eq!(fs::read(&unrelated).unwrap(), original);
+        assert!(!store.temp_path.exists());
         assert!(!fs::read(store.path()).unwrap().ends_with(b"xxxx"));
     }
 

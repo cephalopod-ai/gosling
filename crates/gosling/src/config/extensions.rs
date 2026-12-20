@@ -313,13 +313,53 @@ pub(crate) fn set_extension_from_acp(
     save_extension_locked(entry, secret_updates)
 }
 
+/// Prepare the same headers and saved fields as an ACP edit without publishing
+/// them. A new destination cannot borrow a previous server's stored secrets.
+pub(crate) fn prepare_extension_test(
+    config: ExtensionConfig,
+    updates: &mut Vec<(String, Value)>,
+) -> anyhow::Result<ExtensionConfig> {
+    let mut entry = ExtensionEntry {
+        enabled: true,
+        activation_paths: None,
+        config,
+    };
+    let same_destination = match get_extensions_map().shift_remove(&entry.config.key()) {
+        Some(previous) => preserve_acp_settings(&mut entry, previous, updates)?,
+        None => false,
+    };
+    let (fields, client_key) = match &mut entry.config {
+        ExtensionConfig::StreamableHttp {
+            headers,
+            env_keys,
+            client_secret_key,
+            ..
+        } => {
+            protect_http_headers(headers, env_keys, updates)?;
+            (env_keys, client_secret_key.as_ref())
+        }
+        ExtensionConfig::Stdio { env_keys, .. } => (env_keys, None),
+        _ => anyhow::bail!("Only MCP servers can be tested"),
+    };
+    anyhow::ensure!(
+        same_destination
+            || fields
+                .iter()
+                .chain(client_key)
+                .all(|key| { updates.iter().any(|(updated, _)| updated == key) }),
+        "Enter new credentials for this destination"
+    );
+    Ok(entry.config)
+}
+
 // ACP omits folder restrictions, stdio cwd and inline values. An editor
 // round trip must neither erase them nor forward them to a different server.
+// Returns true only when the draft retains the saved MCP destination.
 fn preserve_acp_settings(
     entry: &mut ExtensionEntry,
     previous: ExtensionEntry,
     updates: &[(String, Value)],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     entry.activation_paths = previous.activation_paths;
     let (envs, saved) = match (&mut entry.config, previous.config) {
         (
@@ -362,16 +402,16 @@ fn preserve_acp_settings(
                 envs.get_env().is_empty(),
                 "Remove inline variables before changing the extension destination"
             );
-            return Ok(());
+            return Ok(false);
         }
-        _ => return Ok(()),
+        _ => return Ok(false),
     };
     let mut values = saved.get_env();
     for (key, _) in updates {
         values.remove(key);
     }
     *envs = crate::agents::extension::Envs::new(values);
-    Ok(())
+    Ok(true)
 }
 
 fn save_extension_locked(
@@ -665,6 +705,14 @@ pub fn get_enabled_extensions_with_config(config: &Config) -> Vec<ExtensionConfi
         .into_values()
         .filter(|ext| ext.enabled)
         .map(|ext| ext.config)
+        .collect()
+}
+
+pub(crate) fn disabled_extension_keys(config: &Config) -> HashSet<String> {
+    get_extensions_map_with_config(config)
+        .into_values()
+        .filter(|entry| !entry.enabled)
+        .map(|entry| entry.config.key())
         .collect()
 }
 

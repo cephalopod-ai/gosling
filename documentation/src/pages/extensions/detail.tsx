@@ -61,13 +61,13 @@ const getDocumentationPath = (serverId: string): string => {
 
             <div className="server-card flex-1">
               <div className="card p-8 relative">
-                <Link
+                {!server.registryVersion && <Link
                   to={`/docs/mcp/${getDocumentationPath(server.id)}`}
                   className="absolute top-4 right-4 flex items-center gap-2 text-textSubtle hover:text-textProminent transition-colors no-underline"
                   title="View tutorial"
                 >
                   <BookOpen className="h-5 w-5" />
-                </Link>
+                </Link>}
                 <div className="card-header mb-6">
                   <div className="flex items-center gap-4">
                     <h1 className="font-medium text-5xl text-textProminent m-0">
@@ -133,7 +133,12 @@ const getDocumentationPath = (serverId: string): string => {
                     ) : null}
                   </div>
 
-                  {server.environmentVariables && (
+                  {server.registryVersion && (
+                    <a href={server.link} target="_blank" rel="noopener noreferrer">
+                      {server.sourceCatalog === "mcp-registry" ? "MCP Registry" : server.sourceCatalogUrl} · {server.registryVersion} · View JSON
+                    </a>
+                  )}
+                  {!server.registryVersion && server.environmentVariables && (
                     <div className="space-y-4">
                       <h2 className="text-lg font-medium text-textStandard m-0">
                         Environment Variables

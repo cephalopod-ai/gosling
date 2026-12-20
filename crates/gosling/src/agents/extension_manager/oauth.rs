@@ -4,7 +4,7 @@
 
 use super::*;
 
-fn is_oauth_auth_failure(err: &ClientInitializeError) -> bool {
+pub(crate) fn is_oauth_auth_failure(err: &ClientInitializeError) -> bool {
     let ClientInitializeError::TransportError {
         error: DynamicTransportError { error, .. },
         ..
@@ -115,14 +115,7 @@ pub(super) async fn connect_with_auth(
             })?,
         );
     }
-    #[allow(unused_mut)]
-    let mut auth_client_builder = reqwest::Client::builder().default_headers(auth_headers);
-    #[cfg(target_os = "linux")]
-    {
-        auth_client_builder = auth_client_builder.tcp_user_timeout(Some(timeouts.request));
-    }
-    let auth_http_client = auth_client_builder
-        .build()
+    let auth_http_client = build_streamable_http_client(auth_headers, timeouts.request)
         .map_err(|_| ExtensionError::ConfigError("could not construct http client".to_string()))?;
     let auth_client = AuthClient::new(auth_http_client, auth_manager);
     let transport = StreamableHttpClientTransport::with_client(
@@ -153,7 +146,7 @@ pub(super) async fn create_streamable_http_client(
     name: &str,
     socket: Option<&str>,
     static_oauth_client: Option<StaticOAuthClientConfig>,
-    credential_store: Box<dyn CredentialStore>,
+    credential_store: Option<Box<dyn CredentialStore>>,
     provider: SharedProvider,
     client_name: String,
     capabilities: GoslingMcpClientCapabilities,
@@ -181,7 +174,7 @@ pub(super) async fn create_streamable_http_client(
         ));
     }
 
-    let credential_store = crate::oauth::SharedCredentialStore::new(credential_store);
+    let credential_store = credential_store.map(crate::oauth::SharedCredentialStore::new);
     let mut default_headers = HeaderMap::new();
 
     default_headers.insert(reqwest::header::USER_AGENT, GOSLING_USER_AGENT);
@@ -206,7 +199,11 @@ pub(super) async fn create_streamable_http_client(
 
     // If we have stored OAuth credentials, try refreshing and connecting directly.
     // This avoids the unnecessary 401 → browser re-auth cycle on every new session.
-    if credential_store.load().await.is_ok_and(|c| c.is_some()) {
+    let signed_in = match &credential_store {
+        Some(store) if store.load().await.is_ok_and(|c| c.is_some()) => Some(store),
+        _ => None,
+    };
+    if let Some(credential_store) = signed_in {
         match crate::oauth::oauth_flow_with_store(
             &uri.to_string(),
             &name.to_string(),
@@ -229,12 +226,8 @@ pub(super) async fn create_streamable_http_client(
                 .await;
 
                 if let Err(error) = &auth_result {
-                    if clear_credentials_on_post_refresh_auth_failure(
-                        &credential_store,
-                        name,
-                        error,
-                    )
-                    .await
+                    if clear_credentials_on_post_refresh_auth_failure(credential_store, name, error)
+                        .await
                     {
                         warn!(
                             "[OAuth:{}] Refreshed token was rejected, falling back to browser auth",
@@ -274,6 +267,9 @@ pub(super) async fn create_streamable_http_client(
         if has_static_authorization_header(headers) {
             return Err(static_credential_rejected(name));
         }
+        let Some(credential_store) = credential_store else {
+            return Ok(Box::new(client_res?));
+        };
         match crate::oauth::oauth_flow_with_store(
             &uri.to_string(),
             &name.to_string(),
@@ -314,6 +310,23 @@ pub(super) fn build_streamable_http_client(
     #[allow(unused_mut)]
     let mut builder = reqwest::Client::builder()
         .default_headers(default_headers)
+        // Custom MCP headers and POST bodies must stay at the configured
+        // origin. Permit path normalization such as /mcp to /mcp/.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let target = attempt.url();
+            if attempt.previous().len() > 10
+                || !target.username().is_empty()
+                || target.password().is_some()
+                || !attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|source| source.origin() == target.origin())
+            {
+                attempt.error("MCP redirect rejected")
+            } else {
+                attempt.follow()
+            }
+        }))
         .connect_timeout(timeout_duration);
     #[cfg(target_os = "linux")]
     {
@@ -389,6 +402,42 @@ async fn create_unix_socket_http_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streamable_http_redirects_keep_mcp_requests_at_the_configured_origin() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let source = MockServer::start().await;
+        let other = MockServer::start().await;
+        for (start, target) in [
+            ("/same", "/mcp/".to_owned()),
+            ("/cross", other.uri()),
+            ("/loop", "/loop".to_owned()),
+        ] {
+            Mock::given(path(start))
+                .respond_with(ResponseTemplate::new(307).insert_header("Location", target))
+                .mount(&source)
+                .await;
+        }
+        Mock::given(path("/mcp/"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&source)
+            .await;
+        let client =
+            build_streamable_http_client(HeaderMap::new(), Duration::from_secs(5)).unwrap();
+        let send = |path: &str| {
+            client
+                .post(format!("{}{path}", source.uri()))
+                .body("fixture")
+                .send()
+        };
+        assert!(send("/same").await.unwrap().status().is_success());
+        for path in ["/cross", "/loop"] {
+            assert!(send(path).await.unwrap_err().is_redirect());
+        }
+        assert!(other.received_requests().await.unwrap().is_empty());
+    }
 
     fn headers(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs

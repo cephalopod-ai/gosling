@@ -21,7 +21,8 @@ export interface MCPServer {
     description: string;
     required: boolean;
   }[];
-  sourceCatalog?: "gosling" | "goose";
+  sourceCatalog?: "gosling" | "goose" | "mcp-registry";
   sourceCatalogUrl?: string;
   compatibilityNote?: string;
+  registryVersion?: string;
 }

@@ -761,8 +761,6 @@ export default function Hub({
             totalTokens={0}
             accumulatedInputTokens={0}
             accumulatedOutputTokens={0}
-            droppedFiles={[]}
-            onFilesProcessed={() => {}}
             messages={[]}
             disableAnimation={false}
             workingDir={workingDir}

@@ -171,6 +171,7 @@ fn load_custom_providers_into_registry(registry: &mut ProviderRegistry) -> Resul
 }
 
 async fn get_registry() -> &'static RwLock<ProviderRegistry> {
+    super::model_catalog::restore().await;
     REGISTRY.get_or_init(init_registry).await
 }
 

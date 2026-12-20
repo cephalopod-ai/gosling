@@ -3,13 +3,18 @@ use anyhow::{Context, Result};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+type CatalogResolver = fn() -> Option<Arc<CanonicalModelRegistry>>;
+static CATALOG_RESOLVER: OnceLock<CatalogResolver> = OnceLock::new();
 
 /// Cached bundled canonical model registry
-static BUNDLED_REGISTRY: Lazy<Result<CanonicalModelRegistry>> = Lazy::new(|| {
-    const CANONICAL_MODELS_JSON: &str = include_str!("data/canonical_models.json");
-
-    let models: Vec<CanonicalModel> = serde_json::from_str(CANONICAL_MODELS_JSON)
-        .context("Failed to parse bundled canonical models JSON")?;
+static BUNDLED_REGISTRY: Lazy<Result<Arc<CanonicalModelRegistry>>> = Lazy::new(|| {
+    const COMPRESSED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/canonical_models.json.gz"));
+    let mut json = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(COMPRESSED), &mut json)?;
+    let models: Vec<CanonicalModel> =
+        serde_json::from_slice(&json).context("Failed to parse bundled canonical models JSON")?;
 
     let mut registry = CanonicalModelRegistry::new();
     for model in models {
@@ -21,9 +26,21 @@ static BUNDLED_REGISTRY: Lazy<Result<CanonicalModelRegistry>> = Lazy::new(|| {
         }
     }
 
+    // The 1.5 catalog still resolves these older session IDs. Keep them
+    // addressable without recommending them as current provider inventory.
+    let compatibility: Vec<CanonicalModel> =
+        serde_json::from_str(include_str!("data/compatibility_models.json"))?;
+    for model in compatibility {
+        if let Some((provider, name)) = model.id.split_once('/') {
+            if registry.get(provider, name).is_none() {
+                let (provider, name) = (provider.to_owned(), name.to_owned());
+                registry.register_compatibility(&provider, &name, model);
+            }
+        }
+    }
     super::apply_curated_model_contracts(&mut registry);
 
-    Ok(registry)
+    Ok(Arc::new(registry))
 });
 
 #[derive(Debug, Clone)]
@@ -44,8 +61,23 @@ impl CanonicalModelRegistry {
 
     pub fn bundled() -> Result<&'static Self> {
         BUNDLED_REGISTRY
-            .as_ref()
+            .as_deref()
             .map_err(|e| anyhow::anyhow!("{}", e))
+    }
+
+    /// The host owns cache lifetime and selects the snapshot for its runtime paths.
+    pub fn set_catalog_resolver(resolver: fn() -> Option<Arc<Self>>) {
+        let _ = CATALOG_RESOLVER.set(resolver);
+    }
+
+    pub fn current() -> Result<Arc<Self>> {
+        if let Some(snapshot) = CATALOG_RESOLVER.get().and_then(|resolve| resolve()) {
+            return Ok(snapshot);
+        }
+        BUNDLED_REGISTRY
+            .as_ref()
+            .map(Arc::clone)
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {

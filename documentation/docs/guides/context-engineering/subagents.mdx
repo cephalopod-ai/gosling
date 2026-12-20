@@ -193,16 +193,34 @@ The architecture follows a modular design with clear separation between the core
 
 ## Lifecycle and Cleanup
 
-Subagents are temporary instances that exist only for task execution. After the task is completed, no manual intervention is needed for cleanup.
+Gosling shuts down each Summon delegate's tools when its task ends. The delegate's conversation and assignment settings, including any supplied context, stay in its local session.
+
+### Continue a delegate
+
+In the original chat, ask gosling to continue a completed, failed, or cancelled delegate. For example, ask it to “Have the reviewer check the fixes using its earlier findings.” Summon returns a `resume_id` for each task. If cancellation interrupted the result, `load()` lists the ten most recent delegate IDs for this chat.
+
+The `delegate` tool accepts a follow-up like this one.
+
+```json
+{
+  "resume_id": "20261220_4",
+  "instructions": "Check the fixes against your earlier findings. Report anything still unresolved."
+}
+```
+
+Collect a background result with `load(source: "20261220_4")` first. A follow-up can also run in the background with `"async": true`. Only one turn can run in a delegate at a time. After a failure, cancellation, or timeout, check what the delegate already changed before asking it to continue. Gosling sends the follow-up as a new message and never automatically retries the previous task.
+
+Continuing requires the original Autonomous parent and the same role, model, extensions, working directory, and access settings. The original turn budget applies to each follow-up. Earlier skill restrictions still apply, and the delegate inherits any new restrictions from the parent. An open plan blocks delegation. Imported, copied, forked, and older sessions without a Summon resume record cannot be continued this way.
 
 ## Configuration
 
-Subagents use the following pre-configured settings, but you can override any defaults using natural language in your prompts.
+Use prompts to choose the task, tools, and turn budget. The host controls timeouts and concurrency.
 
 ### Default Settings
 | Parameter | Default | How to Customize |
 |-----------|---------|------------------|
 | **Max Turns** | 25 | Use natural language or set `GOSLING_SUBAGENT_MAX_TURNS` |
+| **Concurrent subagents** | 5 per Gosling process | Set `GOSLING_MAX_CONCURRENT_SUBAGENTS`. Set `0` to disable delegation. |
 | **Timeout** | 30 minutes for a foreground subagent | Set `GOSLING_SYNC_DELEGATE_TIMEOUT_SECS` (`0` removes the limit); a prompt cannot change it |
 | **Extensions** | None for an ad-hoc subagent; a named agent's own capability policy | Name the extensions it needs in your prompt (chosen from the main session's) |
 | **Return Mode** | All subagent information provided in main session | Specify how much detail you want in your prompt |
@@ -215,7 +233,7 @@ You can also customize subagent behavior by editing the `subagent_system.md` [pr
 
 ### Customizing Settings in Prompts
 
-You can override any default by including the setting in your natural language request:
+You can choose a turn budget when starting a new delegate.
 
 **Examples:**
 ```

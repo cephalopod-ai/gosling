@@ -11,19 +11,20 @@ use crate::formats::openai::{
     create_request_with_options, get_usage, response_to_message, OpenAiFormatOptions,
 };
 use crate::formats::openai_responses::{
-    create_responses_request, get_responses_usage, responses_api_to_message, ResponsesApiResponse,
+    create_responses_request, get_responses_usage, incomplete_response_error,
+    responses_api_to_message, ResponsesApiResponse,
 };
 use crate::images::ImageFormat;
 use crate::openai_compatible::{
-    handle_response_openai_compat, handle_status, read_json_response, stream_openai_compat,
-    stream_responses_compat,
+    handle_status, read_json_response, stream_openai_compat, stream_responses_compat,
 };
 use crate::request_log::{start_log, LoggerHandleExt};
 use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::base::{await_stream_start, MessageStream, ProviderDescriptor};
 use crate::model::ModelConfig;
@@ -153,7 +154,7 @@ pub struct OpenAiProvider {
     skip_canonical_filtering: bool,
     preserve_thinking_context: bool,
     #[serde(skip)]
-    n_ctx_cache: Arc<Mutex<HashMap<String, Option<usize>>>>,
+    catalog: RouteCatalog,
 }
 
 /// Builder for [`OpenAiProvider`].
@@ -281,7 +282,7 @@ impl OpenAiProviderBuilder {
             dynamic_models: self.dynamic_models,
             skip_canonical_filtering: self.skip_canonical_filtering,
             preserve_thinking_context: self.preserve_thinking_context,
-            n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
+            catalog: RouteCatalog::default(),
         }
     }
 }
@@ -302,7 +303,7 @@ impl OpenAiProvider {
             dynamic_models: None,
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
-            n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
+            catalog: RouteCatalog::default(),
         }
     }
 
@@ -426,34 +427,155 @@ impl OpenAiProvider {
         }
     }
 
+    fn models_path(&self) -> String {
+        Self::map_base_path(&self.base_path, "models", OPEN_AI_DEFAULT_MODELS_PATH)
+    }
+
     async fn fetch_models_from_api(&self) -> Result<Vec<String>, ProviderError> {
-        let models_path =
-            Self::map_base_path(&self.base_path, "models", OPEN_AI_DEFAULT_MODELS_PATH);
-        let response = self.api_client.request(&models_path).response_get().await?;
+        self.catalog
+            .list(
+                &self.api_client,
+                &self.models_path(),
+                self.canonical_provider_id(),
+            )
+            .await
+    }
+}
 
-        if response.status() == StatusCode::NOT_FOUND {
-            let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::EndpointNotFound(body));
+/// Scoped to one authenticated provider instance, never a provider name shared by accounts.
+#[derive(Debug, Default)]
+pub(crate) struct RouteCatalog {
+    snapshot: Mutex<Option<ContextSnapshot>>,
+    probe: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug)]
+struct ContextSnapshot {
+    expires: Instant,
+    limits: HashMap<String, Option<usize>>,
+    local_alias: Option<usize>,
+}
+
+impl ContextSnapshot {
+    fn from_entries(data: &[serde_json::Value]) -> Self {
+        let limits = data
+            .iter()
+            .filter_map(|entry| {
+                let id = entry.get("id")?.as_str()?;
+                Some((id.to_string(), model_context_limit(entry)))
+            })
+            .collect();
+        // Only the loaded context of a sole local model can stand in for a client alias.
+        let local_alias = match data {
+            [only] => positive_limit(only.pointer("/meta/n_ctx")),
+            _ => None,
+        };
+        Self {
+            expires: Instant::now() + Duration::from_secs(300),
+            limits,
+            local_alias,
         }
+    }
 
-        // Check HTTP status first — non-success responses (auth errors,
-        // rate limits, bad requests, etc.) propagate unchanged. A string
-        // match on the error message would be fragile: a 400 whose body
-        // happens to contain "not valid JSON" must NOT be reclassified
-        // as EndpointNotFound.
+    fn resolve(&self, name: &str) -> Option<usize> {
+        self.limits.get(name).copied().unwrap_or(self.local_alias)
+    }
+}
+
+impl RouteCatalog {
+    fn lookup(&self, model: &str) -> Option<Option<usize>> {
+        let guard = self.snapshot.lock().ok()?;
+        let current = guard
+            .as_ref()
+            .filter(|entry| entry.expires > Instant::now())?;
+        Some(current.resolve(model))
+    }
+
+    pub(crate) fn model_info(&self, provider: &str, name: &str) -> ModelInfo {
+        let mut info = super::base::model_info_for_provider_model(provider, name);
+        if let Some(Some(limit)) = self.lookup(name) {
+            info.context_limit = limit;
+        }
+        info
+    }
+
+    pub(crate) async fn context_limit(
+        &self,
+        client: &ApiClient,
+        path: &str,
+        provider: &str,
+        model: &ModelConfig,
+    ) -> usize {
+        if let Some(limit) = model.explicit_context_limit() {
+            return limit;
+        }
+        let fallback = || model.context_limit_for_provider(provider);
+        if let Some(cached) = self.lookup(&model.model_name) {
+            return cached.unwrap_or_else(fallback);
+        }
+        let _guard = self.probe.lock().await;
+        if let Some(cached) = self.lookup(&model.model_name) {
+            return cached.unwrap_or_else(fallback);
+        }
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), self.fetch(client, path, provider)).await;
+        if !matches!(result, Ok(Ok(_))) {
+            // Back off on a broken endpoint without turning a transient failure into a permanent miss.
+            if let Ok(mut cache) = self.snapshot.lock() {
+                if cache
+                    .as_ref()
+                    .is_none_or(|entry| entry.expires <= Instant::now())
+                {
+                    *cache = Some(ContextSnapshot {
+                        expires: Instant::now() + Duration::from_secs(30),
+                        limits: HashMap::new(),
+                        local_alias: None,
+                    });
+                }
+            }
+        }
+        self.lookup(&model.model_name)
+            .flatten()
+            .unwrap_or_else(fallback)
+    }
+
+    pub(crate) async fn list(
+        &self,
+        client: &ApiClient,
+        path: &str,
+        provider: &str,
+    ) -> Result<Vec<String>, ProviderError> {
+        tokio::time::timeout(Duration::from_secs(15), self.fetch(client, path, provider))
+            .await
+            .map_err(|_| ProviderError::NetworkError("Model discovery timed out".into()))?
+    }
+
+    async fn fetch(
+        &self,
+        client: &ApiClient,
+        path: &str,
+        provider: &str,
+    ) -> Result<Vec<String>, ProviderError> {
+        let base = url::Url::parse(client.host())
+            .map_err(|_| ProviderError::RequestFailed("Invalid model catalog base URL".into()))?;
+        if !base
+            .join(path)
+            .is_ok_and(|target| target.origin() == base.origin())
+        {
+            return Err(ProviderError::RequestFailed(
+                "Model discovery must use the configured provider origin".into(),
+            ));
+        }
+        let response = client.request(path).response_get().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(ProviderError::EndpointNotFound(
+                "Models endpoint not found".into(),
+            ));
+        }
         let response = handle_status(response).await?;
-
-        // Read the body as text first, then parse JSON separately. Using
-        // `response.json()` directly would conflate transport/encoding errors
-        // (e.g. bad gzip from a proxy) with JSON parse failures — both show
-        // up as `is_decode()` in reqwest. By splitting the steps, network/
-        // transport errors propagate as NetworkError while only genuine
-        // JSON parse failures (e.g. an HTML error page) become
-        // EndpointNotFound and trigger the static-list fallback.
-        let body = response.text().await.map_err(|e| {
-            ProviderError::NetworkError(format!("Failed to read response body: {}", e))
-        })?;
-        let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+        // Transport and size failures must not be mistaken for an unsupported models endpoint.
+        let body = crate::http_status::read_bounded_response_body(response).await?;
+        let json: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
             ProviderError::EndpointNotFound(format!("Response body is not valid JSON: {}", e))
         })?;
 
@@ -490,17 +612,13 @@ impl OpenAiProvider {
                 ));
             }
         };
-        if let Ok(mut cache) = self.n_ctx_cache.lock() {
-            for entry in data {
-                if let Some(id) = entry.get("id").and_then(|value| value.as_str()) {
-                    cache.insert(id.to_string(), model_context_limit(entry));
-                }
-            }
+        if let Ok(mut cache) = self.snapshot.lock() {
+            *cache = Some(ContextSnapshot::from_entries(data));
         }
         let mut models: Vec<String> = data
             .iter()
             .filter(|model| {
-                self.canonical_provider_id() != "togetherai"
+                provider != "togetherai"
                     || model
                         .get("type")
                         .and_then(|kind| kind.as_str())
@@ -511,53 +629,24 @@ impl OpenAiProvider {
         models.sort();
         Ok(models)
     }
+}
 
-    /// Read the route's context window when its model catalog exposes one.
-    async fn fetch_n_ctx_from_api(&self, model_name: &str) -> Option<usize> {
-        let models_path =
-            Self::map_base_path(&self.base_path, "models", OPEN_AI_DEFAULT_MODELS_PATH);
-        let response = self
-            .api_client
-            .request(&models_path)
-            .response_get()
-            .await
-            .ok()?;
-        let json = handle_response_openai_compat(response).await.ok()?;
-        parse_n_ctx_from_models(&json, model_name)
-    }
+fn positive_limit(value: Option<&serde_json::Value>) -> Option<usize> {
+    let value = value?.as_u64()?;
+    // The picker transmits integer JSON numbers to JavaScript.
+    (value > 0 && value < 1_u64 << 53).then_some(usize::try_from(value).ok()?)
 }
 
 fn model_context_limit(entry: &serde_json::Value) -> Option<usize> {
-    entry
-        .pointer("/meta/n_ctx")
-        .or_else(|| entry.get("context_length"))
-        .and_then(|value| value.as_u64())
-        .and_then(|value| usize::try_from(value).ok())
-        .filter(|value| *value > 0)
-}
-
-/// A single unmatched local server entry can identify its loaded model by file path.
-fn parse_n_ctx_from_models(json: &serde_json::Value, model_name: &str) -> Option<usize> {
-    let data = json.as_array().or_else(|| json.get("data")?.as_array())?;
-
-    if let Some(entry) = data
-        .iter()
-        .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(model_name))
-    {
-        return model_context_limit(entry);
-    }
-
-    // For single-model servers without --alias, llama.cpp reports the loaded model
-    // file path as id rather than the client's alias, so no entry matches above.
-    // Fall back to the sole entry's n_ctx.
-    match data.as_slice() {
-        [only] => only
-            .pointer("/meta/n_ctx")
-            .and_then(|value| value.as_u64())
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| *value > 0),
-        _ => None,
-    }
+    [
+        "/meta/n_ctx",
+        "/context_length",
+        "/context_window",
+        "/max_context_length",
+        "/max_model_len",
+    ]
+    .iter()
+    .find_map(|path| positive_limit(entry.pointer(path)))
 }
 
 impl ProviderDescriptor for OpenAiProvider {
@@ -619,39 +708,19 @@ impl Provider for OpenAiProvider {
         self.skip_canonical_filtering
     }
 
-    /// Resolve the effective context limit. When the config carries an explicit
-    /// limit (GOSLING_CONTEXT_LIMIT, a session override, or a known/canonical
-    /// value) it is used as-is. Otherwise use the cached catalog or probe
-    /// `/v1/models` for `context_length` or the allocated local `meta.n_ctx`.
-    /// The probe is bounded so a hung endpoint cannot stall the caller.
     async fn get_context_limit(&self, model_config: &ModelConfig) -> Result<usize, ProviderError> {
-        if let Some(limit) = model_config.context_limit {
-            return Ok(limit);
+        if self.dynamic_models == Some(false) {
+            return Ok(model_config.context_limit_for_provider(self.canonical_provider_id()));
         }
-
-        if let Some(cached) = self
-            .n_ctx_cache
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(&model_config.model_name).copied())
-        {
-            return Ok(cached.unwrap_or_else(|| model_config.context_limit()));
-        }
-
-        const N_CTX_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-        let probed = tokio::time::timeout(
-            N_CTX_PROBE_TIMEOUT,
-            self.fetch_n_ctx_from_api(&model_config.model_name),
-        )
-        .await
-        .ok()
-        .flatten();
-
-        if let Ok(mut cache) = self.n_ctx_cache.lock() {
-            cache.insert(model_config.model_name.clone(), probed);
-        }
-
-        Ok(probed.unwrap_or_else(|| model_config.context_limit()))
+        Ok(self
+            .catalog
+            .context_limit(
+                &self.api_client,
+                &self.models_path(),
+                self.canonical_provider_id(),
+                model_config,
+            )
+            .await)
     }
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
@@ -676,25 +745,10 @@ impl Provider for OpenAiProvider {
         self.fetch_models_from_api().await
     }
 
-    async fn fetch_supported_model_info(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        let models = self.fetch_supported_models().await?;
-        let cache = self.n_ctx_cache.lock().ok();
-        Ok(models
-            .iter()
-            .map(|name| {
-                let mut info =
-                    super::base::model_info_for_provider_model(self.canonical_provider_id(), name);
-                if let Some(limit) = cache
-                    .as_ref()
-                    .and_then(|cache| cache.get(name))
-                    .copied()
-                    .flatten()
-                {
-                    info.context_limit = limit;
-                }
-                info
-            })
-            .collect())
+    async fn fetch_model_info(&self, model_name: &str) -> Result<ModelInfo, ProviderError> {
+        Ok(self
+            .catalog
+            .model_info(self.canonical_provider_id(), model_name))
     }
 
     async fn stream(
@@ -751,6 +805,9 @@ impl Provider for OpenAiProvider {
                         let _ = log.error(e);
                     })?;
                 let json = read_json_response(response).await?;
+                if json["status"] == "incomplete" {
+                    return Err(incomplete_response_error(&json, false));
+                }
 
                 let responses_api_response: ResponsesApiResponse =
                     serde_json::from_value(json.clone()).map_err(|e| {
@@ -994,7 +1051,7 @@ mod tests {
             dynamic_models: None,
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
-            n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
+            catalog: RouteCatalog::default(),
         }
     }
 
@@ -1306,7 +1363,10 @@ mod tests {
                 { "id": "/models/qwen3.gguf", "meta": { "n_ctx": 32768 } }
             ]
         });
-        assert_eq!(parse_n_ctx_from_models(&body, "qwen3"), Some(32768));
+        assert_eq!(
+            ContextSnapshot::from_entries(body["data"].as_array().unwrap()).resolve("qwen3"),
+            Some(32768)
+        );
     }
 
     #[test]
@@ -1317,7 +1377,10 @@ mod tests {
                 { "id": "model-b", "meta": { "n_ctx": 8192 } }
             ]
         });
-        assert_eq!(parse_n_ctx_from_models(&body, "model-c"), None);
+        assert_eq!(
+            ContextSnapshot::from_entries(body["data"].as_array().unwrap()).resolve("model-c"),
+            None
+        );
     }
 
     #[test]
@@ -1372,7 +1435,7 @@ mod tests {
             dynamic_models: Some(true),
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
-            n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
+            catalog: RouteCatalog::default(),
         }
     }
 

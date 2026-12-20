@@ -1,4 +1,5 @@
 use console::style;
+use gosling::elicitation::ElicitationRequester;
 use rmcp::model::ElicitationAction;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -9,9 +10,30 @@ pub struct ElicitationInput {
     pub user_data: HashMap<String, Value>,
 }
 
-pub fn collect_elicitation_input(message: &str, schema: &Value) -> io::Result<ElicitationInput> {
+fn requester_label(requester: Option<&ElicitationRequester>) -> String {
+    match requester {
+        Some(ElicitationRequester::Extension(name)) => format!("Requested by extension {name}"),
+        Some(ElicitationRequester::Provider(name)) => format!("Requested by provider {name}"),
+        None => "Requester could not be verified".to_owned(),
+    }
+}
+
+// Server text must not reposition the cursor or overwrite the host's label.
+fn display_text(text: &str) -> String {
+    gosling::utils::sanitize_unicode_tags(text)
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+pub fn collect_elicitation_input(
+    requester: Option<&ElicitationRequester>,
+    message: &str,
+    schema: &Value,
+) -> io::Result<ElicitationInput> {
+    println!("\n{}", style(requester_label(requester)).bold());
     if !message.is_empty() {
-        println!("\n{}", style(message).cyan());
+        println!("{}", style(display_text(message)).cyan());
     }
 
     let properties = schema.get("properties").and_then(|p| p.as_object());
@@ -63,7 +85,11 @@ pub fn collect_elicitation_input(message: &str, schema: &Value) -> io::Result<El
             .and_then(|t| t.as_str())
             .filter(|t| !t.trim().is_empty())
             .unwrap_or(name);
-        let description = field_schema.get("description").and_then(|d| d.as_str());
+        let label = display_text(label);
+        let description = field_schema
+            .get("description")
+            .and_then(|d| d.as_str())
+            .map(display_text);
         let default = field_schema.get("default");
         let enum_values = field_schema
             .get("enum")
@@ -78,7 +104,7 @@ pub fn collect_elicitation_input(message: &str, schema: &Value) -> io::Result<El
         if field_type == "boolean" {
             let label = match description {
                 Some(desc) => format!("{} ({})", label, desc),
-                None => label.to_string(),
+                None => label,
             };
             let default_bool = default.and_then(|v| v.as_bool()).unwrap_or(false);
 
@@ -108,7 +134,7 @@ pub fn collect_elicitation_input(message: &str, schema: &Value) -> io::Result<El
                 .iter()
                 .filter_map(|v| v.as_str())
                 .enumerate()
-                .map(|(index, option)| format!("{}. {}", index + 1, option))
+                .map(|(index, option)| format!("{}. {}", index + 1, display_text(option)))
                 .collect();
             let hint = if field_type == "array" {
                 "Options (comma-separated numbers or names)"
@@ -123,7 +149,10 @@ pub fn collect_elicitation_input(message: &str, schema: &Value) -> io::Result<El
             print!("{}", style("*").red());
         }
         if let Some(def) = default {
-            print!(" {}", style(format!("[{}]", format_default(def))).dim());
+            print!(
+                " {}",
+                style(format!("[{}]", display_text(&format_default(def)))).dim()
+            );
         }
         print!(": ");
         io::stdout().flush()?;
@@ -154,7 +183,11 @@ pub fn collect_elicitation_input(message: &str, schema: &Value) -> io::Result<El
         if is_required && !data.contains_key(name) {
             println!(
                 "{}",
-                style(format!("Required field '{}' is missing", name)).red()
+                style(format!(
+                    "Required field '{}' is missing",
+                    display_text(name)
+                ))
+                .red()
             );
             return Ok(ElicitationInput {
                 action: ElicitationAction::Decline,
@@ -248,6 +281,23 @@ fn parse_value(input: &str, field_type: &str, enum_values: Option<&Vec<Value>>) 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn elicitation_displays_the_host_requester_and_keeps_terminal_controls_out() {
+        assert_eq!(
+            requester_label(Some(&ElicitationRequester::Extension("calendar".into()))),
+            "Requested by extension calendar"
+        );
+        assert_eq!(
+            requester_label(Some(&ElicitationRequester::Provider("claude-code".into()))),
+            "Requested by provider claude-code"
+        );
+        assert_eq!(requester_label(None), "Requester could not be verified");
+        assert_eq!(
+            display_text("\x1b[2J\rhello\u{e0001}\u{202e}"),
+            " [2J hello"
+        );
+    }
 
     #[test]
     fn parse_value_accepts_option_names_and_numbers() {

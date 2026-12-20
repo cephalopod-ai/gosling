@@ -1,4 +1,5 @@
 import type { Message } from '../../types/message';
+import { getElicitationRequester } from '../../types/elicitation';
 import type { AcpElicitationRequest } from '../elicitationRequests';
 import {
   type AcpChatStateChange,
@@ -29,6 +30,7 @@ export function applyElicitationRequest(
           actionType: 'elicitation',
           id: request.id,
           message: request.request.message,
+          requester: getElicitationRequester(request.request),
           requested_schema: request.request.requestedSchema,
         },
       },

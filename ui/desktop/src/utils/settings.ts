@@ -96,6 +96,7 @@ export interface Settings {
   useSystemTheme: boolean;
   language: LanguageSetting;
   responseStyle: string;
+  expandThinking: boolean;
   showPricing: boolean;
   seenAnnouncementIds: string[];
   recentModels: RecentModel[];
@@ -122,6 +123,7 @@ export const settingKeys = [
   'useSystemTheme',
   'language',
   'responseStyle',
+  'expandThinking',
   'showPricing',
   'seenAnnouncementIds',
   'recentModels',
@@ -174,6 +176,7 @@ export const defaultSettings: Settings = {
   useSystemTheme: true,
   language: 'system',
   responseStyle: 'concise',
+  expandThinking: false,
   showPricing: true,
   seenAnnouncementIds: [],
   recentModels: [],
@@ -334,6 +337,7 @@ export function isSettingValue<K extends SettingKey>(key: K, value: unknown): va
     case 'enableNotifications':
     case 'spellcheckEnabled':
     case 'useSystemTheme':
+    case 'expandThinking':
     case 'showPricing':
       return typeof value === 'boolean';
     case 'archiveFolder':
@@ -400,6 +404,7 @@ export function setSettingValue<K extends SettingKey>(
     case 'useSystemTheme':
     case 'language':
     case 'responseStyle':
+    case 'expandThinking':
     case 'showPricing':
     case 'seenAnnouncementIds':
     case 'recentModels':

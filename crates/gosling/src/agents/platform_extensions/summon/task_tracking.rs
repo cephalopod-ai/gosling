@@ -5,6 +5,7 @@
 use super::*;
 
 pub struct BackgroundTask {
+    pub parent_id: String,
     pub id: String,
     pub description: String,
     pub started_at: Instant,
@@ -26,6 +27,7 @@ impl Drop for BackgroundTask {
 }
 
 pub struct CompletedTask {
+    pub parent_id: String,
     pub id: String,
     pub description: String,
     pub result: Result<String, String>,
@@ -154,11 +156,18 @@ impl SummonClient {
 
     pub(super) async fn handle_load_task_result(
         &self,
+        session_id: &str,
         task_id: &str,
         cancel: bool,
         peek: bool,
     ) -> Result<TaskLoadResult, String> {
         let mut completed = self.completed_tasks.lock().await;
+        if completed
+            .get(task_id)
+            .is_some_and(|task| task.parent_id != session_id)
+        {
+            return Err(format!("Task '{task_id}' not found."));
+        }
 
         let completed_entry = if peek {
             completed.get(task_id).map(|task| {
@@ -218,7 +227,10 @@ impl SummonClient {
         drop(completed);
 
         let mut running = self.background_tasks.lock().await;
-        if running.contains_key(task_id) {
+        if running
+            .get(task_id)
+            .is_some_and(|task| task.parent_id == session_id)
+        {
             if peek {
                 let task = running.get(task_id).unwrap();
                 let elapsed = task.started_at.elapsed();
@@ -364,21 +376,19 @@ impl SummonClient {
     }
 
     pub(super) async fn cleanup_completed_tasks(&self) {
-        let finished: Vec<(String, BackgroundTask)> = {
-            let mut tasks = self.background_tasks.lock().await;
-            let ids: Vec<String> = tasks
-                .iter()
-                .filter(|(_, t)| t.handle.is_finished())
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.into_iter()
-                .filter_map(|id| tasks.remove(&id).map(|t| (id, t)))
-                .collect()
-        };
-
+        // Follow-ups reuse the task ID. Keep collection atomic so a resume
+        // cannot see an empty registry and then receive the previous result.
+        let mut tasks = self.background_tasks.lock().await;
         let mut completed = self.completed_tasks.lock().await;
-
-        for (id, mut task) in finished {
+        let finished: Vec<_> = tasks
+            .iter()
+            .filter(|(_, task)| task.handle.is_finished())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            let mut task = tasks
+                .remove(&id)
+                .expect("finished task is still registered");
             let duration = task.started_at.elapsed();
             let turns_taken = task.turns.load(Ordering::Relaxed);
 
@@ -400,6 +410,7 @@ impl SummonClient {
             completed.insert(
                 id.clone(),
                 CompletedTask {
+                    parent_id: std::mem::take(&mut task.parent_id),
                     id,
                     description: std::mem::take(&mut task.description),
                     result,

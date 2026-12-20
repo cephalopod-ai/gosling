@@ -925,6 +925,7 @@ mod tests {
             },
             ModelConfig {
                 model_name: model_name.to_string(),
+                inferred_context_limit: None,
                 context_limit: None,
                 temperature: None,
                 max_tokens: None,

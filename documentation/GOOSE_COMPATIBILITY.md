@@ -6,7 +6,9 @@ This exists because gosling was rebranded from Goose while the broader extension
 
 Compatibility is handled by a deterministic normalization step:
 
-- Extension discovery prefers `/servers.json`, then falls back to `https://goose-docs.ai/servers.json`.
+- Extension discovery prefers `/servers.json`, then falls back to `https://goose-docs.ai/servers.json`. If both catalogs are unavailable or empty, the site displays metadata from the first 30 latest-version listings in the [official MCP Registry](https://registry.modelcontextprotocol.io/docs).
+- The site accepts an individual [server.json](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json), a wrapped server record or a Registry results page at either catalog URL. It retains the actual catalog source. Registry records have no install link, command, endorsement or built-in status.
+- Desktop also supports explicit Registry search and local file or pasted JSON import. [Using Extensions](docs/getting-started/using-extensions.md#import-an-mcp-server) lists supported transports and the review steps. These imports are independent of the legacy Goose converter.
 - Skills discovery prefers `/skills-manifest.json`, then falls back to `https://goose-docs.ai/skills-manifest.json`.
 - Goose install schemes and commands are rewritten to gosling equivalents.
 - Source links and provenance are preserved with `sourceCatalog`, `sourceCatalogUrl`, and `compatibilityNote`.

@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { Button } from '../../../ui/button';
 import {
   Dialog,
@@ -8,7 +8,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../../ui/dialog';
-import { ExtensionFormData, nameToKey } from '../utils';
+import { createExtensionConfig, editedCredentials, ExtensionFormData, nameToKey } from '../utils';
+import { connectionTestMessage, connectionTestMessages } from '../connectionTest';
+import {
+  extensionConfigToGoslingExtension,
+  testExtensionConnection,
+} from '../../../../acp/extensions';
 import EnvVarsSection from './EnvVarsSection';
 import HeadersSection from './HeadersSection';
 import ExtensionConfigFields from './ExtensionConfigFields';
@@ -81,6 +86,8 @@ export default function ExtensionModal({
   const [formData, setFormData] = useState<ExtensionFormData>(initialData);
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState('');
   const [saveError, setSaveError] = useState('');
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
@@ -88,6 +95,12 @@ export default function ExtensionModal({
   const [pendingEnvVar, setPendingEnvVar] = useState<{ key: string; value: string } | null>(null);
   const [hasPendingHeaders, setHasPendingHeaders] = useState(false);
   const [pendingHeader, setPendingHeader] = useState<{ key: string; value: string } | null>(null);
+  const busy = saving || testing;
+  const canTest = formData.type === 'stdio' || formData.type === 'streamable_http';
+
+  useEffect(() => {
+    setTestResult('');
+  }, [formData, pendingHeader, pendingEnvVar, hasPendingEnvVars, hasPendingHeaders]);
 
   // Function to check if form has been modified
   const hasFormChanges = (): boolean => {
@@ -134,7 +147,7 @@ export default function ExtensionModal({
 
   // Handle backdrop close with confirmation if needed
   const handleClose = () => {
-    if (saving) return;
+    if (busy) return;
     if (hasFormChanges()) {
       setShowCloseConfirmation(true);
     } else {
@@ -325,10 +338,12 @@ export default function ExtensionModal({
     );
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (action: 'save' | 'test') => {
     setSubmitAttempted(true);
-    if (saving || !isFormValid()) return;
-    setSaving(true);
+    if (busy || !isFormValid()) return;
+    setSaving(action === 'save');
+    setTesting(action === 'test');
+    setTestResult('');
     setSaveError('');
     try {
       const envVars = getFinalEnvVars();
@@ -383,19 +398,35 @@ export default function ExtensionModal({
         );
         return;
       }
-      await onSubmit({
+      const draft = {
         ...formData,
         envVars,
         headers,
         timeout: Number(formData.timeout),
-      });
+      };
+      if (action === 'test') {
+        const extension = extensionConfigToGoslingExtension(createExtensionConfig(draft));
+        if (!extension || extension.type !== 'mcp') return;
+        const result = await testExtensionConnection(
+          { type: 'config', extension },
+          editedCredentials(draft)
+        );
+        setTestResult(connectionTestMessage(intl, result));
+        return;
+      }
+      await onSubmit(draft);
       onClose();
     } catch {
+      if (action === 'test') {
+        setSaveError(intl.formatMessage(connectionTestMessages.unavailable));
+        return;
+      }
       setSaveError(
         'Could not finish saving. Check the name, destination and credential fields. When renaming, use an unused name and re-enter saved credentials.'
       );
     } finally {
       setSaving(false);
+      setTesting(false);
     }
   };
 
@@ -423,7 +454,7 @@ export default function ExtensionModal({
               <p className="text-text-primary">{intl.formatMessage(i18n.deleteDescription)}</p>
             </div>
           ) : (
-            <div className="py-4 space-y-6">
+            <fieldset disabled={busy} className="min-w-0 py-4 space-y-6">
               {formData.installation_notes && (
                 <div className="bg-background-secondary border border-border-primary rounded-lg p-4">
                   <div className="flex items-start gap-2">
@@ -506,9 +537,33 @@ export default function ExtensionModal({
                   </div>
                 </>
               )}
-            </div>
+            </fieldset>
           )}
 
+          {!showDeleteConfirmation && canTest && (
+            <div className="space-y-2 text-sm text-text-secondary">
+              <div className="flex items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy || !isFormValid()}
+                  onClick={() => void handleSubmit('test')}
+                >
+                  {intl.formatMessage(
+                    testing ? connectionTestMessages.testing : connectionTestMessages.test
+                  )}
+                </Button>
+                <span>
+                  {intl.formatMessage(
+                    formData.type === 'stdio'
+                      ? connectionTestMessages.commandNotice
+                      : connectionTestMessages.httpNotice
+                  )}
+                </span>
+              </div>
+              {testResult && <p role="status">{testResult}</p>}
+            </div>
+          )}
           {saveError && (
             <p role="alert" className="text-sm text-red-600">
               {saveError}
@@ -538,6 +593,7 @@ export default function ExtensionModal({
                 {modalType === 'edit' && onDelete && (
                   <Button
                     onClick={() => setShowDeleteConfirmation(true)}
+                    disabled={busy}
                     variant="outline"
                     className="text-red-500 hover:text-red-600"
                   >
@@ -550,8 +606,8 @@ export default function ExtensionModal({
                 </Button>
                 <Button
                   data-testid="extension-submit-btn"
-                  onClick={handleSubmit}
-                  disabled={saving || !isFormValid()}
+                  onClick={() => void handleSubmit('save')}
+                  disabled={busy || !isFormValid()}
                 >
                   {submitLabel}
                 </Button>

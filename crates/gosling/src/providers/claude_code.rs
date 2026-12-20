@@ -1667,7 +1667,7 @@ impl Provider for ClaudeCodeProvider {
                                     if tool_name == ASK_USER_QUESTION_TOOL {
                                         let questions = parse_ask_user_questions(&input);
                                         let pending = ActionRequiredManager::global()
-                                            .open_pending(session_id.clone());
+                                            .open_pending(session_id.clone(), Some(crate::elicitation::ElicitationRequester::Provider(CLAUDE_CODE_PROVIDER_NAME.into())));
                                         // Registered so a cancelled stream's cleanup
                                         // above still sends the CLI a deny for this
                                         // request instead of leaving it blocked.

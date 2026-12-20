@@ -79,11 +79,8 @@ impl ProviderEntry {
         (self.inventory_configured)()
     }
 
-    /// Apply provider-specific normalization to a model config: materialize
-    /// global defaults and backfill `context_limit` from the provider's known
-    /// models when the canonical registry didn't already resolve one. Used by
-    /// the agent/session layer to resolve effective limits (e.g. for custom
-    /// providers that declare explicit context limits in their config).
+    /// Preserve custom per-model limits and fill missing automatic limits
+    /// from provider metadata when catalog resolution has no entry.
     pub fn normalize_model_config(&self, mut model: ModelConfig) -> Result<ModelConfig> {
         // Resolve canonical limits against the catalog id (e.g. "cortecs") rather
         // than the user-facing provider name ("custom_cortecs"), so provider-native
@@ -95,12 +92,8 @@ impl ProviderEntry {
             .unwrap_or(&self.metadata.name);
         model = crate::model_config::materialize_model_config(canonical_name, model)?;
 
-        // The incoming config may have been materialized earlier under the
-        // provider name, where an inferable model (e.g. `codestral`) resolves to
-        // a first-party catalog entry and `with_canonical_limits` only fills
-        // `None` fields — so the catalog id above can't replace those inferred
-        // limits. Reconcile them to the catalog entry's values where they still
-        // match the inferred ones (preserving explicit user overrides).
+        // A first-party match inferred under a custom name may still supply
+        // output limits and reasoning flags from the wrong provider.
         if let Some(catalog_id) = self.canonical_provider_id.as_deref() {
             if catalog_id != self.metadata.name {
                 model = model.reconcile_canonical_limits(&self.metadata.name, catalog_id);
@@ -113,8 +106,13 @@ impl ProviderEntry {
             .iter()
             .find(|m| m.name.eq_ignore_ascii_case(&model.model_name))
         {
-            if model.context_limit.is_none() && info.context_limit > 0 {
-                model.context_limit = Some(info.context_limit);
+            if info.context_limit > 0 && model.explicit_context_limit().is_none() {
+                if self.provider_type == ProviderType::Custom {
+                    model = model.with_context_limit(Some(info.context_limit));
+                } else if model.context_limit.is_none() {
+                    model.context_limit = Some(info.context_limit);
+                    model.inferred_context_limit = model.context_limit;
+                }
             }
             if model.reasoning.is_none() && info.reasoning {
                 model.reasoning = Some(true);

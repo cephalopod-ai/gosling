@@ -374,9 +374,14 @@ After sending your first message, gosling Desktop and gosling CLI display token 
 
 ## Model Context Limit Overrides
 
-Context limits are discovered from provider model metadata where available, with
-bundled model information and a 128,000-token fallback when no limit is known.
-You can override the limit in Desktop or through configuration:
+For OpenAI-compatible providers, Gosling reads the selected model’s context window
+from the configured models endpoint, typically `/v1/models`. A gateway can serve
+the same model with a different limit for each deployment. Gosling uses the active
+provider’s limit for the context meter and automatic compaction. If the endpoint
+omits it, Gosling checks [public model metadata](/docs/guides/environment-variables#public-model-metadata)
+and bundled defaults before falling back to 128,000 tokens.
+
+You can override the limit in Desktop or through configuration.
 
 | Model | Description | Best For | Setting |
 |-------|-------------|----------|---------|
@@ -403,9 +408,14 @@ gosling resolves context limits with the following precedence (highest to lowest
 4. Provider metadata or model-specific defaults
 5. Global default (128,000 tokens)
 
-A session saves the limit it resolved. When you resume a session from the CLI with
-`GOSLING_CONTEXT_LIMIT` set, that value replaces the saved one; without it, the session keeps the
-limit it was last run with.
+The automatic value shown in Desktop can change after a provider refresh or
+account switch. Explicit overrides persist with the session. For compatibility,
+older sessions without a record of how the limit was chosen keep their saved limit.
+When resuming from the CLI, `GOSLING_CONTEXT_LIMIT` can replace that value.
+
+When editing a custom provider JSON file, set a model’s `context_limit` to `0`
+for automatic discovery. A positive value in that file pins the deployment limit
+unless you provide an explicit session or default override.
 
 Host-enforced planning uses this same active-session limit. The CLI treats
 `GOSLING_PLANNER_CONTEXT_LIMIT` only as a legacy compatibility assertion: if set, it must be at

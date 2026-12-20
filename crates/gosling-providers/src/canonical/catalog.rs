@@ -957,7 +957,7 @@ pub fn get_provider_template(provider_id: &str) -> Option<ProviderTemplate> {
 
     let api_url = metadata.api.as_ref()?.clone();
 
-    let models: Vec<ModelTemplate> = CanonicalModelRegistry::bundled()
+    let models: Vec<ModelTemplate> = CanonicalModelRegistry::current()
         .ok()
         .map(|registry| {
             registry
@@ -978,7 +978,8 @@ pub fn get_provider_template(provider_id: &str) -> Option<ProviderTemplate> {
                         capabilities: ModelCapabilities {
                             tool_call: model.tool_call,
                             reasoning: model.reasoning.unwrap_or(false),
-                            attachment: model.attachment.unwrap_or(false),
+                            attachment: model.attachment.unwrap_or(false)
+                                || model.modalities.input.contains(&super::Modality::Image),
                             temperature: model.temperature.unwrap_or(false),
                         },
                         deprecated: false, // Canonical models don't have deprecated flag

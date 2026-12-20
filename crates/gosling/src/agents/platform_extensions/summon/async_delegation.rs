@@ -22,14 +22,23 @@ impl SummonClient {
 
         let description = safe_truncate(&Self::get_task_description(&params), TASK_LABEL_BUDGET);
 
+        let task_token = CancellationToken::new();
         let PreparedDelegate {
+            slot,
+            lease,
             spec,
             task_config,
             subagent_mode,
             agent_config,
             subagent_session,
         } = self
-            .prepare_delegate(session_id, &params, &session, description.clone())
+            .prepare_delegate(
+                session_id,
+                &params,
+                &session,
+                description.clone(),
+                &task_token,
+            )
             .await?;
         let authority_summary = delegate_authority_summary(&task_config.extensions);
 
@@ -46,7 +55,6 @@ impl SummonClient {
             last_activity_clone.store(current_epoch_millis(), Ordering::Relaxed);
         });
 
-        let task_token = CancellationToken::new();
         let task_token_clone = task_token.clone();
 
         let notification_buffer = Arc::new(Mutex::new(Vec::new()));
@@ -64,6 +72,8 @@ impl SummonClient {
             // Keep admission occupied until cancellation actually drops the child future.
             let _task_slot = task_slot_guard;
             run_subagent_task(SubagentRunParams {
+                slot,
+                lease,
                 config: agent_config,
                 task: SubagentTask {
                     instructions: spec.instructions.clone(),
@@ -81,6 +91,7 @@ impl SummonClient {
         }));
 
         let task = BackgroundTask {
+            parent_id: session_id.to_string(),
             id: task_id.clone(),
             description: description.clone(),
             started_at: Instant::now(),
@@ -97,7 +108,7 @@ impl SummonClient {
         let content = vec![Content::text(format!(
             "Task {} started in background: \"{}\"\n\
              Resolved delegate authority: extensions = {}.{}\n\
-             Continue with other work. When you need the result, use load(source: \"{}\").",
+             Continue with other work. When you need the result, use load(source: \"{}\").\n\n[resume_id: {task_id}]",
             task_id,
             description,
             authority_summary,
