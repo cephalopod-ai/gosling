@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, type RenderOptions, screen, fireEvent } from '@testing-library/react';
+import { act, render, type RenderOptions, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AlertBox } from '../AlertBox';
 import { Alert, AlertType } from '../types';
@@ -41,9 +41,8 @@ describe('AlertBox', () => {
       />
     );
     await screen.findByText('Reduce by (% of threshold) 15%');
-    const buttons = screen.getAllByRole('button');
-    fireEvent.click(buttons[1]);
-    const input = screen.getByRole('spinbutton');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit auto-compaction reduction' }));
+    const input = screen.getByRole('spinbutton', { name: 'Reduce by (% of threshold)' });
     expect(input).toHaveAttribute('max', '99');
     fireEvent.change(input, { target: { value: '99' } });
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -108,6 +107,78 @@ describe('AlertBox', () => {
   });
 
   describe('Progress Alert', () => {
+    const progressAlert: Alert = {
+      type: AlertType.Info,
+      message: 'Context',
+      progress: { current: 80, total: 100 },
+    };
+
+    it.each(['{Enter}', ' '])(
+      'saves once from the keyboard with %s and returns focus',
+      async (key) => {
+        const user = userEvent.setup();
+        renderWithIntl(<AlertBox alert={progressAlert} />);
+        await user.click(screen.getByRole('button', { name: 'Edit auto-compaction threshold' }));
+        const input = screen.getByRole('spinbutton', { name: 'Auto compact at' });
+        expect(input).toHaveFocus();
+        await user.clear(input);
+        await user.type(input, '74');
+        await user.tab();
+        expect(
+          screen.getByRole('button', { name: 'Save auto-compaction threshold' })
+        ).toHaveFocus();
+        await user.keyboard(key);
+        expect(configMocks.upsert).toHaveBeenCalledExactlyOnceWith(
+          'GOSLING_AUTO_COMPACT_THRESHOLD',
+          0.74,
+          false
+        );
+        expect(await screen.findByText('Auto compact at 74%')).toBeVisible();
+        expect(
+          screen.getByRole('button', { name: 'Edit auto-compaction threshold' })
+        ).toHaveFocus();
+      }
+    );
+
+    it.each(['untouched', 'edited', 'saved'])(
+      'applies a late read only to an untouched field (%s)',
+      async (state) => {
+        const user = userEvent.setup();
+        let resolveRead!: (value: number) => void;
+        configMocks.read.mockReturnValueOnce(
+          new Promise<number>((resolve) => {
+            resolveRead = resolve;
+          })
+        );
+        renderWithIntl(<AlertBox alert={progressAlert} />);
+        await user.click(screen.getByRole('button', { name: 'Edit auto-compaction threshold' }));
+        const input = screen.getByRole('spinbutton');
+        if (state !== 'untouched') {
+          await user.clear(input);
+          await user.type(input, '70');
+        }
+        if (state === 'saved') {
+          await user.click(screen.getByRole('button', { name: 'Save auto-compaction threshold' }));
+          expect(await screen.findByText('Auto compact at 70%')).toBeVisible();
+        }
+        await act(async () => resolveRead(0.5));
+        if (state === 'saved') {
+          expect(screen.getByText('Auto compact at 70%')).toBeVisible();
+          expect(screen.getByText('Target: 70% → 60%')).toBeVisible();
+        } else {
+          expect(input).toHaveValue(state === 'untouched' ? 50 : 70);
+          expect(configMocks.upsert).not.toHaveBeenCalled();
+        }
+      }
+    );
+
+    it('shows no compaction target while the threshold is disabled', async () => {
+      configMocks.read.mockResolvedValue(0);
+      renderWithIntl(<AlertBox alert={progressAlert} />);
+      expect(await screen.findByText('Auto-compaction disabled')).toBeVisible();
+      expect(screen.queryByText(/Target:/)).toBeNull();
+    });
+
     it('should render auto-compact threshold when progress is provided', async () => {
       const alert: Alert = {
         type: AlertType.Info,

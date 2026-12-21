@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "Kurangi sebesar (% dari ambang batas)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "Pemadatan otomatis dinonaktifkan"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Edit pengurangan pemadatan otomatis"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Edit ambang batas pemadatan otomatis"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Pemadatan penuh"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Simpan pengurangan pemadatan otomatis"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Simpan ambang batas pemadatan otomatis"
   }
 }

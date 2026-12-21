@@ -49,6 +49,14 @@ export default function BottomMenuAlertPopover({
     restoringFocus.current = false;
   };
 
+  const dismissOnEscape = (event: React.KeyboardEvent) => {
+    if (event.key !== 'Escape' || !isOpen) return;
+    event.stopPropagation();
+    setIsOpen(false);
+    setIsHovered(false);
+    restoreFocus();
+  };
+
   const hideOnBlur = (event: React.FocusEvent) => {
     const next = event.relatedTarget;
     if (
@@ -230,6 +238,9 @@ export default function BottomMenuAlertPopover({
   if (!shouldShowIndicator && !children) {
     return null;
   }
+  if (!dialogAction && alerts.length === 0) {
+    return <>{children}</>;
+  }
 
   // Determine the icon and styling based on the alerts (use current alerts if available, or default to info)
   const hasError = alerts.some((alert) => alert.type === AlertType.Error);
@@ -249,7 +260,7 @@ export default function BottomMenuAlertPopover({
           aria-label={dialogAction?.label}
           aria-describedby={dialogAction?.descriptionId}
           aria-haspopup={dialogAction ? 'dialog' : undefined}
-          className="cursor-pointer flex items-center gap-1.5 min-h-5 rounded hover:bg-background-secondary px-1"
+          className="cursor-pointer flex items-center gap-1.5 min-h-6 min-w-6 rounded hover:bg-background-secondary px-1"
           onClick={() => {
             if (dialogAction) {
               setIsOpen(false);
@@ -259,6 +270,7 @@ export default function BottomMenuAlertPopover({
               setIsOpen(true);
             }
           }}
+          onKeyDown={dismissOnEscape}
           onFocus={dialogAction ? showAlerts : undefined}
           onBlur={hideOnBlur}
           onMouseEnter={showAlerts}
@@ -279,6 +291,7 @@ export default function BottomMenuAlertPopover({
       {isOpen && (
         <div
           ref={popoverRef}
+          onKeyDown={dismissOnEscape}
           onFocus={showAlerts}
           onBlur={hideOnBlur}
           className="fixed w-[275px] p-0 rounded-lg overflow-hidden bg-app border z-50 shadow-lg pointer-events-auto text-left"

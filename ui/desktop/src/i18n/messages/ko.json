@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "감소율(임계값 대비 %)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "자동 압축 꺼짐"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "자동 압축 감소율 편집"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "자동 압축 임계값 편집"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "전체 압축"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "자동 압축 감소율 저장"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "자동 압축 임계값 저장"
   }
 }

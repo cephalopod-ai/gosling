@@ -27,13 +27,15 @@ vi.mock('./bottom_menu/ContextWindowIndicator', () => ({
     sessionId,
     alerts,
     totalTokens,
+    narrow,
   }: {
     sessionId: string | null;
     alerts: Alert[];
     totalTokens: number;
+    narrow: boolean;
   }) => (
     <div>
-      <span data-testid="context-usage" data-session={sessionId}>
+      <span data-testid="context-usage" data-session={sessionId} data-narrow={narrow}>
         {totalTokens}
       </span>
       {alerts.some((alert) => alert.showCompactButton) && <button>Compact now</button>}
@@ -75,6 +77,7 @@ vi.mock('../hooks/useAudioRecorder', () => ({
 
 describe('ChatInput attach button', () => {
   const electron = window.electron;
+  let resizeBar: (width: number) => void;
   afterEach(() => {
     window.electron = electron;
     vi.unstubAllGlobals();
@@ -84,6 +87,9 @@ describe('ChatInput attach button', () => {
     vi.stubGlobal(
       'ResizeObserver',
       class {
+        constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+          resizeBar = (width) => callback([{ contentRect: { width } }]);
+        }
         observe() {}
         unobserve() {}
         disconnect() {}
@@ -259,6 +265,31 @@ describe('ChatInput attach button', () => {
     await act(async () => rerender(inputFor('muse-code')));
     expect(screen.queryByRole('button', { name: 'Compact now' })).not.toBeInTheDocument();
     expect(screen.getByTestId('context-usage')).toHaveTextContent('9000');
+  });
+
+  it('keeps the saved-chat inspector mounted below the narrow toolbar breakpoint', async () => {
+    render(
+      <TooltipProvider>
+        <ChatInput
+          sessionId="saved"
+          handleSubmit={vi.fn()}
+          chatState={ChatState.Idle}
+          setView={vi.fn()}
+        />
+      </TooltipProvider>,
+      { wrapper: IntlTestWrapper }
+    );
+    const meter = screen.getByTestId('context-usage');
+    await act(async () => resizeBar(479));
+    expect(screen.getByTestId('context-usage')).toBe(meter);
+    expect(meter).toHaveAttribute('data-narrow', 'true');
+    expect(meter).toHaveAttribute('data-session', 'saved');
+    expect(screen.queryByRole('button', { name: 'Attach file' })).toBeNull();
+    await act(async () => resizeBar(480));
+    expect(screen.getByRole('button', { name: 'Attach file' })).toBeVisible();
+    expect(meter).toHaveAttribute('data-narrow', 'true');
+    await act(async () => resizeBar(768));
+    expect(meter).toHaveAttribute('data-narrow', 'false');
   });
 
   it('keeps mounted composers distinct and exposes the selector only for the active one', async () => {

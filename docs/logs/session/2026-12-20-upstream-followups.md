@@ -137,3 +137,79 @@ libraries. The table covers 190 distinct targeted tests and additional checks.
 No full suite, live provider calls, cross-platform builds, signed installer or
 reinstallation. The preview exercised browser components independently of
 Electron. Runtime changes are in source and the installed app is unchanged.
+
+## Context inspection audit and repairs
+
+On 2026-12-20 the audit started with a clean `main` at `e7ac38a6c` on macOS arm64.
+The scope was the latest saved-chat feature and the provider handoff, composer
+and compaction controls it touches. The other evaluation topics above were
+outside this pass. The first pass recorded source findings and 105 passing
+Desktop tests before comparing detailed session logs. The documentation index
+already contained historical summaries. An independent source review checked
+the findings and the patch.
+
+### User actions and boundaries
+
+| Action | Expected effect and feedback |
+| --- | --- |
+| Hover over or focus the meter | Show supported compaction settings. Reading preferences does not inspect a chat or start compaction. |
+| Open or refresh a saved chat's report | One ACP aggregate read per action. The dialog shows loading, then counts or a generic error with retry. Closing or switching chats invalidates the pending result. |
+| Edit a percentage | Save writes the edited preference as a fraction. Escape cancels the draft. Only **Compact now** requests manual compaction. |
+| Change providers | A usage update replaces the current measurement. Accumulated input and output remain available. |
+
+### Findings in repair order
+
+Locations refer to the starting revision under `crates/gosling/src` and
+`ui/desktop/src`. The Desktop failures were reproduced with fixtures. The two
+Rust findings have direct source evidence and compiled regression assertions.
+
+| Priority and area | Evidence and impact | Repair and guardrail |
+| --- | --- | --- |
+| Medium · selection counts | `context_mgmt/inspection.rs:26–27` used `.len()` on records grouped in `packet.rs:323–343`. One discarded tool exchange could display as one block. A run of 90 summarized messages could also display as one. | Sum the recorded drop counts and original message counts. Exercise paired drops in applied and shadow modes and a long summary in `packet.rs`. |
+| Medium · token comparison | `packet.rs:287–289,515,535–543` compared one chat count with a sum of slot budgets. The per-message reply primer in `selector.rs:9–11` and `token_counter.rs:180–196` added six spurious tokens for three unchanged messages. Repairs could also alter the final count. | Count the assembled messages after conversation repair on the same basis as the input. Check unchanged and summarized packets. This adds a counting pass when building a packet. |
+| Medium · stale provider data | `acp/adapter/goslingSessionNotifications.ts:19–21` omitted a missing measurement from a merge in `acp/chatSessionStore.ts:908`. The store test expected 29,000 tokens to survive a switch. That conflicts with [ADR-0019](../../adr/0019-full-session-handoff-continuity.md) and `session/session_manager/handoff_storage.rs:333–351`, which clears it. | Replace the field on each usage snapshot. The store regression covers an absent measurement, explicit zero, a new request and cumulative usage. |
+| Medium · misleading meter | `components/bottom_menu/ContextWindowIndicator.tsx:31–34,78–86` and `ContextWindowDialog.tsx:226–227` treated a managed estimate as a request and missing usage as a measured zero. Rounding showed 1.5M of 2M as full and delayed warning colors past 75% and 90%. | Use the same reading in the meter and dialog. Keep managed providers neutral. Test the limit-only state, measured zero, three significant digits and both warning boundaries. |
+| High · composer access | `components/ChatInput.tsx:360–371,1596–1618` unmounted the inspector below 480 px. With a plan, pricing and long names, a 588 px bar also overflowed and pushed Send off-screen. | Keep the same trigger mounted. Shorten the meter, mode and plan labels below 768 px of inner width. Keep the existing secondary-control cutoff at 480 px. Constrain model, folder and branch widths. Check both cutoffs, focus and a live resize. |
+| Medium · keyboard and focus | `components/alerts/AlertBox.tsx:143–224` used unnamed controls and `onMouseDown` for Save. Enter on Save did nothing. Disabling a focused field on save dismissed the popover. `BottomMenuAlertPopover.tsx:230–263` also exposed a button on the hub with no action. | Name the controls, use native button activation, keep focus through save and handle Escape. Render static usage when no action exists. Check Enter, Space, pointer, draft retention on rejection and hub focus. |
+| Medium · stale settings | `AlertBox.tsx:94–95,123` let a late read replace a draft or a successful 70% save with an old 50% value. A zero threshold still advertised a target. | Let untouched fields follow the read, preserve drafts and completed saves, and suppress the disabled target. Tests cover each ordering. Added six localized messages and clarified the reduction label in the alternate catalogs. |
+
+### Counterexamples and validation
+
+- The ACP handler in `acp/server/manage_sessions.rs:642–689` checks the session
+  identifier. The viewer guards each pending response by identity. Tests cover
+  close and reopen, switching chats, empty results, loading, disabled refresh,
+  rejected reads and retry. Raw errors and extra message fields stayed hidden.
+  No query ran on hover or in the hub. The inspection path neither changes the
+  selection policy nor adds a wire field, permission or migration.
+- The workflow review covered read feedback, recovery and stale results
+  (WFG-001, 005, 013), incorrect states and inaccessible actions (002, 004,
+  008, 014), and the disabled refresh control (010). Bulk actions, approvals,
+  companion CLI operations and queued writes do not apply to this single read.
+  The timing, data integrity and reliability checks stayed within this workflow.
+- **Desktop** — 148 tests passed across 11 Vitest files covering the meter,
+  composer, alerts, chat store and adapter, context limits, directory, model
+  and plan controls. TypeScript, scoped ESLint and Prettier passed. Locale
+  extraction, compilation, 21 sync tests and all 15 alternate catalogs passed.
+  The pinned pnpm restored UI dependencies after the system pnpm failed.
+  The lockfile stayed unchanged.
+- **Chromium** — Playwright exercised the real React composer, meter, popover
+  and dialog with fixture ACP, settings and Electron services. The composer
+  fit 13 viewport widths from 320 to 1240 px. Another 66 English and German
+  cases covered 11 container widths and three usage states. The maximum
+  horizontal overflow was zero, the model trigger stayed at least 64 px wide
+  and Send stayed 32 px wide. Open, resize, refresh, Escape, focus return and
+  single saves passed. The preference action buttons measured 24 × 24 px.
+- **Rust** — `cargo fmt --all -- --check` and
+  `cargo check --locked --offline -p gosling --features code-mode,rustls-tls,system-keyring,otel,telemetry --tests`
+  passed. The user limited Rust validation to compilation and formatting.
+  Rust tests and Clippy were not run.
+- **Documentation** — corrected the [meter and compaction guide](../../../documentation/docs/guides/sessions/smart-context-management.md#token-usage)
+  where it promised a progress bar. The guide compiled as MDX, nine
+  documentation-map tests passed and local links and whitespace were checked.
+
+The design review sampled action clarity, responsive layout and accessibility
+(gates 1, 4 and 5). Keyboard, focus order, accessible names and target size
+were checked on these controls only. Remaining checks include executing the
+Rust packet and inspection tests, native Electron with a live provider switch,
+screen-reader use and language review. Existing inspection strings still use
+English fallbacks in alternate locales. No release build or broad suite ran.

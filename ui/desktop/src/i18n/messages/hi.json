@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "कटौती (सीमा का %)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "स्वचालित संक्षेपण बंद है"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "स्वचालित संक्षेपण की कटौती बदलें"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "स्वचालित संक्षेपण की सीमा बदलें"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "पूर्ण संक्षेपण"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "स्वचालित संक्षेपण की कटौती सहेजें"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "स्वचालित संक्षेपण की सीमा सहेजें"
   }
 }

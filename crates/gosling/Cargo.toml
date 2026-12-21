@@ -228,7 +228,7 @@ libc = { version = "0.2.182", default-features = false, features = ["std"] }
 serial_test = { workspace = true, features = ["async"] }
 mockall = { version = "0.14", default-features = false }
 wiremock = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-util = { workspace = true, features = ["compat"] }
 dotenvy = { workspace = true }
 ctor = { version = "0.2", default-features = false }

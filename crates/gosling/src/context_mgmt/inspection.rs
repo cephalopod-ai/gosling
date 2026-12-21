@@ -23,8 +23,17 @@ pub(crate) fn selection_counts(
         shadow: mode == ContextManagerMode::Shadow,
         before_tokens: metadata.estimated_tokens_before,
         after_tokens: metadata.estimated_tokens_after,
-        dropped_blocks: metadata.dropped_blocks.len(),
-        summarized_blocks: metadata.summarized_blocks.len(),
+        // Drops group by reason and summaries combine runs of one-message input blocks.
+        dropped_blocks: metadata
+            .dropped_blocks
+            .iter()
+            .map(|record| record.count)
+            .sum(),
+        summarized_blocks: metadata
+            .summarized_blocks
+            .iter()
+            .map(|record| record.original_message_count)
+            .sum(),
     }
 }
 

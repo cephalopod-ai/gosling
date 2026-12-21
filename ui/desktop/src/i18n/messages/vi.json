@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "Mức giảm (% so với ngưỡng)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "Đã tắt tính năng tự động nén"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Chỉnh sửa mức giảm khi tự động nén"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Chỉnh sửa ngưỡng tự động nén"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Nén toàn bộ"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Lưu mức giảm khi tự động nén"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Lưu ngưỡng tự động nén"
   }
 }

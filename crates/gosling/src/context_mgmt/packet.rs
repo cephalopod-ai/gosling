@@ -512,8 +512,6 @@ impl ContextManager {
             },
         ];
 
-        let estimated_tokens_after: usize = slots.iter().map(|s| s.estimated_tokens).sum();
-
         let final_system_prompt = match &project_instructions {
             Some(addendum) if !addendum.is_empty() => format!("{system_prompt}\n\n{addendum}"),
             _ => system_prompt,
@@ -541,6 +539,10 @@ impl ContextManager {
             );
         }
         let messages = fixed.messages().clone();
+        // Slot budgets include per-block overhead. Compare the actual assembled
+        // conversation with the input using one reply primer on each side.
+        let estimated_tokens_after =
+            system_tokens + project_tokens + token_counter.count_chat_tokens("", &messages, &[]);
 
         let reduced_observations =
             count_responses(&conversation_messages).saturating_sub(count_responses(&messages));
@@ -667,6 +669,10 @@ mod tests {
         ];
         let packet = build(&tc, "system", None, messages, 128_000, 4_000);
 
+        assert_eq!(
+            packet.metadata.estimated_tokens_after, packet.metadata.estimated_tokens_before,
+            "unchanged messages should have identical framing costs"
+        );
         assert!(packet.messages.iter().any(|m| m
             .content
             .iter()
@@ -721,6 +727,16 @@ mod tests {
         let packet = build(&tc, "system", None, messages, 2_000, 200);
 
         assert_eq!(packet.metadata.strategy, ContextStrategy::RecentPlusSummary);
+        let selection = crate::context_mgmt::inspection::selection_counts(
+            ContextManagerMode::On,
+            &packet.metadata,
+        );
+        // The final question and ten recent messages stay out of the summary.
+        assert_eq!(selection.summarized_blocks, 90);
+        assert_eq!(
+            selection.after_tokens,
+            tc.count_tokens("system") + tc.count_chat_tokens("", &packet.messages, &[])
+        );
         assert!(!packet.metadata.summarized_blocks.is_empty());
         assert!(packet
             .metadata
@@ -956,6 +972,12 @@ mod tests {
             .map(|d| d.count)
             .sum();
         assert_eq!(dropped, 2, "request and response should both be recorded");
+        for mode in [ContextManagerMode::On, ContextManagerMode::Shadow] {
+            let selection =
+                crate::context_mgmt::inspection::selection_counts(mode, &packet.metadata);
+            assert_eq!(selection.dropped_blocks, 2);
+            assert_eq!(selection.summarized_blocks, 0);
+        }
 
         // The dropped call id is gone entirely; the kept exchange survives.
         let mentions_call1 = packet.messages.iter().any(|m| {

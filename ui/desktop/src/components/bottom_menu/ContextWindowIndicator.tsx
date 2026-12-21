@@ -10,6 +10,7 @@ const i18n = defineMessages({
     id: 'contextWindow.view',
     defaultMessage: 'View context window',
   },
+  limit: { id: 'contextWindow.limit', defaultMessage: 'Effective limit' },
 });
 
 interface ContextWindowIndicatorProps {
@@ -19,18 +20,13 @@ interface ContextWindowIndicatorProps {
   alerts: Alert[];
   estimated?: boolean;
   lastRequestTokens?: number;
+  narrow?: boolean;
   // Persistent-session CLI/ACP providers (e.g. Claude Code) manage their own
   // context — Gosling can't compact it and this number isn't heading toward a
   // Gosling-triggered failure, so it shouldn't wear the same orange/red
   // "action needed" escalation as a context Gosling actually controls.
   managesOwnContext?: boolean;
 }
-
-const formatTokenCount = (count: number): string => {
-  if (count >= 1_000_000) return `${Math.round(count / 1_000_000)}M`;
-  if (count >= 1_000) return `${Math.round(count / 1_000)}k`;
-  return count.toString();
-};
 
 const getProgressColor = (percentage: number, managesOwnContext: boolean): string => {
   if (managesOwnContext) return 'text-text-primary/70';
@@ -46,6 +42,7 @@ export function ContextWindowIndicator({
   alerts,
   estimated = false,
   lastRequestTokens,
+  narrow = false,
   managesOwnContext = false,
 }: ContextWindowIndicatorProps) {
   const intl = useIntl();
@@ -75,15 +72,36 @@ export function ContextWindowIndicator({
 
   if (!tokenLimit) return null;
 
-  const percentage = Math.round((totalTokens / tokenLimit) * 100);
+  const percentage = (totalTokens / tokenLimit) * 100;
   const colorClass = getProgressColor(percentage, managesOwnContext);
-  const formattedUsage = `${formatTokenCount(totalTokens)} of ${formatTokenCount(tokenLimit)} effective context limit`;
+  const hasRequest = totalTokens > 0 || lastRequestTokens != null;
+  const reading = estimated ? 'estimate' : hasRequest ? 'lastRequest' : 'limit';
+  const formatTokenCount = (count: number) =>
+    intl
+      .formatNumber(count, { notation: 'compact', maximumSignificantDigits: 3 })
+      .replace(/K$/, 'k');
+  const used = formatTokenCount(totalTokens);
+  const limit = formatTokenCount(tokenLimit);
+  const formattedUsage = `${used} of ${limit} effective context limit`;
+  let label: string;
+  if (reading === 'estimate') {
+    label = `Active context estimate: ${formattedUsage}`;
+    if (lastRequestTokens != null)
+      label += `. Last model request: ${formatTokenCount(lastRequestTokens)}`;
+  } else if (reading === 'lastRequest') {
+    label = `${managesOwnContext ? 'Last request' : 'Last model request'}: ${formattedUsage}`;
+  } else {
+    label = `${intl.formatMessage(i18n.limit)}: ${limit}`;
+  }
   const usageLabel = managesOwnContext
-    ? `Context managed by the connected CLI tool. Last request: ${formattedUsage}`
-    : estimated
-      ? `Active context estimate: ${formattedUsage}${lastRequestTokens === undefined ? '' : `. Last model request: ${formatTokenCount(lastRequestTokens)}`}`
-      : `Last model request: ${formattedUsage}`;
-  const visibleUsage = `${formatTokenCount(totalTokens)}${estimated && !managesOwnContext ? ' est' : ' req'} / ${formatTokenCount(tokenLimit)}`;
+    ? `Context managed by the connected CLI tool. ${label}`
+    : label;
+  const numerator = reading === 'limit' ? '—' : `${used} ${estimated ? 'est' : 'req'}`;
+  const visibleUsage = narrow
+    ? reading === 'limit'
+      ? limit
+      : intl.formatNumber(totalTokens / tokenLimit, { style: 'percent' })
+    : `${numerator} / ${limit}`;
 
   return (
     <div className="flex items-center h-full">
@@ -99,7 +117,7 @@ export function ContextWindowIndicator({
         <span
           aria-label={usageLabel}
           title={usageLabel}
-          className={`text-xs font-mono ${colorClass}`}
+          className={`text-xs font-mono whitespace-nowrap ${colorClass}`}
         >
           {visibleUsage}
         </span>
@@ -114,7 +132,7 @@ export function ContextWindowIndicator({
           view={view}
           totalTokens={totalTokens}
           tokenLimit={tokenLimit}
-          estimated={estimated}
+          reading={reading}
           managesOwnContext={managesOwnContext}
           onRefresh={() => load(view.restoreFocus)}
           restoreFocus={view.restoreFocus}

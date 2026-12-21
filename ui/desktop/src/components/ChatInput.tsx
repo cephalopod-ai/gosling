@@ -357,16 +357,17 @@ export default function ChatInput({
   const [workingDirOverride, setWorkingDirOverride] = useState<string | null>(null);
   const currentWorkingDir = workingDirOverride ?? workingDir ?? getInitialWorkingDir();
 
-  // Hide non-essential bottom-bar controls when the chat input is narrow.
-  // Only the model selector, mic, and send button remain visible.
+  // Keep the inspector mounted across resizes so its dialog and focus survive.
   const bottomBarRef = useRef<HTMLDivElement>(null);
-  const [isBottomBarNarrow, setIsBottomBarNarrow] = useState(false);
+  const [bottomBarSize, setBottomBarSize] = useState<'narrow' | 'compact' | 'wide'>('wide');
+  const isBottomBarNarrow = bottomBarSize === 'narrow';
+  const compactLabels = bottomBarSize !== 'wide';
   useEffect(() => {
     const el = bottomBarRef.current;
     if (!el) return;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0;
-      setIsBottomBarNarrow(width < 480);
+      setBottomBarSize(width < 480 ? 'narrow' : width < 768 ? 'compact' : 'wide');
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -1543,12 +1544,18 @@ export default function ChatInput({
       {/* Bottom action bar. Single flat row; no dividers. Left side: model
           + working dir. Right side (after spacer): context indicator,
           extensions, diagnostics, attach, mic, send. When the bar is narrow
-          (e.g. on a small window), the secondary controls drop out so the
-          model selector + send button always stay visible. */}
-      <div ref={bottomBarRef} className="flex flex-row items-center gap-2 px-3 py-2 relative">
+          (e.g. on a small window), shorten the meter and hide secondary controls. */}
+      <div
+        ref={bottomBarRef}
+        data-compact={compactLabels}
+        className={cn(
+          'group/composer flex items-center px-3 py-2 relative',
+          compactLabels ? 'gap-1' : 'gap-2'
+        )}
+      >
         {/* Left: model selector */}
         <Tooltip>
-          <div>
+          <div className="min-w-16">
             <ModelsBottomBar
               sessionId={sessionId}
               dropdownRef={dropdownRef}
@@ -1567,7 +1574,7 @@ export default function ChatInput({
         {/* Left: working directory (leaf folder name only) */}
         {!isBottomBarNarrow && (
           <DirSwitcher
-            className=""
+            className="min-w-6 [&>svg]:shrink-0"
             sessionId={sessionId ?? undefined}
             workingDir={currentWorkingDir}
             onWorkingDirChange={async (newDir) => {
@@ -1578,7 +1585,7 @@ export default function ChatInput({
           />
         )}
 
-        {!isBottomBarNarrow && <GitBranchIndicator dir={currentWorkingDir} />}
+        {!isBottomBarNarrow && <GitBranchIndicator className="min-w-8" dir={currentWorkingDir} />}
 
         {/* Left: session mode (autonomous / manual / smart / chat) */}
         {!isBottomBarNarrow && (
@@ -1593,30 +1600,31 @@ export default function ChatInput({
         {/* Spacer */}
         <div className="flex-1" />
 
+        {!isBottomBarNarrow && COST_TRACKING_ENABLED && (
+          <CostTracker
+            inputTokens={accumulatedInputTokens}
+            outputTokens={accumulatedOutputTokens}
+            accumulatedCost={accumulatedCost}
+            model={effectiveModel}
+            provider={effectiveProvider}
+          />
+        )}
+
+        {(!isBottomBarNarrow || sessionId) && (
+          <ContextWindowIndicator
+            sessionId={inactive ? null : sessionId}
+            totalTokens={totalTokens || 0}
+            tokenLimit={effectiveTokenLimit}
+            alerts={alerts}
+            estimated={contextUsageEstimated}
+            lastRequestTokens={lastRequestTokens}
+            managesOwnContext={managesOwnContext}
+            narrow={compactLabels}
+          />
+        )}
+
         {!isBottomBarNarrow && (
           <>
-            {/* Right: cost tracker (when enabled) */}
-            {COST_TRACKING_ENABLED && (
-              <CostTracker
-                inputTokens={accumulatedInputTokens}
-                outputTokens={accumulatedOutputTokens}
-                accumulatedCost={accumulatedCost}
-                model={effectiveModel}
-                provider={effectiveProvider}
-              />
-            )}
-
-            {/* Right: context window indicator */}
-            <ContextWindowIndicator
-              sessionId={inactive ? null : sessionId}
-              totalTokens={totalTokens || 0}
-              tokenLimit={effectiveTokenLimit}
-              alerts={alerts}
-              estimated={contextUsageEstimated}
-              lastRequestTokens={lastRequestTokens}
-              managesOwnContext={managesOwnContext}
-            />
-
             {/* Right: extension selector */}
             <BottomMenuExtensionSelection
               sessionId={sessionId}

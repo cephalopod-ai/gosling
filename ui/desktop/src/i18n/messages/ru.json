@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "Уменьшить на (% от порога)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "Автосжатие отключено"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Изменить степень автосжатия"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Изменить порог автосжатия"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Полное сжатие"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Сохранить степень автосжатия"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Сохранить порог автосжатия"
   }
 }
