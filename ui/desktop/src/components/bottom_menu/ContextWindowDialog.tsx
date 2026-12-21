@@ -76,7 +76,7 @@ interface ContextWindowDialogProps {
   view: ContextWindowRead;
   totalTokens: number;
   tokenLimit: number;
-  estimated: boolean;
+  reading: 'estimate' | 'lastRequest' | 'limit';
   managesOwnContext: boolean;
   onRefresh: () => void;
   restoreFocus: () => void;
@@ -216,15 +216,13 @@ export function ContextWindowDialog({
   view,
   totalTokens,
   tokenLimit,
-  estimated,
+  reading,
   managesOwnContext,
   onRefresh,
   restoreFocus,
   onClose,
 }: ContextWindowDialogProps) {
   const intl = useIntl();
-  const hasReading = estimated || totalTokens > 0;
-  const meterLabel = estimated && !managesOwnContext ? i18n.estimate : i18n.lastRequest;
   return (
     <Dialog
       open
@@ -254,11 +252,9 @@ export function ContextWindowDialog({
             </Button>
           </div>
           <DialogDescription>
-            <span className="block text-xs">
-              {intl.formatMessage(hasReading ? meterLabel : i18n.limit)}
-            </span>
+            <span className="block text-xs">{intl.formatMessage(i18n[reading])}</span>
             <span className="text-base font-medium tabular-nums text-text-primary">
-              {hasReading
+              {reading !== 'limit'
                 ? intl.formatMessage(i18n.meter, {
                     used: totalTokens,
                     limit: tokenLimit,

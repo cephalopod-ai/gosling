@@ -356,7 +356,7 @@ describe('acpChatSessionStore', () => {
     });
   });
 
-  it('keeps the last request measurement when a model switch reports only an estimate', () => {
+  it('clears the outgoing request on handoff and honors explicit measurements on estimates', () => {
     const currentSessionId = sessionId('model-switch-usage');
     const usageNotification = (
       used: number,
@@ -369,7 +369,7 @@ describe('acpChatSessionStore', () => {
         used,
         contextLimit: 997_500,
         estimated,
-        lastRequestUsed,
+        ...(lastRequestUsed === undefined ? {} : { lastRequestUsed }),
         accumulatedInputTokens: 20_000,
         accumulatedOutputTokens: 9_000,
       },
@@ -378,14 +378,24 @@ describe('acpChatSessionStore', () => {
     acpChatSessionActions.applyAcpGoslingSessionNotification(
       usageNotification(29_000, false, 29_000)
     );
+    const currentUsage = () => acpChatSessionStore.getSnapshot(currentSessionId)?.tokenState;
+    expect(currentUsage()?.lastRequestTokens).toBe(29_000);
     acpChatSessionActions.applyAcpGoslingSessionNotification(usageNotification(758_000, true));
 
-    expect(acpChatSessionStore.getSnapshot(currentSessionId)?.tokenState).toMatchObject({
+    expect(currentUsage()).toMatchObject({
       totalTokens: 758_000,
       contextLimit: 997_500,
       contextUsageEstimated: true,
-      lastRequestTokens: 29_000,
+      accumulatedTotalTokens: 29_000,
     });
+    expect(currentUsage()?.lastRequestTokens).toBeUndefined();
+
+    for (const measured of [0, 12_000]) {
+      acpChatSessionActions.applyAcpGoslingSessionNotification(
+        usageNotification(758_000, true, measured)
+      );
+      expect(currentUsage()?.lastRequestTokens).toBe(measured);
+    }
   });
 
   it('finishes session load with session metadata', () => {

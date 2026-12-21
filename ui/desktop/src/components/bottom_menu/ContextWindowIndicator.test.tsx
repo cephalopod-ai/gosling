@@ -84,6 +84,31 @@ describe('ContextWindowIndicator', () => {
     expect(usage).toHaveClass('text-text-primary/70');
     expect(usage).not.toHaveClass('text-red-500');
   });
+
+  it('keeps different million-token counts distinct in the compact notation', () => {
+    render(
+      <ContextWindowIndicator
+        sessionId="chat"
+        totalTokens={1_500_000}
+        tokenLimit={2_000_000}
+        alerts={[]}
+        estimated
+      />
+    );
+    expect(trigger()).toHaveTextContent('1.5M est / 2M');
+  });
+
+  it.each([
+    [7500, 'text-text-primary/70'],
+    [7501, 'text-orange-500'],
+    [9000, 'text-orange-500'],
+    [9001, 'text-red-500'],
+  ])('uses the unrounded fraction for the warning at %i tokens', (used, color) => {
+    render(
+      <ContextWindowIndicator sessionId="chat" totalTokens={used} tokenLimit={10000} alerts={[]} />
+    );
+    expect(screen.getByTitle(/Last model request/)).toHaveClass(color);
+  });
 });
 
 const sample: ContextWindowReport = {
@@ -173,7 +198,7 @@ describe('Context window viewer', () => {
     );
     const button = trigger();
     expect(button).toHaveAccessibleDescription(
-      'Last model request: 2k of 32k effective context limit'
+      'Last model request: 2.4k of 32k effective context limit'
     );
     await user.hover(button);
     expect(await screen.findByRole('button', { name: /compact now/i })).toBeInTheDocument();
@@ -183,7 +208,8 @@ describe('Context window viewer', () => {
     await user.keyboard('{Enter}');
     expect(await screen.findByRole('spinbutton')).toHaveFocus();
     await user.keyboard('{Escape}');
-    await user.tab();
+    expect(screen.getByRole('button', { name: 'Edit auto-compaction threshold' })).toHaveFocus();
+    await user.keyboard('{Escape}');
     expect(button).toHaveFocus();
     expect(getAcpClient).not.toHaveBeenCalled();
     await user.keyboard('{Enter}');
@@ -202,15 +228,68 @@ describe('Context window viewer', () => {
   it('shows the effective limit without implying a prior request on a new chat', async () => {
     const user = userEvent.setup();
     query.mockResolvedValue(empty);
-    render(
+    const { rerender } = render(
       <ContextWindowIndicator sessionId="new" totalTokens={0} tokenLimit={32000} alerts={[]} />
     );
+    expect(trigger()).toHaveTextContent('— / 32k');
+    rerender(
+      <ContextWindowIndicator
+        sessionId="new"
+        totalTokens={0}
+        tokenLimit={32000}
+        alerts={[]}
+        narrow
+      />
+    );
+    expect(trigger()).toHaveTextContent(/^32k$/);
+    expect(trigger()).toHaveAccessibleDescription(/Effective limit/);
     await user.click(trigger());
     const view = within(screen.getByRole('dialog'));
     expect(await view.findByText('No messages to count yet.')).toBeVisible();
     expect(view.getByText('Effective limit')).toBeVisible();
     expect(view.getByText('32,000 tokens')).toBeVisible();
     expect(view.queryByText('Last model request')).toBeNull();
+  });
+
+  it('keeps an explicit zero measurement distinct from missing usage', async () => {
+    const user = userEvent.setup();
+    query.mockResolvedValue({ ...empty, lastRequestTokens: 0 });
+    render(
+      <ContextWindowIndicator
+        sessionId="chat"
+        totalTokens={0}
+        lastRequestTokens={0}
+        tokenLimit={32000}
+        alerts={[]}
+      />
+    );
+    expect(trigger()).toHaveTextContent('0 req / 32k');
+    await user.click(trigger());
+    expect(await screen.findByText('0 of 32,000 tokens (0% of the effective limit)')).toBeVisible();
+  });
+
+  it('keeps the inspector open when the composer shrinks', async () => {
+    const user = userEvent.setup();
+    query.mockResolvedValue(sample);
+    const { rerender } = render(meter('chat'));
+    await user.click(trigger());
+    expect(await screen.findByText('400 tokens')).toBeVisible();
+    rerender(
+      <ContextWindowIndicator
+        sessionId="chat"
+        totalTokens={2400}
+        tokenLimit={32000}
+        alerts={[]}
+        estimated
+        narrow
+      />
+    );
+    expect(screen.getByText('400 tokens')).toBeVisible();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(trigger()).toHaveFocus());
+    expect(trigger()).toHaveTextContent('8%');
+    expect(trigger()).toHaveAccessibleDescription(/Active context estimate/);
+    expect(query).toHaveBeenCalledOnce();
   });
 
   it('separates meter, message mix, provider counts, budget and preview without summing snapshots', async () => {
@@ -260,7 +339,7 @@ describe('Context window viewer', () => {
         <button type="button">New chat</button>
       </>
     );
-    await user.click(screen.getByText('0 req / 32k'));
+    await user.click(screen.getByRole('button', { name: /Effective limit/ }));
     expect(screen.getByText('Hub alert')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'New chat' }));
     expect(screen.queryByText('Hub alert')).toBeNull();
@@ -274,11 +353,17 @@ describe('Context window viewer', () => {
       lastSelection: { ...sample.lastSelection!, shadow: false },
     });
     const { rerender } = render(meter(null));
-    await user.click(screen.getByRole('button'));
+    expect(screen.queryByRole('button')).toBeNull();
+    await user.click(screen.getByTitle(/Active context estimate/));
     expect(query).not.toHaveBeenCalled();
     rerender(meter('second', true));
+    expect(trigger()).toHaveTextContent('2.4k est / 32k');
+    expect(trigger()).toHaveAccessibleDescription(/Active context estimate/);
+    expect(trigger()).not.toHaveAccessibleDescription(/Last request/);
     await user.click(trigger());
     expect(await screen.findByText('No messages to count yet.')).toBeVisible();
+    expect(screen.getByText('Active context estimate')).toBeVisible();
+    expect(screen.queryByText('Last model request')).toBeNull();
     expect(screen.getByText(/connected CLI manages its own context/)).toBeVisible();
     expect(screen.queryByText('Provider-reported tokens')).toBeNull();
     expect(screen.queryByText('Latest context checks')).toBeNull();

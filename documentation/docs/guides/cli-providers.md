@@ -97,7 +97,7 @@ The Antigravity provider drives Google's agentic coding CLI (`agy`) headless ove
 **Features:**
 - Gemini 3.x, Claude 4.6, and GPT-OSS models served through one Antigravity sign-in
 - 1,048,576 token context limit on the Gemini models
-- One persistent CLI process per session, so Antigravity keeps its own conversation state and prompt cache across turns
+- Gosling reuses the CLI process after a successful turn so Antigravity can keep its conversation state and prompt cache.
 
 **Requirements:**
 - `agy` installed and on your PATH
@@ -363,7 +363,7 @@ The CLI providers automatically filter out gosling's extension information from 
 - **Claude Code**: Parses streaming JSON responses to extract text content and usage information
 - **Cursor Agent**: Parses JSON responses to extract text content and usage information
 - **Gemini CLI**: Processes plain text responses from the CLI tool
-- **Antigravity**: Streams `agent_response` text deltas from its `step_update` events and reads usage from the closing `result` event
+- **Antigravity** streams `agent_response` text deltas. If no text streamed, Gosling uses the final `result.response` from a successful turn. It reports usage once. A missing result body or an unexpected end of output fails the turn.
 
 ## Error Handling
 
@@ -372,6 +372,17 @@ CLI providers depend on external tools, so ensure:
 - CLI tools are properly installed and in your PATH
 - Authentication is maintained and valid
 - Subscription limits are not exceeded
+
+### Interrupted Antigravity turns
+
+Gosling allows up to 10 minutes to write and flush the prompt and up to 10 minutes
+to receive the next nonempty assistant text or final result. Status updates alone
+do not extend that wait. The overall turn limit is 30 minutes.
+
+If you cancel an unfinished turn, the CLI times out, or the turn fails, Gosling
+discards that process. The next turn starts a new process with the system prompt
+and up to 50 prior messages from Gosling's history. Check the workspace before
+retrying because Antigravity's tools may already have made changes.
 
 
 ---

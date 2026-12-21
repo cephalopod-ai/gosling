@@ -137,10 +137,10 @@ You can also trigger compaction manually before reaching context or token limits
 <Tabs groupId="interface">
   <TabItem value="ui" label="gosling Desktop" default>
 
-  1. Hover over the token meter next to the model name at the bottom of the chat.
-  2. Click <ScrollText className="inline" size={16} /> `Compact now` in the popover.
+  1. Hover over the token meter at the bottom of the chat or press **Tab** until the meter has focus.
+  2. Choose <ScrollText className="inline" size={16} /> **Compact now** in the popover. With a keyboard, press **Tab** to move through the settings to **Compact now**, then press **Enter**.
   3. Once complete, you'll see a confirmation message that the conversation was compacted and summarized.
-  4. Continue the session. Your previous conversation remains visible, but only the compacted conversion is included in the active context for gosling.
+  4. Continue the session. Your previous conversation remains visible. Gosling uses the summary and any retained messages as active context.
 
   :::info 
   You must send at least one message in the chat before the `Compact now` button is enabled. 
@@ -346,11 +346,22 @@ After sending your first message, gosling Desktop and gosling CLI display token 
 
 <Tabs groupId="interface">
     <TabItem value="ui" label="gosling Desktop" default>
-    The Desktop displays token usage next to the model name at the bottom of the session window. For gosling-managed contexts, the numerator is the same **active-context estimate** used by the auto-compaction check and carries an `est` suffix. When a distinct last-model-request count is known, the tooltip keeps it for diagnosis; it does not invent one from a compaction or handoff estimate. Before an active estimate is available, the numerator uses provider-reported last-request usage and carries a `req` suffix. The denominator is the active provider route's effective context limit when that route reports one. Public API and subscription-route limits for the same model name can differ.
+    The meter at the bottom of a chat shows usage against the effective context
+    limit. That limit can differ between a public API and a subscription route
+    for the same model. A dash means usage is unknown. A narrow toolbar shows
+    just the limit until usage is available, then shows the percentage used.
 
-    Click the token meter to open a read-only breakdown. Choose **Refresh** to update
-    it after another reply. Inspecting the counts leaves the session unchanged and
-    makes no model requests.
+    - **est** marks an active-context estimate. Gosling uses this estimate for
+      its auto-compaction check. After a provider switch, the estimate can
+      include a handoff summary even if the new provider manages its own context.
+    - **req** marks the last measured request when there is no active estimate.
+      The tooltip can show both counts when available. Switching providers
+      clears the previous provider's request count.
+
+    In a saved chat, click the meter or focus it and press **Enter** to open
+    a read-only breakdown. Choose **Refresh** to update it after another reply.
+    Press **Escape** to return to the meter. Inspecting the counts leaves the
+    session unchanged and makes no model requests.
 
     - **Local message estimate** shows how much of the estimate comes from your text,
       assistant replies, tool calls, tool results, model-only background text and
@@ -368,8 +379,10 @@ After sending your first message, gosling Desktop and gosling CLI display token 
       adding them to the saved-message total would count some tokens twice.
 
     For gosling-managed contexts, the meter turns orange above 75% and red above 90%
-    of the displayed limit. Hover over it to see the progress bar and compaction
-    controls when supported. With a provider-managed context, the meter stays neutral.
+    of the displayed limit. Hover over the meter or focus it to see compaction
+    settings when supported. Press **Tab** to reach the controls. While editing
+    a percentage, **Enter** saves and **Escape** cancels the edit. Press **Escape**
+    again to dismiss the popover. With a provider-managed context, the meter stays neutral.
     Gosling can inspect the locally saved messages even when the provider keeps its
     own context private.
         

@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "Azaltma miktarı (eşik değerinin yüzdesi)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "Otomatik sıkıştırma devre dışı"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Otomatik sıkıştırma azaltma oranını düzenle"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Otomatik sıkıştırma eşiğini düzenle"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Tam sıkıştırma"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Otomatik sıkıştırma azaltma oranını kaydet"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Otomatik sıkıştırma eşiğini kaydet"
   }
 }

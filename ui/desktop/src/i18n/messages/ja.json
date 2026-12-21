@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "削減率（しきい値に対する割合）"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "自動圧縮は無効です"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "自動圧縮の削減率を編集"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "自動圧縮のしきい値を編集"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "完全圧縮"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "自動圧縮の削減率を保存"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "自動圧縮のしきい値を保存"
   }
 }

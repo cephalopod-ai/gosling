@@ -16,9 +16,8 @@ export function applyGoslingSessionNotification(
             totalTokens: update.used,
             contextLimit: update.contextLimit,
             contextUsageEstimated: update.estimated ?? false,
-            ...(update.lastRequestUsed != null
-              ? { lastRequestTokens: update.lastRequestUsed }
-              : {}),
+            // Usage is a snapshot. A handoff omits the outgoing route's measurement.
+            lastRequestTokens: update.lastRequestUsed ?? undefined,
             accumulatedInputTokens: update.accumulatedInputTokens,
             accumulatedOutputTokens: update.accumulatedOutputTokens,
             accumulatedTotalTokens: update.accumulatedInputTokens + update.accumulatedOutputTokens,

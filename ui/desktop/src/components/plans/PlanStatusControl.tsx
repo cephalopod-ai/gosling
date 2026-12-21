@@ -49,7 +49,7 @@ export function PlanStatusControl({
       data-testid="plan-status-control"
     >
       <ScrollText className="size-3.5" />
-      <span className="hidden sm:inline">{label}</span>
+      <span className="hidden sm:inline group-data-[compact=true]/composer:hidden">{label}</span>
     </Button>
   );
 }

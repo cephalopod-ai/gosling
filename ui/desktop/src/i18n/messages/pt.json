@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "Reduzir em (% do limite)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "Compactação automática desativada"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Editar a redução da compactação automática"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Editar o limite de compactação automática"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Compactação total"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Guardar a redução da compactação automática"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Guardar o limite de compactação automática"
   }
 }

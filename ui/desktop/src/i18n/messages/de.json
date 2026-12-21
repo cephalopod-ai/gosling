@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "Reduktion (% des Schwellenwerts)"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "Automatische Verdichtung deaktiviert"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Reduktion bei automatischer Verdichtung bearbeiten"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Schwellenwert für automatische Verdichtung bearbeiten"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Vollständige Verdichtung"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Reduktion bei automatischer Verdichtung speichern"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Schwellenwert für automatische Verdichtung speichern"
   }
 }

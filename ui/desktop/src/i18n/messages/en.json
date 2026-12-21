@@ -14,11 +14,29 @@
   "alertBox.compactNow": {
     "defaultMessage": "Compact now"
   },
+  "alertBox.disabled": {
+    "defaultMessage": "Auto-compaction disabled"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "Edit auto-compaction reduction"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "Edit auto-compaction threshold"
+  },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
   },
   "alertBox.failedToSaveThreshold": {
     "defaultMessage": "Failed to save threshold: {error}"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "Full compaction"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "Save auto-compaction reduction"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "Save auto-compaction threshold"
   },
   "announcementModal.gotIt": {
     "defaultMessage": "Got it!"

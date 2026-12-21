@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "减少量（占阈值的百分比）"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "已禁用自动压缩"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "编辑自动压缩的减少比例"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "编辑自动压缩阈值"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "完全压缩"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "保存自动压缩的减少比例"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "保存自动压缩阈值"
   }
 }

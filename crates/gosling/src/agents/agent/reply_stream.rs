@@ -1553,6 +1553,10 @@ impl Agent {
                         }
                     }
                 }
+                if is_token_cancelled(&cancel_token) {
+                    // A provider stream can own a running CLI. Stop it before session cleanup awaits.
+                    drop(stream);
+                }
                 can_drain_pending_steers = !planning_review_committed;
 
                 // The budget is for consecutive failures. A stream that ran to

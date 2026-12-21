@@ -53,6 +53,9 @@ export const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
   }
 
   const currentModeEntry = all_gosling_modes.find((m) => m.key === mode);
+  const currentLabel = currentModeEntry
+    ? intl.formatMessage(currentModeEntry.labelDescriptor)
+    : mode;
   const CurrentIcon = MODE_ICONS[mode] ?? Sparkles;
 
   const handleSelectMode = async (newMode: GoslingMode) => {
@@ -79,13 +82,13 @@ export const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
               <button
-                className={`z-[100] ${disabled || isUpdating ? 'opacity-50' : 'hover:cursor-pointer hover:text-text-primary'} text-text-primary/70 text-xs flex items-center transition-colors pl-1 [&>svg]:size-4`}
+                className={`z-[100] ${disabled || isUpdating ? 'opacity-50' : 'hover:cursor-pointer hover:text-text-primary'} text-text-primary/70 text-xs flex min-h-6 items-center transition-colors pl-1 [&>svg]:size-4`}
                 disabled={disabled || isUpdating}
               >
-                <CurrentIcon className="mr-1" />
-                <div className="max-w-[120px] truncate">
-                  {currentModeEntry ? intl.formatMessage(currentModeEntry.labelDescriptor) : mode}
-                </div>
+                <CurrentIcon className="mr-1 shrink-0" />
+                <span className="max-w-[120px] truncate group-data-[compact=true]/composer:sr-only">
+                  {currentLabel}
+                </span>
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
@@ -111,7 +114,9 @@ export const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
             })}
           </DropdownMenuContent>
         </DropdownMenu>
-        <TooltipContent side="top">{intl.formatMessage(i18n.sessionMode)}</TooltipContent>
+        <TooltipContent side="top">
+          {intl.formatMessage(i18n.sessionMode)} · {currentLabel}
+        </TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );

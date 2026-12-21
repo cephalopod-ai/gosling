@@ -3510,7 +3510,7 @@
     "defaultMessage": "Copy contents is available for text documents"
   },
   "alertBox.autoCompactReduceBy": {
-    "defaultMessage": "Reduce by"
+    "defaultMessage": "減少量（佔閾值的百分比）"
   },
   "alertBox.failedToSaveReduction": {
     "defaultMessage": "Failed to save reduction: {error}"
@@ -4552,5 +4552,23 @@
   },
   "contextWindow.view": {
     "defaultMessage": "View context window"
+  },
+  "alertBox.disabled": {
+    "defaultMessage": "已停用自動壓縮"
+  },
+  "alertBox.editReduction": {
+    "defaultMessage": "編輯自動壓縮的減少比例"
+  },
+  "alertBox.editThreshold": {
+    "defaultMessage": "編輯自動壓縮閾值"
+  },
+  "alertBox.fullCompaction": {
+    "defaultMessage": "完整壓縮"
+  },
+  "alertBox.saveReduction": {
+    "defaultMessage": "儲存自動壓縮的減少比例"
+  },
+  "alertBox.saveThreshold": {
+    "defaultMessage": "儲存自動壓縮閾值"
   }
 }
