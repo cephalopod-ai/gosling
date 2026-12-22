@@ -14,7 +14,7 @@ retain their original dates and validation scope.
 
 The current 1.4.0 source and verified local macOS arm64 build are reflected in the root/Desktop
 READMEs, installation/update manuals, affected Desktop guides, release notes, and navigation.
-The [session record](../logs/session/2026-09-29-gui-install-documentation.md) owns the file inventory,
+The session record (off-repository log `2026-09-29-gui-install-documentation.md`) owns the file inventory,
 source evidence, validation results, and scoped gate dispositions for this refresh.
 
 Normal installed GUI/backend launch passed. PKG-GSL-002 now needs verification of clean shutdown

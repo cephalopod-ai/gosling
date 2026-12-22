@@ -18,7 +18,8 @@ Other surfaces retain their earlier evidence dates; this is not a new repository
 | `docs/TODO.md` | Repository backlog | canonical | Repository maintainers | 2026-09-29 focused repair/install reconciliation | Keep as the source of truth; mirror only active items. |
 | `docs/polish/` | Governance evidence | dated | Dated run evidence | 2026-09-29 focused ledger/inventory/report refresh | Refresh ledgers without rewriting historical reports. |
 | `docs/logs/session/` | Session records | historical | Original run evidence | Through 2026-09-29 | Retain flat dated files; do not use as current truth without reconciliation. |
-| `docs/cloud/` and `reports/` | Audits and campaigns | historical plus dated addenda | Original audit evidence | September 27 campaign and September 29 repair addendum | Preserve original card outcomes; normal install is not a full replay. |
+| `docs/cloud/` | Current playtest and assessment records | historical plus dated addenda | Original audit evidence | September 27 campaign and September 29 repair addendum | Preserve original card outcomes; normal install is not a full replay. |
+| `docs/archive/` | Superseded audits, campaigns and plans | historical | Indexed by `LEDGER.md` | 2026-12-22 archive pass | Open only for provenance. |
 | `.architecture/*.yaml` | Architecture registry | current | Registry rules in `.architecture/README.md` | 2026-09-15 Context History component registration | Register new ownership, dependency, or privilege boundaries in the same change. |
 | `.giles/*.yaml` | Generated governance metadata | stale | Advisory under `AGENTS.md` | July 2026 failed audit | Do not promote or edit until a fresh successful scan. |
 

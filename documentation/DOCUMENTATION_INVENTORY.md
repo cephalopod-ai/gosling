@@ -69,7 +69,7 @@ under `docs/`. See `docs/polish/documentation-inventory.md` for the later layout
 - The 2026-07-03 tracked-file counts in the prior inventory were not recomputed during this focused release-documentation pass.
 - Canonical release-process surfaces are README, `RELEASE.md`, `RELEASE_CHECKLIST.md`, `plan.md`, `docs/TODO.md`, and the release-notes archive.
 - The 2026-07-20 live report executed all 110 scenario cards and retains its original outcome plus a repair-closure appendix; it is linked rather than summarized as a clean full replay.
-- The September 13 record had 1.2.5 source and a local package blocked before rendering in macOS Keychain; it remains historical evidence. The September 29 1.4.0 rebuild/reinstall passed normal GUI/backend launch, signature and hash checks. The [install record](../docs/logs/session/2026-09-29-gui-install-documentation.md) records its exact scope.
+- The September 13 record had 1.2.5 source and a local package blocked before rendering in macOS Keychain; it remains historical evidence. The September 29 1.4.0 rebuild/reinstall passed normal GUI/backend launch, signature and hash checks. The install record (off-repository log `2026-09-29-gui-install-documentation.md`) records its exact scope.
 - The September 9 GitHub readback recorded the release named v1.2.4 on `release_v1.2.4`; preserve that history. Publication/download status was not checked in this refresh and is not inferred from source or local installation.
 
 ## Stale / Conflicting / Unknown Areas

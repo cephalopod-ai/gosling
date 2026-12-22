@@ -2,7 +2,7 @@
 
 ## Scope and baseline
 
-The operator selected `gemini-comprehensive-audit-20DEC2026.md` after clarification.
+The operator selected `docs/archive/gemini-comprehensive-audit-20DEC2026.md` after clarification.
 This local addendum preserves that untracked report unchanged. The initial checkout
 was main at `e73acf82759c4489cd363801978df196ab8fae81`, with no tracked edits.
 The 87 IDs below refer to the report's source locations, including MED-22 for

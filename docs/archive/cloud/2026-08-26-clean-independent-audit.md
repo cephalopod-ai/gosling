@@ -992,4 +992,4 @@ require explicit decisions: SEC-GSL-003, RSP-GSL-001, DAT-GSL-002, NEG-GSL-001,
 PATH-GSL-001, ARC-GSL-003/004/005, INV-GSL-001, and CMP-GSL-004. Their conflicts
 and required authorities are recorded in
 [`docs/logs/session/2026-08-27-medium-defect-campaign.md`](../logs/session/2026-08-27-medium-defect-campaign.md)
-and [`reports/2026-08-27-medium-defect-campaign.md`](../../reports/2026-08-27-medium-defect-campaign.md).
+and [`reports/2026-08-27-medium-defect-campaign.md`](../reports/2026-08-27-medium-defect-campaign.md).

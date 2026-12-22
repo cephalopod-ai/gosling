@@ -13,8 +13,8 @@ mode. The API provider `meta` uses its own credentials and billing.
 The baseline on `main` at `61eb3399a` used transient headless executions,
 conversation replay, a static catalog, default-empty usage, and a terminal
 answer. It already used private prompt files, bounded JSONL records, a
-subprocess guard, and CLI-owned credentials. See the [original implementation
-record](../logs/session/2026-10-17-meta-muse-provider.md).
+subprocess guard, and CLI-owned credentials. See the original implementation
+record (off-repository log `2026-10-17-meta-muse-provider.md`).
 
 ## Decision
 

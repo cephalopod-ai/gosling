@@ -1,7 +1,7 @@
 # Native session acquisition bundle
 
 Status: scoped CLI validation and local installation complete, 2026-10-08;
-see [rollout evidence](../logs/session/2026-10-08-muninn-exporter-rollout.md). This is a bounded
+see rollout evidence (off-repository log `2026-10-08-muninn-exporter-rollout.md`). This is a bounded
 acquisition lane for Muninn and other explicit local exporters. Ordinary
 native JSON import/export retains its 16 MiB round-trip limit.
 

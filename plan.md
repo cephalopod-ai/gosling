@@ -1,5 +1,9 @@
 # Gosling Continuity and Security Remediation Master Plan
 
+> **Read as history unless a task names this plan.** The version statements in section 0 date
+> from 2026-07-20; the workspace is now at 1.6.0. Current open work is in
+> [docs/TODO.md](docs/TODO.md). The plan's status line has not been re-verified.
+
 Status: Active; v1.0.0 documentation prepared; release version bump, validation, tag, and publication remain maintainer-owned; Full Session Handoff continuity implemented; Security Phases 1–3 implemented and targeted checks complete
 Scope: Gosling core, session persistence, providers, ACP server, Desktop, build and test automation, dependency integrity, and repository governance  
 Primary outcomes: Switching providers or models preserves enough verified session state to continue safely without asking the replacement model to rediscover prior work, and Gosling's delivery paths do not execute mutable remote installers or unpinned provider packages.

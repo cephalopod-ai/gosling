@@ -58,7 +58,7 @@ audits:
 |---|---|---|
 | Unit/integration correctness | `cargo test`, crate `tests/` | Yes |
 | Desktop unit/component tests | `ui/desktop` Vitest suites | Yes |
-| Static security / dataflow / architecture | `docs/cloud/audit-*` | Yes |
+| Static security / dataflow / architecture | earlier reports in `docs/archive/cloud/` (history only) | Yes |
 | Goose catalog compatibility normalization | `documentation/GOOSE_COMPATIBILITY.md` | Yes (except live install/use paths) |
 
 What remains is the **lived operator experience**: first-run configure,

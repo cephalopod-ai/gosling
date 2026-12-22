@@ -59,12 +59,12 @@ This file is the durable map for the repository's documentation surface.
 - [current engineering TODO](../docs/TODO.md)
 - [documentation TODO](./TODO.md)
 - [test ledger](../docs/polish/test-ledger.md)
-- [2026-09-29 GUI reinstall and documentation refresh](../docs/logs/session/2026-09-29-gui-install-documentation.md)
-- [2026-09-29 Desktop repair continuation](../docs/logs/session/2026-09-29-remaining-playtest-repairs.md)
+- 2026-09-29 GUI reinstall and documentation refresh (off-repository log `2026-09-29-gui-install-documentation.md`)
+- 2026-09-29 Desktop repair continuation (off-repository log `2026-09-29-remaining-playtest-repairs.md`)
 - [2026-09-27 live 127-card playtest](../docs/cloud/2026-09-27-live-all-scenarios-playtest.md)
-- [2026-09-13 live 127-card playtest](../docs/cloud/2026-09-13-live-all-scenarios-playtest.md)
-- [2026-09-13 consolidated audit repair](../docs/cloud/2026-09-13-consolidated-audit-repair.md)
-- [110-card live playtest and repair closure](../docs/cloud/2026-07-20-live-all-scenarios-playtest.md)
+- [2026-09-13 live 127-card playtest](../docs/archive/cloud/2026-09-13-live-all-scenarios-playtest.md)
+- [2026-09-13 consolidated audit repair](../docs/archive/cloud/2026-09-13-consolidated-audit-repair.md)
+- [110-card live playtest and repair closure](../docs/archive/cloud/2026-07-20-live-all-scenarios-playtest.md)
 - [test scenario cards](../docs/test_scenarios/)
 
 ## stewardship notes
