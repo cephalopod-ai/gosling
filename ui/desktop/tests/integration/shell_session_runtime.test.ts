@@ -729,7 +729,9 @@ describe('shell session runtime integration', () => {
           (update) => update.kind === 'stream' && update.stream?.text === 'fixture pending'
         )
       );
-      process.kill(backendProcessId(fixture.root), 'SIGTERM');
+      // SIGTERM drains prompts gracefully. Simulate a crash while this
+      // fixture's prompt is still in flight, before it can send a result.
+      process.kill(backendProcessId(fixture.root), 'SIGKILL');
 
       await eventually(() => updates.some((update) => update.kind === 'failed'));
       await eventually(() => controller.read().name === 'offline');

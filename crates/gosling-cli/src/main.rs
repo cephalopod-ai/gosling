@@ -33,11 +33,18 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     enable_windows_vt_processing();
 
+    // ACP dispatch also runs on Tokio workers. In debug builds its nested
+    // futures can exhaust the default worker stack before provisioning.
+    const CLI_STACK: usize = 8 * 1024 * 1024;
     let handle = std::thread::Builder::new()
         .name("gosling-cli-main".to_string())
-        .stack_size(8 * 1024 * 1024)
+        .stack_size(CLI_STACK)
         .spawn(|| {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            if cfg!(debug_assertions) {
+                builder.thread_stack_size(CLI_STACK);
+            }
+            let runtime = builder
                 .enable_all()
                 .build()
                 .expect("Failed to build Tokio runtime");
