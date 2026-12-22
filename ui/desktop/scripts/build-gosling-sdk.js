@@ -72,6 +72,8 @@ if (previous === stamp && fs.existsSync(path.join(sdkRoot, 'dist', 'index.js')))
 
 run('pnpm', ['--filter', '@repo-makeover/gosling-sdk', 'run', 'build'], { cwd: sdkRoot });
 // Vite pre-bundles the SDK, so its cache is only stale when the SDK actually changed.
-run(process.execPath, [path.join(desktopRoot, 'scripts/clean-vite-cache.js')], { cwd: desktopRoot });
+run(process.execPath, [path.join(desktopRoot, 'scripts/clean-vite-cache.js')], {
+  cwd: desktopRoot,
+});
 
 fs.writeFileSync(stampPath, `${currentStamp()}\n`);
