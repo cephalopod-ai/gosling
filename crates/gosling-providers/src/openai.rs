@@ -1184,7 +1184,14 @@ mod tests {
 
     #[test]
     fn responses_api_routing_uses_model_family_unless_path_forces_chat() {
-        for (model_name, base_path, expected) in [("gpt-6-astra", "v1/chat/completions", true)] {
+        for (model_name, base_path, expected) in [
+            ("gpt-6-astra", "v1/chat/completions", true),
+            ("gpt-5.4", "v1/chat/completions", true),
+            ("gpt-5.4-xhigh", "v1/chat/completions", true),
+            ("gpt-5.2-pro-2025-12-11", "v1/chat/completions", true),
+            ("gpt-4o", "v1/chat/completions", false),
+            ("gpt-5.2-codex", "openai/v1/chat/completions", false),
+        ] {
             assert_eq!(
                 OpenAiProvider::should_use_responses_api(model_name, base_path),
                 expected,
