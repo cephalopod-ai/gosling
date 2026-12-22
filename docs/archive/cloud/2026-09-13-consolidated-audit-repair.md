@@ -120,8 +120,8 @@ the targeted gosling, CLI, provider, MCP, SDK, or Desktop evidence above.
 
 ## Remaining risk and coverage limits
 
-The four open decisions remain in [TODO.md](../TODO.md) and the
-[active TODO ledger](../polish/active-todo-ledger.md). In priority order, the material unresolved
+The four open decisions remain in [TODO.md](../../TODO.md) and the
+[active TODO ledger](../../polish/active-todo-ledger.md). In priority order, the material unresolved
 risk is cross-workspace memory privacy (AUD-DAT-001), followed by safe credential reclamation,
 schema maintenance, and an evidence-backed async workspace-lock design.
 

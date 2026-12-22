@@ -174,6 +174,9 @@ Before making code, documentation, configuration, schema, or test changes, read 
 5. architecture, development, usage, ADR, and governance docs referenced by `docs/INDEX.md`
 6. recent `docs/logs/session/` entries relevant to the task
 
+`docs/archive/` holds historical records only. Exclude it from routine scans;
+read `docs/archive/LEDGER.md` first and open a named entry only for provenance.
+
 ### Authority rules
 
 - **Read AGENTS.md first.** AGENTS.md is the canonical repo-local operating contract; every agent must start by reading AGENTS.md before consulting any other instruction file. Adapter files (GEMINI.md, CLAUDE.md, etc.) defer to AGENTS.md.

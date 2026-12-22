@@ -8,6 +8,11 @@ active backlog and do not rewrite historical results to match current state.
 Current work belongs in [`docs/TODO.md`](../TODO.md), with the active-only view
 in [`docs/polish/active-todo-ledger.md`](../polish/active-todo-ledger.md).
 
+## Older logs
+
+Logs older than 30 days are periodically moved off the repository (Google Drive) by
+`chore(logs)` commits, so older references name the file without linking it.
+
 ## Tracking a new log
 
 `.gitignore` ignores `docs/logs/session/*` and re-admits each log by name, so a

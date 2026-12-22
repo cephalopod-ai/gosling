@@ -17,17 +17,17 @@ for the relationship to cephalopod-ai/gosling.
 - [logs/session/2026-11-20-dedicated-email.md](logs/session/2026-11-20-dedicated-email.md) — plan decisions, implementation, and focused validation
 
 - [../documentation/docs/guides/meta-muse.md](../documentation/docs/guides/meta-muse.md) — Meta Muse API and Muse Code subscription setup, permissions, billing and wrapper limits
-- [logs/session/2026-10-17-meta-muse-provider.md](logs/session/2026-10-17-meta-muse-provider.md) — provider implementation and validation evidence
+- `2026-10-17-meta-muse-provider.md` (off-repository log) — provider implementation and validation evidence
 - [logs/session/2026-11-24-muse-code-modernization.md](logs/session/2026-11-24-muse-code-modernization.md) — headless modernization, native transport qualification, and validation
 - [logs/session/2026-11-26-muse-compaction-boundary.md](logs/session/2026-11-26-muse-compaction-boundary.md) — tool-free compaction guard, Muse context limits, and validation
-- [logs/session/2026-10-17-together-model-search.md](logs/session/2026-10-17-together-model-search.md) — Together catalog parsing, Muse discovery and shared model-search validation
+- `2026-10-17-together-model-search.md` (off-repository log) — Together catalog parsing, Muse discovery and shared model-search validation
 - [logs/session/2026-10-17-model-context-window.md](logs/session/2026-10-17-model-context-window.md) — context metadata discovery, editable Desktop token limits, warnings and validation
 
-- [logs/session/2026-10-15-trilium-bounded-acp-integration.md](logs/session/2026-10-15-trilium-bounded-acp-integration.md) — opt-in bounded ACP policy for Trilium notes chat, generic inventory, focused validation and live credential-store limit
+- `2026-10-15-trilium-bounded-acp-integration.md` (off-repository log) — opt-in bounded ACP policy for Trilium notes chat, generic inventory, focused validation and live credential-store limit
 
 - [specs/native-export-bundle.md](specs/native-export-bundle.md) — bounded, resumable native session acquisition; scoped CLI validation and installed large-session capture qualified
-- [logs/session/2026-10-08-muninn-exporter-rollout.md](logs/session/2026-10-08-muninn-exporter-rollout.md) — approved build/test/install, compatibility repair, native capture/resume and validation limits
-- [logs/session/2026-10-06-native-export-bundle.md](logs/session/2026-10-06-native-export-bundle.md) — source implementation and review fixes; Cargo and installed exporter qualification pending
+- `2026-10-08-muninn-exporter-rollout.md` (off-repository log) — approved build/test/install, compatibility repair, native capture/resume and validation limits
+- `2026-10-06-native-export-bundle.md` (off-repository log) — source implementation and review fixes; Cargo and installed exporter qualification pending
 - [architecture.md](architecture.md) — system architecture, including plan lifecycle, Context History, and Recall Brief boundaries
 - [architecture/shell-foundation.md](architecture/shell-foundation.md) — focused shell identity, provisioning, runtime, adapter, handoff, and host foundation
 - [architecture/shell-productization-contracts.md](architecture/shell-productization-contracts.md) — accepted product profile, process/preload, compatibility, lifecycle, diagnostics, release, and threat-model contracts
@@ -58,30 +58,30 @@ for the relationship to cephalopod-ai/gosling.
 - [logs/](logs/) — retained session evidence and logging conventions
 - [Antigravity turn handling](logs/session/2026-12-20-antigravity-turns.md) — process retirement, host deadlines, terminal results and validation limits
 - [Goose follow-ups](logs/session/2026-12-20-upstream-followups.md) — context inspection, provider transitions, hook diagnostics, version comparison, sidecar measurements and TLS review
-- [logs/session/2026-10-12-mistral-comprehensive-audit.md](logs/session/2026-10-12-mistral-comprehensive-audit.md) — comprehensive read-only screening audit (13 lenses + 21 standalones; playtest excluded); 45 findings (3 High) and validation limits; full report at repo root `mistral-audit-comprehensive-12OCT2026.md`
-- [logs/session/2026-10-12-mistral-findings-repair.md](logs/session/2026-10-12-mistral-findings-repair.md) — staged repairs, independent critique, contract-based dispositions and static-only validation limits
-- [logs/session/2026-10-13-grok-comprehensive-audit.md](logs/session/2026-10-13-grok-comprehensive-audit.md) — comprehensive read-only audit of applicable skills (13 lenses plus standalone triage; playtest not executed); 20 findings (3 High) and validation limits; full report at repo root `grok-comprehensive-audit-13oct2026.md`
-- [logs/session/2026-10-13-grok-optimization.md](logs/session/2026-10-13-grok-optimization.md) — read-only optimization register focused on unnecessary child processes; 3 findings (login-shell PATH probes, overlapping review git processes, Linux `which` probes); full report at repo root `grok-optimization-13OCT2026.md`
-- [logs/session/2026-10-13-optimization-repair.md](logs/session/2026-10-13-optimization-repair.md) — source repairs for the three optimization findings: shared login-PATH recovery, combined review git collection, and in-process Linux dependency checks; compile validation and runtime limits
-- [logs/session/2026-10-12-provider-lifecycle-refresh-audit.md](logs/session/2026-10-12-provider-lifecycle-refresh-audit.md) — provider API compatibility, steering and shutdown races, process supervision and refresh repairs; validation and remaining state/native-platform gaps
-- [logs/session/2026-10-06-supabase-disable-during-restore.md](logs/session/2026-10-06-supabase-disable-during-restore.md) — saved-chat extension removal during pending login, startup cancellation and busy-chat feedback; runtime/deployment verification limits
-- [logs/session/2026-10-02-scoped-authentication.md](logs/session/2026-10-02-scoped-authentication.md) — session/workspace auth controls, future-chat defaults, scoped MCP stores, and validation limits
-- [logs/session/2026-10-02-muninn-recall-tool-schema.md](logs/session/2026-10-02-muninn-recall-tool-schema.md) — ChatGPT tool-schema repair for repeated invented Muninn cursors and scope selectors; source-only validation limits
-- [logs/session/2026-09-29-gui-install-documentation.md](logs/session/2026-09-29-gui-install-documentation.md) — 1.4.0 macOS arm64 rebuild/reinstall, verified normal GUI/backend launch, artifact hashes, and focused README/manual refresh
-- [logs/session/2026-09-29-remaining-playtest-repairs.md](logs/session/2026-09-29-remaining-playtest-repairs.md) — playtest continuation: isolated Research Library, permission triggers and the eight remaining Desktop findings; source/regression repairs, browser replays and remaining native verification
-- [logs/session/2026-09-27-playtest-repair-campaign.md](logs/session/2026-09-27-playtest-repair-campaign.md) — historical 127-card playtest (211 findings) and repair checkpoint; 89 findings fixed at that checkpoint, every Critical/High fixed except deferred `.goslingignore` enforcement
-- [logs/session/2026-09-20-post-audit-defect-repair.md](logs/session/2026-09-20-post-audit-defect-repair.md) — five-reviewer pass over the post-2026-09-16 commits, `gosling-mcp`, and `ui/text`; ten repairs (quit-time backend sweep, home-containing directory grants, timestamp cache, latest-revision batch cap and isolation, `write_document` hook category, platform-extension keys, two Ink input defects, xlsx column overflow) and the open design-level list
-- [logs/session/2026-09-27-v1.3-documentation-refresh.md](logs/session/2026-09-27-v1.3-documentation-refresh.md) — README, user-manual, release-note, and documentation-index refresh for the v1.3 source and its website-login, folder-approval, and handoff changes
-- [logs/session/2026-09-19-hotpath-perf-fixes.md](logs/session/2026-09-19-hotpath-perf-fixes.md) — conversation-clone, token-accumulator, session-fetch, plan-snapshot, output-revision-batch, mention-popover, and artifact-timestamp-cache fixes, plus the PERF-GSL-003 record reconciliation and CI pnpm-cache re-enablement
-- [logs/session/2026-09-16-input-compilation.md](logs/session/2026-09-16-input-compilation.md) — complete input compilation, large-selection delivery, and attachment-error recovery
-- [logs/session/2026-09-16-evidence-instruction-authority.md](logs/session/2026-09-16-evidence-instruction-authority.md) — ADR-0023 implementation, baseline, validation, and the operator-config side effect of `tests/agent.rs`
-- [logs/session/2026-09-16-branch-input-inheritance.md](logs/session/2026-09-16-branch-input-inheritance.md) — branch input pointers, independent library entries, branch title labels, and focused validation
-- [logs/session/2026-09-13-consolidated-audit-merge-install.md](logs/session/2026-09-13-consolidated-audit-merge-install.md) — local fast-forward merge, documentation refresh, release rebuild, CLI/Desktop reinstall, and installed Keychain-startup limit
-- [logs/session/2026-09-13-host-enforced-planning.md](logs/session/2026-09-13-host-enforced-planning.md) — ADR-0020 staged implementation, decision register, and hermetic validation runs
-- [logs/session/2026-09-14-context-compaction-history.md](logs/session/2026-09-14-context-compaction-history.md) — ADR-0021 ledger, CLI and Desktop surfaces, changes-only diffs, and validation evidence
-- [logs/session/2026-09-14-recall-brief-implementation.md](logs/session/2026-09-14-recall-brief-implementation.md) — source implementation, plan revisions, and focused validation evidence
-- [logs/session/2026-09-15-audit-findings-repair.md](logs/session/2026-09-15-audit-findings-repair.md) — disposition and validation of the three findings in the 2026-09-15 private-skills audit
-- [logs/session/2026-09-09-v1.2.5-release-documentation.md](logs/session/2026-09-09-v1.2.5-release-documentation.md) — v1.2.5 local version and release-documentation preparation, validation, and open publication gates
+- `2026-10-12-mistral-comprehensive-audit.md` (off-repository log) — comprehensive read-only screening audit (13 lenses + 21 standalones; playtest excluded); 45 findings (3 High) and validation limits; full report at repo root `docs/archive/mistral-audit-comprehensive-12OCT2026.md`
+- `2026-10-12-mistral-findings-repair.md` (off-repository log) — staged repairs, independent critique, contract-based dispositions and static-only validation limits
+- `2026-10-13-grok-comprehensive-audit.md` (off-repository log) — comprehensive read-only audit of applicable skills (13 lenses plus standalone triage; playtest not executed); 20 findings (3 High) and validation limits; full report at repo root `docs/archive/grok-comprehensive-audit-13oct2026.md`
+- `2026-10-13-grok-optimization.md` (off-repository log) — read-only optimization register focused on unnecessary child processes; 3 findings (login-shell PATH probes, overlapping review git processes, Linux `which` probes); full report at repo root `docs/archive/grok-optimization-13OCT2026.md`
+- `2026-10-13-optimization-repair.md` (off-repository log) — source repairs for the three optimization findings: shared login-PATH recovery, combined review git collection, and in-process Linux dependency checks; compile validation and runtime limits
+- `2026-10-12-provider-lifecycle-refresh-audit.md` (off-repository log) — provider API compatibility, steering and shutdown races, process supervision and refresh repairs; validation and remaining state/native-platform gaps
+- `2026-10-06-supabase-disable-during-restore.md` (off-repository log) — saved-chat extension removal during pending login, startup cancellation and busy-chat feedback; runtime/deployment verification limits
+- `2026-10-02-scoped-authentication.md` (off-repository log) — session/workspace auth controls, future-chat defaults, scoped MCP stores, and validation limits
+- `2026-10-02-muninn-recall-tool-schema.md` (off-repository log) — ChatGPT tool-schema repair for repeated invented Muninn cursors and scope selectors; source-only validation limits
+- `2026-09-29-gui-install-documentation.md` (off-repository log) — 1.4.0 macOS arm64 rebuild/reinstall, verified normal GUI/backend launch, artifact hashes, and focused README/manual refresh
+- `2026-09-29-remaining-playtest-repairs.md` (off-repository log) — playtest continuation: isolated Research Library, permission triggers and the eight remaining Desktop findings; source/regression repairs, browser replays and remaining native verification
+- `2026-09-27-playtest-repair-campaign.md` (off-repository log) — historical 127-card playtest (211 findings) and repair checkpoint; 89 findings fixed at that checkpoint, every Critical/High fixed except deferred `.goslingignore` enforcement
+- `2026-09-20-post-audit-defect-repair.md` (off-repository log) — five-reviewer pass over the post-2026-09-16 commits, `gosling-mcp`, and `ui/text`; ten repairs (quit-time backend sweep, home-containing directory grants, timestamp cache, latest-revision batch cap and isolation, `write_document` hook category, platform-extension keys, two Ink input defects, xlsx column overflow) and the open design-level list
+- `2026-09-27-v1.3-documentation-refresh.md` (off-repository log) — README, user-manual, release-note, and documentation-index refresh for the v1.3 source and its website-login, folder-approval, and handoff changes
+- `2026-09-19-hotpath-perf-fixes.md` (off-repository log) — conversation-clone, token-accumulator, session-fetch, plan-snapshot, output-revision-batch, mention-popover, and artifact-timestamp-cache fixes, plus the PERF-GSL-003 record reconciliation and CI pnpm-cache re-enablement
+- `2026-09-16-input-compilation.md` (off-repository log) — complete input compilation, large-selection delivery, and attachment-error recovery
+- `2026-09-16-evidence-instruction-authority.md` (off-repository log) — ADR-0023 implementation, baseline, validation, and the operator-config side effect of `tests/agent.rs`
+- `2026-09-16-branch-input-inheritance.md` (off-repository log) — branch input pointers, independent library entries, branch title labels, and focused validation
+- `2026-09-13-consolidated-audit-merge-install.md` (off-repository log) — local fast-forward merge, documentation refresh, release rebuild, CLI/Desktop reinstall, and installed Keychain-startup limit
+- `2026-09-13-host-enforced-planning.md` (off-repository log) — ADR-0020 staged implementation, decision register, and hermetic validation runs
+- `2026-09-14-context-compaction-history.md` (off-repository log) — ADR-0021 ledger, CLI and Desktop surfaces, changes-only diffs, and validation evidence
+- `2026-09-14-recall-brief-implementation.md` (off-repository log) — source implementation, plan revisions, and focused validation evidence
+- `2026-09-15-audit-findings-repair.md` (off-repository log) — disposition and validation of the three findings in the 2026-09-15 private-skills audit
+- `2026-09-09-v1.2.5-release-documentation.md` (off-repository log) — v1.2.5 local version and release-documentation preparation, validation, and open publication gates
 - [adr/](adr/) — architecture decision records
 - [adr/0010-project-shell-consumer-composition.md](adr/0010-project-shell-consumer-composition.md) — accepted project-shell consumer/composition topology
 - [adr/0011-shell-application-runtime-boundary.md](adr/0011-shell-application-runtime-boundary.md) — accepted main-owned application runtime and renderer capability boundary
@@ -104,21 +104,16 @@ for the relationship to cephalopod-ai/gosling.
 - [build/evidence-authority-boundary/README.md](build/evidence-authority-boundary/README.md) — ADR-0023 integration handoff: types, coverage matrix, compatibility, shared `EIA-*` fixtures, and residual risk
 - [cloud/](cloud/) — audit and playtest reports (not cloud-hosting runbooks)
 - [cloud/2026-09-27-live-all-scenarios-playtest.md](cloud/2026-09-27-live-all-scenarios-playtest.md) — 2026-09-27 live 127-card playtest report (211 findings); dispositions updated in place as the paired repair campaign (see logs/session/2026-09-27-playtest-repair-campaign.md) lands
-- [cloud/2026-09-13-consolidated-audit-repair.md](cloud/2026-09-13-consolidated-audit-repair.md) — canonical reconciliation, disposition, repair commits, validation, local install addendum, and remaining decisions for both 2026-09-13 audits
-- [cloud/2026-09-13-live-all-scenarios-playtest.md](cloud/2026-09-13-live-all-scenarios-playtest.md) — historical 2026-09-13 live playtest report, with a disposition addendum linking to the repair campaign
-- [cloud/20260913_Gemini_Audit_Data_gosling.md](cloud/20260913_Gemini_Audit_Data_gosling.md) — historical Gemini architecture/dataflow audit, with corrected severity and disposition addendum
-- [cloud/2026-09-08-recent-work-independent-audit.md](cloud/2026-09-08-recent-work-independent-audit.md) — 2026-09-08 independent multi-lens audit of the last ~20 commits (revisions, compaction, artifacts, permission chrome); no security scan
-- [cloud/2026-09-08-system-surface-audit.md](cloud/2026-09-08-system-surface-audit.md) — 2026-09-08 independent multi-lens system, reliability, and dataflow surface audit
-- [cloud/2026-09-08-evening-audit-repair.md](cloud/2026-09-08-evening-audit-repair.md) — independent audits and repairs of today's changes, including revision custody, compaction outcomes, workflow state, and contract drift; no security scan
-- [cloud/2026-09-08-cross-cutting-lens-audit.md](cloud/2026-09-08-cross-cutting-lens-audit.md) — negative-space, invariant-sync, resource-lifecycle, and recovery-idempotency lenses on the same day's changes; no security scan
-- [cloud/2026-08-26-clean-independent-audit.md](cloud/2026-08-26-clean-independent-audit.md) — 2026-08-26 clean independent multi-lens system audit, with a later targeted High-severity repair closure
-- [cloud/2026-08-15-master-report.md](cloud/2026-08-15-master-report.md) — 2026-08-15 exhaustive multi-lens audit + 110-card playtest merge
-- [cloud/2026-08-15-live-all-scenarios-playtest.md](cloud/2026-08-15-live-all-scenarios-playtest.md) — live playtest ledger for that pass
 - [test_scenarios/](test_scenarios/) — test scenario definitions
 
-- [logs/session/2026-10-13-grok-findings-repair.md](logs/session/2026-10-13-grok-findings-repair.md) — repairs and validation dispositions for the 20 Grok findings
-- [cloud/2026-10-13-resource-handoff-audit.md](cloud/2026-10-13-resource-handoff-audit.md) — broad lifecycle/handoff screening, nine source repairs, rejected race candidate, coverage matrix and explicit unreviewed frontier
-- [logs/session/2026-10-13-resource-handoff-audit.md](logs/session/2026-10-13-resource-handoff-audit.md) — process/output bounds, cancellation ownership, status/notifier repairs and targeted validation
+- `2026-10-13-grok-findings-repair.md` (off-repository log) — repairs and validation dispositions for the 20 Grok findings
+- `2026-10-13-resource-handoff-audit.md` (off-repository log) — process/output bounds, cancellation ownership, status/notifier repairs and targeted validation
+
+## Historical records
+
+- [archive/LEDGER.md](archive/LEDGER.md) — superseded audit, playtest, repair-campaign and root-level reports. Not current guidance; exclude `archive/` from routine scans.
+
+Links to older session logs were removed: the logs were moved off the repository (Google Drive) by the periodic `chore(logs)` commits, or were never committed.
 
 ## Repo entry points
 

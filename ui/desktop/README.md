@@ -105,7 +105,7 @@ shasum -a 256 target/release/gosling ui/desktop/out/Gosling-darwin-arm64/Gosling
 The backend version should match `Cargo.toml` and `package.json`, and the two backend hashes should
 match. Follow the [local reinstall procedure](../../documentation/docs/guides/updating-gosling.md#reinstalling-a-local-macos-build)
 to retain a rollback bundle, replace the stopped app, and verify the installed GUI. The
-[September 29 install record](../../docs/logs/session/2026-09-29-gui-install-documentation.md#gui-build-and-install-evidence)
+September 29 install record (off-repository log `2026-09-29-gui-install-documentation.md`)
 contains the tested revision, hashes, and remaining validation limits.
 
 ### macOS distribution bundles

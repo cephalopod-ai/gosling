@@ -638,4 +638,4 @@ runtime sentinel test would measure which optional sinks are enabled in a partic
   crash drills, or destructive break-it cases. No test result is claimed by this audit.
 
 Machine-readable findings:
-[`2026-07-18-twelve-lens-agent-skills-findings.json`](./2026-07-18-twelve-lens-agent-skills-findings.json).
+[`2026-07-18-twelve-lens-agent-skills-findings.json`](2026-07-18-twelve-lens-agent-skills-findings.json).

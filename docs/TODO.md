@@ -10,7 +10,7 @@
       guidance. Desktop refusal/success regression tests pass; the Rust active/idle regression
       is compiled but not executed.
 
-See [the repair and verification record](logs/session/2026-10-06-supabase-disable-during-restore.md).
+See the repair and verification record (off-repository log `2026-10-06-supabase-disable-during-restore.md`).
 
 ## 2026-10-13 resource lifecycle and handoffs
 
@@ -21,8 +21,8 @@ See [the repair and verification record](logs/session/2026-10-06-supabase-disabl
       bound orphan frontend results without dropping valid early handoffs; measure
       auxiliary model work and large-session checkpoint costs.
 
-See the [audit, dispositions and coverage limits](cloud/2026-10-13-resource-handoff-audit.md)
-and [validation record](logs/session/2026-10-13-resource-handoff-audit.md).
+See the [audit, dispositions and coverage limits](archive/cloud/2026-10-13-resource-handoff-audit.md)
+and validation record (off-repository log `2026-10-13-resource-handoff-audit.md`).
 
 ## 2026-10-02 working-folder memory
 
@@ -33,7 +33,7 @@ and [validation record](logs/session/2026-10-13-resource-handoff-audit.md).
       installed-app add/reopen/new-chat replay remain unexecuted; no app rebuild or install was
       requested. Existing session-only additions are not backfilled into workspace defaults.
 
-See [the implementation and validation record](logs/session/2026-10-02-working-folder-memory.md)
+See the implementation and validation record (off-repository log `2026-10-02-working-folder-memory.md`)
 and [the explicit contract amendment](adr/0017-session-private-directory-grants.md#amendment-remembered-workspace-folders-2026-10-02).
 
 ## 2026-09-29 local GUI reinstall
@@ -44,7 +44,7 @@ and [the explicit contract amendment](adr/0017-session-private-directory-grants.
       installed-app launch. Navigation, conversation, composer, and Outputs rendered. Clean shutdown
       and a fresh-profile launch were not checked, so the install gate remains partially verified.
 
-See the [install and documentation record](logs/session/2026-09-29-gui-install-documentation.md).
+See the install and documentation record (off-repository log `2026-09-29-gui-install-documentation.md`).
 The G210/G213/G215/G216 native scenario exits below remain open; a normal launch does not exercise
 their permission, fault, recovery, or notification assertions.
 
@@ -74,7 +74,7 @@ their permission, fault, recovery, or notification assertions.
       without claiming task success. Cancelled/refused/limited/error turns, including exhausted
       credits, cannot trigger that notice. Regression matrix passes; macOS delivery replay remains.
 
-The [repair record](logs/session/2026-09-29-remaining-playtest-repairs.md#resumed-desktop-backend-repairs)
+The repair record (off-repository log `2026-09-29-remaining-playtest-repairs.md`)
 contains validation and remaining limits. The [source register](cloud/2026-09-27-live-all-scenarios-playtest.md)
 now records repairs for all eight actionable Desktop findings. Native verification and the existing
 product decisions remain open. A relative `GOSLING_PATH_ROOT` combined with a session directory
@@ -87,7 +87,7 @@ directory is a follow-up.
 Review of the thirteen commits after the 2026-09-16 audits plus a full read of
 `gosling-mcp` and `ui/text`. Ten defects repaired on branch
 `fix/post-audit-defect-repair-2026-09-20`; see the
-[repair record](logs/session/2026-09-20-post-audit-defect-repair.md) for
+repair record (off-repository log `2026-09-20-post-audit-defect-repair.md`) for
 evidence, validation limits, and the full open list.
 
 - [x] **WS-CRED-001** — workspace credential profiles were a silo from provider
@@ -149,7 +149,7 @@ evidence, validation limits, and the full open list.
       available validation; Cargo execution and installed-app verification remain
       pending. Failover is opt-in and this malformed-history 400 is ineligible under
       the existing policy. See the
-      [repair record](logs/session/2026-09-16-compacted-tool-history-order.md).
+      repair record (off-repository log `2026-09-16-compacted-tool-history-order.md`).
 
 ## 2026-09-15 session-transfer dataflow/workflow/architecture audit and repair
 
@@ -175,13 +175,13 @@ evidence, validation limits, and the full open list.
       drift above through three feature commits is unexplained. Worth a short, separate
       investigation if it matters going forward.
 
-See the [session log](logs/session/2026-09-15-session-transfer-audit-repair.md).
+See the session log (off-repository log `2026-09-15-session-transfer-audit-repair.md`).
 
 ## 2026-09-15 documentation currency pass
 
-- [ ] **DOC-EVID-001** — `docs/cloud/2026-09-08-evening-audit-repair.md` links to reports under
-      `generated/today-audit/`, which `.gitignore` excludes. Decide whether to commit those reports
-      or mark the links as machine-local evidence.
+- [x] **DOC-EVID-001** — `docs/archive/cloud/2026-09-08-evening-audit-repair.md` links to the
+      2026-09-08 working reports. Closed 2026-12-22: those reports are tracked, now under
+      `docs/archive/generated/today-audit/`, and the links resolve.
 - [x] **DOC-LOG-001** — The `.gitignore` allowlist for `docs/logs/session/` stops at 2026-09-08, so
       every later log needs `git add -f`. Decide between extending the allowlist by pattern and
       keeping the explicit per-file opt-in. Closed 2026-09-16: the per-file opt-in was kept and
@@ -193,9 +193,9 @@ See the [session log](logs/session/2026-09-15-session-transfer-audit-repair.md).
       against Goose v1.49.0 as of 2026-09-08. Its CLI row no longer lists the current command
       surface; refresh it with the next upstream check rather than editing the dated snapshot.
       Closed 2026-09-16: refreshed against Goose v1.50.1 and gosling v1.2.5 source
-      ([log](logs/session/2026-09-16-goose-comparison-refresh.md)).
+      (log (off-repository log `2026-09-16-goose-comparison-refresh.md`)).
 
-See the [session log](logs/session/2026-09-15-documentation-currency-pass.md).
+See the session log (off-repository log `2026-09-15-documentation-currency-pass.md`).
 
 ## 2026-09-13 consolidated audit repair
 
@@ -217,8 +217,8 @@ See the [session log](logs/session/2026-09-15-documentation-currency-pass.md).
 - [ ] **AUD-DAT-012** — Measure workspace lock contention and approve a coherent async store
       boundary before replacing ADR-0001's required cross-process file lock behavior.
 
-See the [canonical reconciliation and repair report](cloud/2026-09-13-consolidated-audit-repair.md)
-and [campaign execution log](logs/session/2026-09-13-consolidated-audit-repair-campaign.md).
+See the [canonical reconciliation and repair report](archive/cloud/2026-09-13-consolidated-audit-repair.md)
+and campaign execution log (off-repository log `2026-09-13-consolidated-audit-repair-campaign.md`).
 
 ## 2026-09-09 provider-managed compaction ownership
 
@@ -227,7 +227,7 @@ and [campaign execution log](logs/session/2026-09-13-consolidated-audit-repair-c
       provider-managed contexts while keeping the rest of the turn context. Regression tests cover
       the gosling-managed and provider-managed projections; `/compact`'s existing ownership refusal
       is unchanged. See
-      [the session log](logs/session/2026-09-15-compaction-ownership-repair.md).
+      the session log (off-repository log `2026-09-15-compaction-ownership-repair.md`).
 
 ## 2026-09-08 evening independent audit repairs
 
@@ -243,8 +243,8 @@ and [campaign execution log](logs/session/2026-09-13-consolidated-audit-repair-c
 Closed with source regression evidence: 1,884 core library tests, 10 compaction tests,
 28 revision tests, 20 isolated CLI session tests, all 1,271 Desktop tests, and final
 Clippy/type/lint/format/locale checks. Native and packaged-app verification was not
-performed. See the [audit and repair report](cloud/2026-09-08-evening-audit-repair.md)
-and [execution record](logs/session/2026-09-08-evening-audit-repairs.md).
+performed. See the [audit and repair report](archive/cloud/2026-09-08-evening-audit-repair.md)
+and execution record (off-repository log `2026-09-08-evening-audit-repairs.md`).
 
 ## 2026-09-08 confirmation dialog layering
 
@@ -253,7 +253,7 @@ and [execution record](logs/session/2026-09-08-evening-audit-repairs.md).
       Long confirmation content scrolls while action buttons remain visible.
       All 36 focused tests, Desktop typecheck, scoped lint/format checks, and
       the renderer build passed. Browser checks covered normal and compact
-      windows. See the [repair record](logs/session/2026-09-08-modal-layering.md).
+      windows. See the repair record (off-repository log `2026-09-08-modal-layering.md`).
       Source validated; installed-app replacement is pending the next build/install step.
 
 ## 2026-09-08 temporary scratch approvals
@@ -262,7 +262,7 @@ and [execution record](logs/session/2026-09-08-evening-audit-repairs.md).
       sessions, including `/tmp` and its macOS alias. The triggering redirection failed before
       the fix and passed afterward; 32 scope unit tests and 23 permission regressions passed.
       Explicit restriction, read-only roots, and non-temp writes retain their guards. See the
-      [repair record](logs/session/2026-09-08-temporary-scratch-permissions.md).
+      repair record (off-repository log `2026-09-08-temporary-scratch-permissions.md`).
       Source validated; installed-app replacement is pending the next build/install step.
 
 ## 2026-09-08 recurring output-preview repair
@@ -271,7 +271,7 @@ and [execution record](logs/session/2026-09-08-evening-audit-repairs.md).
       session document capabilities so Outputs previews do not demand a second
       native picker grant. Six live-entrypoint regression cases, all 1,166 Desktop
       tests, and the original document in the reinstalled application passed;
-      see the [repair and installation evidence](logs/session/2026-08-28-artifact-preview-follow-up-repair.md#recurring-preview-denial-investigation-2026-09-08).
+      see the repair and installation evidence (off-repository log `2026-08-28-artifact-preview-follow-up-repair.md`).
 
 The older audit entries below remain historical findings. The current
 ADR-0006/0013 contract permits transient, validated exact-file deliverable
@@ -280,7 +280,7 @@ that documented behavior without broadening the existing eligibility filter.
 
 ## Open items from the 2026-08-26 clean independent audit
 
-Source: [`docs/cloud/2026-08-26-clean-independent-audit.md`](cloud/2026-08-26-clean-independent-audit.md).
+Source: [`docs/archive/cloud/2026-08-26-clean-independent-audit.md`](archive/cloud/2026-08-26-clean-independent-audit.md).
 This pass did **not** reuse 2026-08-15 evidence. Playtest was excluded.
 
 ### Patch now (High, source-confirmed)
@@ -311,7 +311,7 @@ This pass did **not** reuse 2026-08-15 evidence. Playtest was excluded.
       write/exec (HTTP tools, mixed-risk MCP).
 
 Closed on 2026-08-26 with focused regression and compile evidence recorded in
-[`docs/logs/session/2026-08-26-high-severity-audit-repairs.md`](logs/session/2026-08-26-high-severity-audit-repairs.md).
+`2026-08-26-high-severity-audit-repairs.md` (off-repository log).
 
 ### Next (Medium, confirmed)
 
@@ -320,7 +320,7 @@ Closed on 2026-08-26 with focused regression and compile evidence recorded in
 - [x] **CON-GSL-002** — `permission.yaml` needs the same cross-process flock as
       `config.yaml`. Permission-file locking and fresh reads were repaired and
       tested on 2026-09-07 as **CON-GSL-901**; see the
-      [permission repair report](cloud/2026-09-07-permissions-repair.md).
+      [permission repair report](archive/cloud/2026-09-07-permissions-repair.md).
 - [x] **WFG-GSL-005** — Chat mode should omit tools from the provider payload;
       skips must not render as tool success.
 - [x] **NEG-GSL-006** — Unix session-dir `0o700` failure should abort pool init.
@@ -330,13 +330,13 @@ Closed on 2026-08-26 with focused regression and compile evidence recorded in
 CAS-GSL-001, WFG-GSL-005, NEG-GSL-006, CMP-GSL-001, and CMP-GSL-003 were
 closed on 2026-08-27 with focused regression, compile, Clippy, formatting, and
 source/documentation consistency evidence in the second batch of
-[`docs/logs/session/2026-08-27-medium-defect-campaign.md`](logs/session/2026-08-27-medium-defect-campaign.md).
+`2026-08-27-medium-defect-campaign.md` (off-repository log).
 Correction on 2026-09-07 (**CMP-GSL-901**): the earlier reconciliation incorrectly
 attributed permission-file locking to `37804170e`. That commit closed the
 `config.yaml` read-modify-write issue recorded below; it did not change
 `permission.yaml`. The permission-file issue is now separately repaired, with
 independent-process writer and existing-reader revocation regressions recorded
-in the [permission repair report](cloud/2026-09-07-permissions-repair.md).
+in the [permission repair report](archive/cloud/2026-09-07-permissions-repair.md).
 
 ### Third criticality batch
 
@@ -355,7 +355,7 @@ in the [permission repair report](cloud/2026-09-07-permissions-repair.md).
 These five findings were closed on 2026-08-27 with focused Rust and TUI
 regressions, Rust compile/Clippy/formatting, TUI typecheck, and scoped diff
 evidence in the third batch of
-[`docs/logs/session/2026-08-27-medium-defect-campaign.md`](logs/session/2026-08-27-medium-defect-campaign.md).
+`2026-08-27-medium-defect-campaign.md` (off-repository log).
 `DAT-GSL-002` was investigated but not counted in that batch: deleting
 workspace-keyed library state conflicts with the accepted pinned-session
 preservation contract in ADR-0015 and the existing workspace deletion
@@ -386,8 +386,8 @@ The source findings and two installed-app ACP defects were closed on 2026-08-27
 with focused regressions, Rust compile/Clippy/formatting, Desktop tests and
 typecheck, documentation tests, release packaging, reinstall, and installed-app
 Solo/Dual smoke evidence. See the completion section of
-[`docs/logs/session/2026-08-27-medium-defect-campaign.md`](logs/session/2026-08-27-medium-defect-campaign.md)
-and [`reports/2026-08-27-medium-defect-campaign.md`](../reports/2026-08-27-medium-defect-campaign.md).
+`2026-08-27-medium-defect-campaign.md` (off-repository log)
+and [`docs/archive/reports/2026-08-27-medium-defect-campaign.md`](archive/reports/2026-08-27-medium-defect-campaign.md).
 
 `AOC-GSL-001` and `ACP-GSL-002` record the conservative policy implemented
 from the audit evidence available at that time. They were superseded on
@@ -411,7 +411,7 @@ never shipped.
 These records close the repeated installed-app WebSearch/WebFetch approval
 regression observed in session `20260828_51`. Implementation and installed-app
 evidence are recorded in
-[`docs/logs/session/2026-08-27-auto-permission-persistence.md`](logs/session/2026-08-27-auto-permission-persistence.md).
+`2026-08-27-auto-permission-persistence.md` (off-repository log).
 
 ### Workspace approval regression (2026-09-07)
 
@@ -419,7 +419,7 @@ evidence are recorded in
       false `/dev/null...` mutation target, prompting in Autonomous mode. Source
       repair and regression cases are prepared; Rust test execution and installed-app
       verification remain pending. See the
-      [repair record](logs/session/2026-09-07-shell-comment-scope-prompts.md).
+      repair record (off-repository log `2026-09-07-shell-comment-scope-prompts.md`).
 
 ### Read-only shell navigation approvals (2026-09-16)
 
@@ -429,7 +429,7 @@ evidence are recorded in
       directory-change guards for mixed scripts with writes. Four inspector
       regression tests are added; execution and installed-app verification remain
       pending under the repository's explicit Cargo test/build authorization rule.
-      See the [repair record](logs/session/2026-09-16-read-only-navigation-approvals.md).
+      See the repair record (off-repository log `2026-09-16-read-only-navigation-approvals.md`).
 
 ### Remaining Medium decisions and external prerequisites
 
@@ -493,8 +493,8 @@ in the source audit's repair appendix.
 
 ### Upstream-triage and reliability follow-up — 2026-09-05
 
-Source: [`docs/logs/session/2026-09-04-upstream-goose-v149-triage.md`](logs/session/2026-09-04-upstream-goose-v149-triage.md)
-and [`docs/logs/session/2026-09-05-deep-research-stall-write-gate-deadlock.md`](logs/session/2026-09-05-deep-research-stall-write-gate-deadlock.md).
+Source: `2026-09-04-upstream-goose-v149-triage.md` (off-repository log)
+and `2026-09-05-deep-research-stall-write-gate-deadlock.md` (off-repository log).
 
 - [x] **UPSTREAM-GSL-001** — provider errors that have no HTTP status now use a
       URL-free message, so query credentials cannot reach the terminal fallback.
@@ -514,7 +514,7 @@ The following findings were held open for an explicit owner decision rather than
 a guessed timeout or policy. All four were decided and implemented on
 2026-09-07; the reasoning behind each contract is recorded at its
 implementation site and in
-[the session log](logs/session/2026-09-07-reliability-decision-register.md).
+the session log (off-repository log `2026-09-07-reliability-decision-register.md`).
 
 - [x] **REL-GSL-004** — a synchronous `delegate` runs under a 30-minute
       wall-clock budget (`GOSLING_SYNC_DELEGATE_TIMEOUT_SECS`, `0` to disable).
@@ -551,7 +551,7 @@ implementation site and in
       Redirects may not downgrade `https`, may not change host or port, and are
       capped at four hops — `reqwest` drops `Authorization` across an origin
       change but not vendor API-key headers. This closes the last unported item
-      from the [2026-09-04 upstream triage](logs/session/2026-09-04-upstream-goose-v149-triage.md);
+      from the 2026-09-04 upstream triage (off-repository log `2026-09-04-upstream-goose-v149-triage.md`);
       Snowflake keeps its own stricter vendor check.
 
 ## Open items from the 2026-08-15 exhaustive audit — recorded 2026-08-16
@@ -662,7 +662,7 @@ Nothing in this repo's own severity scheme uses bare "P0/P1"; High was the top
 populated tier that cycle (Critical count was zero per the 2026-08-15 audit's
 own tally). Three are now fixed; the fourth was scoped out as too large for a
 patch and routed. Full campaign evidence:
-[`docs/logs/session/2026-08-16-repair-defect-campaign.md`](logs/session/2026-08-16-repair-defect-campaign.md).
+`2026-08-16-repair-defect-campaign.md` (off-repository log).
 
 - [x] **AOC-GOS-004** (`1bf5a6ddb`) — `build_spec_from_agent` now drops a
       capability policy declared in a repo-committed agent file
@@ -670,14 +670,14 @@ patch and routed. Full campaign evidence:
       no longer grant its own delegate an extension the parent has enabled
       just by declaring `capabilities: {extensions: [...]}`. Global
       (operator-authored) agent files are unaffected. Regression tests cover
-      both. `docs/cloud/2026-08-15-audit-orchestration-contracts.md:234`.
+      both. `docs/archive/cloud/2026-08-15-audit-orchestration-contracts.md:234`.
 - [x] **CON-GSL-001** (`c314dae6a`) — `recover_tool_operations` now probes the
       dispatching OS process (`tool_operations.owner_pid`, schema v27) via the
       existing `subprocess::process_is_alive` before treating a foreign
       `started` row as abandoned, instead of trusting a per-instance UUID with
       no liveness signal. A live peer's in-flight tool survives a concurrent
       recover; a genuinely dead owner's is still recovered.
-      `docs/cloud/2026-08-15-audit-dataflow-core.md:187`.
+      `docs/archive/cloud/2026-08-15-audit-dataflow-core.md:187`.
 - [x] **MCP-GOS-001** (`72b23086d`) — `automation_script` and `computer_control`
       (all platform `#[cfg]` variants) now carry MCP `destructive_hint` /
       `open_world_hint` tool annotations, so a host other than Gosling's own
@@ -688,7 +688,7 @@ patch and routed. Full campaign evidence:
       the server into separate read/exec servers is a product-policy call the
       audit itself routes to a human owner, not part of this patch.
       Severity was inconsistent between docs (High in
-      `docs/cloud/2026-08-15-audit-orchestration-contracts.md:284-286` vs.
+      `docs/archive/cloud/2026-08-15-audit-orchestration-contracts.md:284-286` vs.
       Medium in `docs/logs/session/2026-08-16-acp-mcp-repair.md`'s inventory
       table); treated as High, the audit-of-record.
 - [ ] **ARC-GSL-002** — `gosling-providers` crate still owns the conversation
@@ -702,9 +702,9 @@ patch and routed. Full campaign evidence:
       a dedicated architecture pass rather than attempted as a repair-campaign
       patch, matching how `ARC-GSL-001`'s >=2000-line files were routed
       instead of split mid-repair (below).
-      `docs/cloud/2026-08-15-audit-architecture-invariants.md:352`. Two
+      `docs/archive/cloud/2026-08-15-audit-architecture-invariants.md:352`. Two
       `Provider` traits and 21 concrete impls left in core blur the boundary
-      further (`docs/cloud/audit-architecture-seam.md:126`).
+      further (`docs/archive/cloud/audit-architecture-seam.md:126`).
 
 ### Ledger correction
 
@@ -716,12 +716,12 @@ patch and routed. Full campaign evidence:
 
 ### Performance findings — reassessed 2026-08-17
 
-Source audit: [`docs/cloud/audit-performance-profile.md`](cloud/audit-performance-profile.md).
+Source audit: [`docs/archive/cloud/audit-performance-profile.md`](archive/cloud/audit-performance-profile.md).
 This ledger previously tracked only PERF-GSL-002 (below). The full PERF-GSL-001
 through 004 series and the new streaming finding recorded here are carried from
 that audit's §5/§6 inventory so they are not rediscovered from scratch. Full
 re-assessment and a new finding are in
-[`docs/logs/session/2026-08-17-performance-review.md`](logs/session/2026-08-17-performance-review.md).
+`2026-08-17-performance-review.md` (off-repository log).
 
 - [x] **PERF-GSL-001** — resolved 2026-08-17: the README now labels the command
       timings as historical and explicitly says they are not startup benchmarks.
@@ -769,13 +769,13 @@ re-assessment and a new finding are in
       missing-`choices` rejection. Implemented 2026-08-17 in
       `gosling-providers/src/formats/openai.rs`; validation and remaining
       measurement limits are recorded in
-      [`docs/logs/session/2026-08-17-performance-review.md`](logs/session/2026-08-17-performance-review.md).
+      `2026-08-17-performance-review.md` (off-repository log).
 
 #### Performance repair follow-up — 2026-09-02
 
 Source findings: PERF-GSL-006 through PERF-GSL-010 from the 2026-09-02
 performance audit. Confirmation evidence, validation, and residual trade-offs are recorded in
-[`docs/logs/session/2026-09-02-performance-repair.md`](logs/session/2026-09-02-performance-repair.md).
+`2026-09-02-performance-repair.md` (off-repository log).
 
 - [x] **PERF-GSL-006** — resolved 2026-09-02: FTS recall now materializes the
       bounded match set first and counts messages once for each matched session.
@@ -805,7 +805,7 @@ performance audit. Confirmation evidence, validation, and residual trade-offs ar
       production or release-build latency claim. All 147 session tests and
       crate-wide all-target Clippy pass; follow-up patch review has no remaining
       findings. Discovery, benchmark limits, and the repaired test/lint issues
-      are recorded in [the session log](logs/session/2026-09-06-snippet-optimization.md).
+      are recorded in the session log (off-repository log `2026-09-06-snippet-optimization.md`).
 
 #### Session storage optimization — 2026-09-06
 
@@ -826,7 +826,7 @@ performance audit. Confirmation evidence, validation, and residual trade-offs ar
       of 300 tool rounds (about 6 MB of content): median 7.89 ms → 0.19 ms per
       dispatch. Newest-wins now matches the sibling artifact-discovery lookup.
       Discovery register, benchmark limits, and follow-up review for both items
-      are in [the session log](logs/session/2026-09-06-session-storage-optimization.md).
+      are in the session log (off-repository log `2026-09-06-session-storage-optimization.md`).
 
 #### v1.2.1 release preparation — 2026-09-06
 
@@ -928,7 +928,7 @@ dedicated modularization pass rather than split mid-repair).
       the unsupported `assistant.reasoning_content` request field. The focused
       profile regression, all provider tests, the full `gosling` library suite,
       build, and warning-denying Clippy pass. See
-      [`2026-08-23-mistral-reasoning-content-422.md`](logs/session/2026-08-23-mistral-reasoning-content-422.md).
+      `2026-08-23-mistral-reasoning-content-422.md` (off-repository log).
 - [x] **Grok / xAI OAuth tool-schema rejection.** Fixed in `11806887c` —
       `formats/openai.rs::object_rooted_parameters` coerces union-rooted MCP
       tool schemas to an object root before they reach the provider. Residual:
@@ -1055,11 +1055,11 @@ end to end, unless the operator explicitly accepts a narrower development-only e
 ## Exhaustive defect-repair campaign — 2026-07-17
 
 Audit checkpoint:
-[`reports/2026-07-17-exhaustive-defect-audit-checkpoint.md`](../reports/2026-07-17-exhaustive-defect-audit-checkpoint.md).
+[`docs/archive/reports/2026-07-17-exhaustive-defect-audit-checkpoint.md`](archive/reports/2026-07-17-exhaustive-defect-audit-checkpoint.md).
 Repair plan and evidence:
-[`reports/2026-07-17-defect-campaign-plan.md`](../reports/2026-07-17-defect-campaign-plan.md)
+[`docs/archive/reports/2026-07-17-defect-campaign-plan.md`](archive/reports/2026-07-17-defect-campaign-plan.md)
 and
-[`reports/2026-07-17-defect-campaign-session-log.md`](../reports/2026-07-17-defect-campaign-session-log.md).
+[`docs/archive/reports/2026-07-17-defect-campaign-session-log.md`](archive/reports/2026-07-17-defect-campaign-session-log.md).
 
 The synchronized audit froze 34 findings. The repair campaign fixed 33 and
 left one explicitly dispositioned architectural residual; it also fixed one
@@ -1084,14 +1084,14 @@ local until a separate push is authorized.
       transfer); the facade (now ~1,460 lines of production code plus the
       untouched inline test module) keeps every public path unchanged.
       Behavior-preserving; no MOD-B suspects surfaced. Full run log:
-      [`docs/logs/session/2026-08-22-modularize-session-manager.md`](logs/session/2026-08-22-modularize-session-manager.md).
+      `2026-08-22-modularize-session-manager.md` (off-repository log).
 - [x] `crates/gosling/src/agents/platform_extensions/summon.rs` (2772 lines)
       modularized 2026-08-23 into seven `summon/*.rs` responsibility modules
       for source discovery, task tracking, loading, delegation, delegate
       configuration, asynchronous delegation, and MCP dispatch. The original
       module remains a compatibility facade and preserves every public path.
       Behavior-preserving; no MOD-B suspects surfaced. Full run log:
-      [`docs/logs/session/2026-08-23-modularize-summon.md`](logs/session/2026-08-23-modularize-summon.md).
+      `2026-08-23-modularize-summon.md` (off-repository log).
 - [x] `ui/desktop/src/main.ts` (3614 lines) modularized 2026-09-01 into
       eleven `main/*.ts` responsibility modules for menu localization,
       authorized Git IPC, backend certificate trust, allowlist retrieval,
@@ -1099,13 +1099,13 @@ local until a separate push is authorized.
       application-menu installation. The original executable remains the
       Forge compatibility facade at 1,861 lines. Behavior-preserving; BUG-001
       was recorded and routed without repair. Full run log:
-      [`docs/logs/session/2026-09-01-modularize-desktop-main.md`](logs/session/2026-09-01-modularize-desktop-main.md).
+      `2026-09-01-modularize-desktop-main.md` (off-repository log).
 - [x] `crates/gosling/src/acp/server.rs` (5136 lines) modularized 2026-09-01
       into responsibility modules for tests, extension selection, activation,
       initialization, message/tool projection, prompt runs, configuration, and
       transport. The original module remains a 655-line compatibility facade.
       Behavior-preserving; no MOD-B suspects surfaced. Full run log:
-      [`docs/logs/session/2026-09-01-modularize-acp-server.md`](logs/session/2026-09-01-modularize-acp-server.md).
+      `2026-09-01-modularize-acp-server.md` (off-repository log).
 - [x] `crates/gosling/src/agents/agent.rs` (5521 lines) modularized 2026-09-01
       into responsibility modules for tests, hooks/steering, frontend and
       extension state, durable tool dispatch, reply preparation/streaming,
@@ -1113,7 +1113,7 @@ local until a separate push is authorized.
       532-line compatibility facade. The existing 1,124-line streaming
       turn-loop stays intact as one documented state-machine cohesion exception.
       Behavior-preserving; no MOD-B suspects surfaced. Full run log:
-      [`docs/logs/session/2026-09-01-modularize-agent.md`](logs/session/2026-09-01-modularize-agent.md).
+      `2026-09-01-modularize-agent.md` (off-repository log).
 - [x] Modularize all routed >=2000-line files in dedicated changes, preserving
       behavior and avoiding mixed repair/refactor commits.
 - [x] Run the added Rust regression suite, workspace build, and Clippy before
@@ -1124,7 +1124,7 @@ local until a separate push is authorized.
 ## Defect-repair campaign — 2026-07-16
 
 Full inventory, skill disposition, and repair log:
-[`reports/2026-07-16-defect-audit-and-repair.md`](../reports/2026-07-16-defect-audit-and-repair.md).
+[`docs/archive/reports/2026-07-16-defect-audit-and-repair.md`](archive/reports/2026-07-16-defect-audit-and-repair.md).
 42 defects found across 12 audit lenses, grouped into locality-based repair
 stages. 22 repaired under `repair-defect-campaign` gates (patch, regression
 test, change review, commit per stage) across three passes; the remaining 20
@@ -1134,7 +1134,7 @@ below. Track per-stage status in those reports rather than duplicating them
 here.
 
 Corroborates two previously-deferred, still-open findings from
-`reports/2026-07-10-audit-skills-pack-report.md`: the `/status` static-200
+`docs/archive/reports/2026-07-10-audit-skills-pack-report.md`: the `/status` static-200
 health lie (there: FSR-SRV-001, here: OPS-001 — repaired in this pass) and
 the hardcoded `exit_type="normal"` telemetry (there: FSR-SRV-002, here:
 OPS-003 — repaired in the 2026-07-18 follow-up campaign below). Correction:
@@ -1149,7 +1149,7 @@ CI confirm both before merge.
 ## Audit and repair campaign — 2026-07-18
 
 Full disposition, architecture-invariant compliance check, and repair log:
-[`reports/2026-07-18-audit-repair-campaign.md`](../reports/2026-07-18-audit-repair-campaign.md).
+[`docs/archive/reports/2026-07-18-audit-repair-campaign.md`](archive/reports/2026-07-18-audit-repair-campaign.md).
 Repaired 13 of the 2026-07-16 campaign's 20 open defects (ORCH-003, CON-003,
 OPS-002, OPS-003, OPS-004, OPS-005, INV-001, INV-002, GUI-002, GUI-004,
 GUI-005, SEC-003, CON-001); deferred 5 with stated reasoning (ORCH-002,
@@ -1159,13 +1159,13 @@ above for `gosling-server` and `ui/desktop`.
 ## Twelve-lens audit and defect-repair campaign — 2026-07-18
 
 Audit report and machine-readable inventory:
-[`reports/2026-07-18-twelve-lens-agent-skills-audit.md`](../reports/2026-07-18-twelve-lens-agent-skills-audit.md)
+[`docs/archive/reports/2026-07-18-twelve-lens-agent-skills-audit.md`](archive/reports/2026-07-18-twelve-lens-agent-skills-audit.md)
 and
-[`reports/2026-07-18-twelve-lens-agent-skills-findings.json`](../reports/2026-07-18-twelve-lens-agent-skills-findings.json).
+[`docs/archive/reports/2026-07-18-twelve-lens-agent-skills-findings.json`](archive/reports/2026-07-18-twelve-lens-agent-skills-findings.json).
 Repair plan and execution evidence:
-[`reports/2026-07-18-twelve-lens-defect-campaign-plan.md`](../reports/2026-07-18-twelve-lens-defect-campaign-plan.md)
+[`docs/archive/reports/2026-07-18-twelve-lens-defect-campaign-plan.md`](archive/reports/2026-07-18-twelve-lens-defect-campaign-plan.md)
 and
-[`reports/2026-07-18-twelve-lens-defect-campaign-session-log.md`](../reports/2026-07-18-twelve-lens-defect-campaign-session-log.md).
+[`docs/archive/reports/2026-07-18-twelve-lens-defect-campaign-session-log.md`](archive/reports/2026-07-18-twelve-lens-defect-campaign-session-log.md).
 
 The catalog-driven audit froze 10 findings. All 10 were repaired: plaintext
 prompt secret profiles, renderer filesystem self-authorization, unenforced
@@ -1210,7 +1210,7 @@ mutation was performed.
 ## Six-lens audit and repair campaign — 2026-08-12
 
 Full inventory and repair evidence:
-[`reports/2026-08-12-six-lens-agent-skills-audit-repair.md`](../reports/2026-08-12-six-lens-agent-skills-audit-repair.md).
+[`docs/archive/reports/2026-08-12-six-lens-agent-skills-audit-repair.md`](archive/reports/2026-08-12-six-lens-agent-skills-audit-repair.md).
 
 - [x] On explicit CLI turn cancellation, close undispatched sibling tool requests with terminal,
       idempotent responses while preserving ledger-only reconnect recovery and the existing in-doubt

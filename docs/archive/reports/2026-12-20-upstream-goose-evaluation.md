@@ -3,7 +3,7 @@
 **Date:** 2026-12-20  
 **Upstream Repository:** `https://github.com/aaif-goose/goose` (checked at **v1.64.0**, published 2026-12-17, and `main` through `d7dcf763` on 2026-12-18)  
 **Local Repository:** `gosling` (`main` at `6ed71bbe9`, source version `1.5.0`)  
-**Previous Comparison Baseline:** [goose-comparison.md](../documentation/docs/guides/goose-comparison.md) (last checked 2026-09-16 against Goose **v1.50.1**)  
+**Previous Comparison Baseline:** [goose-comparison.md](../../../documentation/docs/guides/goose-comparison.md) (last checked 2026-09-16 against Goose **v1.50.1**)  
 **Scope:** Read-only architectural, feature, vision, research, and TODO evaluation. No code or implementation changes were made.
 
 ---

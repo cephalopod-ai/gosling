@@ -150,7 +150,7 @@ replays per finding. Findings marked "open — queued" were not yet repaired.
 All eight remaining actionable Desktop findings (G115, G121, G134, G206, G210, G213, G215 and G216)
 now have source repairs and focused regression coverage. Browser replays cover idle
 disconnect/reconnect, same-ID backend preview isolation and repeated image/SVG tab switching. See the
-[continuation record](../logs/session/2026-09-29-remaining-playtest-repairs.md#resumed-desktop-backend-repairs).
+continuation record (off-repository log `2026-09-29-remaining-playtest-repairs.md`).
 Native Electron startup fault dialogs, crash/relaunch recovery, folder-picker handoff and macOS
 notification delivery were not replayed. Those verification items and existing product decisions
 remain open; the original 127-card outcomes above remain historical.

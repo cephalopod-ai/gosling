@@ -182,14 +182,14 @@ The Rust core owns agent execution, provider contracts, permissions, session per
 The latest full campaign is the [2026-09-27 playtest](docs/cloud/2026-09-27-live-all-scenarios-playtest.md):
 65 pass, 8 partial, 47 fail, 3 blocked, and 4 pending across 127 cards before the subsequent repairs.
 Those historical card outcomes have not been replaced by a new full replay. The
-[September 29 Desktop continuation](docs/logs/session/2026-09-29-remaining-playtest-repairs.md#resumed-desktop-backend-repairs)
+September 29 Desktop continuation (off-repository log `2026-09-29-remaining-playtest-repairs.md`)
 repaired the eight remaining actionable Desktop findings and passed **211 test files / 1,628 tests**,
 typecheck, ESLint, i18n checks, and focused reconnect, backend-isolation, and image/SVG browser replays.
 
 A local **1.4.0 macOS arm64** package was rebuilt, ad-hoc signed, hash-verified, installed, and
 successfully launched on September 29. The installed backend and chat interface were observed;
 the September 13 Keychain startup wait did not recur in this launch. See the
-[install record](docs/logs/session/2026-09-29-gui-install-documentation.md#gui-build-and-install-evidence).
+install record (off-repository log `2026-09-29-gui-install-documentation.md`).
 Native fault dialogs, crash/recovery, folder-picker handoff, notification delivery, clean shutdown,
 and the distributable signing/notarization, updater, and clean-machine matrix still need their
 separate checks. Source and local-install evidence do not establish publication; confirm download

@@ -13,10 +13,10 @@ before patching. The parent validated reported causes and grouped repairs using
 repair-defect-patchset. Audit reports preserve their original observations;
 post-repair dispositions belong below and in the linked execution record.
 
-- [Data flow](../../generated/today-audit/dataflow/report.md)
-- [Workflow](../../generated/today-audit/workflow/report.md)
-- [Reliability](../../generated/today-audit/reliability/report.md)
-- [Architecture and drift](../../generated/today-audit/architecture/report.md)
+- [Data flow](../generated/today-audit/dataflow/report.md)
+- [Workflow](../generated/today-audit/workflow/report.md)
+- [Reliability](../generated/today-audit/reliability/report.md)
+- [Architecture and drift](../generated/today-audit/architecture/report.md)
 - [Execution and validation record](../logs/session/2026-09-08-evening-audit-repairs.md)
 
 ## Findings and disposition
@@ -57,7 +57,7 @@ An independent reviewer checked the repaired workflows and found three completen
 gaps within the original findings: filesystem uncertainty, lease-only cancellation,
 and CLI cancellation versus EOF. All were repaired and rechecked. The reviewer
 implemented the final CLI consumer fix; the parent independently reviewed that patch.
-See the [closing review](../../generated/today-audit/review/report.md).
+See the [closing review](../generated/today-audit/review/report.md).
 
 The final completeness pass matched all ten IDs to repaired paths and evidence,
 checked generated contracts and documentation, and found no remaining in-scope

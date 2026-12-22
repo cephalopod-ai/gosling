@@ -92,7 +92,7 @@ multiple adapter processes remain a later schema/lifecycle decision.
 PG-50 remains valid historical evidence only for exact revision
 `b921e6ee1299dba2207ab27ab6fd9452cc57aa26`. The current candidate contains later foundation changes
 and therefore does not inherit that acceptance. The local audit is recorded in
-[`../../logs/session/2026-08-14-shell-pg50-local-audit.md`](../../logs/session/2026-08-14-shell-pg50-local-audit.md).
+`2026-08-14-shell-pg50-local-audit.md` (off-repository log).
 
 This supersedes the "not ready" decision recorded here before 2026-08-14. The former Gate 4
 process boundary is useful and merged; the former instruction to begin Gate 5 UI was superseded by:

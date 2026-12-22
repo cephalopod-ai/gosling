@@ -1,17 +1,17 @@
 # gosling Release Checklist
 
 This is a maintainer-owned publish gate. Documentation preparation does not check
-any item automatically. The current source baseline is `v1.5.0`; preserve published
+any item automatically. The current source baseline is `v1.6.0`; preserve published
 historical tags rather than rewriting them.
 
-The [September 29 local install](docs/logs/session/2026-09-29-gui-install-documentation.md#gui-build-and-install-evidence)
+The September 29 local install (off-repository log `2026-09-29-gui-install-documentation.md`)
 passed arm64 packaging, ad-hoc signature/hash checks, and normal GUI/backend launch. It does not
 complete the signed-release, clean-account, shutdown, recovery, or updater gates below.
 
 ## Version and source identity
 
 - [ ] The release commit is reviewed, immutable for the tag, and based on the intended `main` revision.
-- [ ] `Cargo.toml`, workspace entries in `Cargo.lock`, `ui/desktop/package.json`, packaged app metadata, About, and `gosling --version` all report `1.5.0`.
+- [ ] `Cargo.toml`, workspace entries in `Cargo.lock`, `ui/desktop/package.json`, packaged app metadata, About, and `gosling --version` all report `1.6.0`.
 - [ ] The ACP schema and generated TypeScript SDK match the release source. They do not carry the app version; the deleted Desktop OpenAPI schema is not recreated or staged.
 - [ ] `README.md`, `RELEASE.md`, and the candidate release notes match the final release scope.
 - [ ] Contributor and goose upstream attribution remain intact.

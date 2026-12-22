@@ -4,12 +4,13 @@ gosling releases are built and published by GitHub Actions from version tags. Pr
 
 ## Current release target
 
-The current source baseline is **v1.4.0**; see the
-[source and build notes](documentation/docs/release-notes/v1.4.0.md). The September 29 Desktop
-repairs and local macOS arm64 rebuild, reinstall, and normal launch have recorded evidence.
-Publication status was not checked during that local task. A local package or installation is
-validation evidence only; it is not a published release artifact. The release owner must confirm
-the target and final source before tagging.
+The workspace and Desktop manifests are at **v1.6.0**. No v1.6.0 release notes exist yet; the
+latest are for [v1.5.0](documentation/docs/release-notes/v1.5.0.md). Write them before tagging.
+The [v1.4.0 notes](documentation/docs/release-notes/v1.4.0.md) record the last documented local
+macOS arm64 install (September 29). A local package or installation is validation evidence only;
+it is not a published release artifact. The release owner must confirm the target, the final
+source and the publication state before tagging.
+
 Release versions increment the single-digit
 patch component and carry at 9: `v1.2.1` through `v1.2.9`, then `v1.3.0`, and
 `v1.9.9` carries to `v2.0.0`.
