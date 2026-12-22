@@ -223,3 +223,18 @@ For non-trivial documentation or governance changes, create or update a session 
 * files changed
 * validation run
 * risks or follow-ups
+
+## Repository stewardship
+
+Trace tool permissions, agent instructions and compatibility across clients.
+
+Use local contracts and current source. No Giles installation or sidecar is
+needed. Preserve local approval gates, safety rules and mandatory reads.
+For the affected scope, identify who owns each contract and who consumes it.
+Keep one authoritative record per fact. Link superseded guidance to its
+replacement and retain provenance. Treat archives as historical evidence.
+Verify generation, retention and downstream use before excluding artifacts.
+
+Report the objective, result, changes, checks and evidence, open issues and
+any next step. Separate check execution from finding status and confidence.
+Distinguish self-checks from independent verification and actual delivery.
