@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const run = require('./run-build-command');
 const { expectedPackageDirectory, verifyShellPackage } = require('./shell-package-verifier');
 const { resolveConsumerManifest } = require('./shell-consumer');
 const { shellBinaryStagePath, targetFor } = require('./shell-forge-profile');
@@ -39,12 +39,6 @@ function rustTarget(platform, architecture) {
 
 function hostTarget(platform = process.platform, architecture = process.arch) {
   return rustTarget(platform, architecture);
-}
-
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, { stdio: 'inherit', ...options });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} failed with exit code ${result.status}`);
 }
 
 function packageShell(input, dependencies = {}) {
