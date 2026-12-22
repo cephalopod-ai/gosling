@@ -3,6 +3,12 @@
 Index of repo-local documentation for the `gosling` fork. See `UPSTREAM.md`
 for the relationship to cephalopod-ai/gosling.
 
+## Finding and updating records
+
+- Consult [TODO.md](TODO.md) and [test-ledger.md](polish/test-ledger.md). Keep polish results scoped to that campaign. Test picker visibility and saved-model compatibility separately.
+- For historical evidence, start with [the archive ledger](archive/LEDGER.md). Look up a named entry only for provenance. Exclude archived material from routine searches.
+- Before archiving, link unresolved items and closure criteria to the source path and revision. In handoffs, list changed paths, check results, skips and remaining risks.
+
 ## Standard sections
 
 - [Authentication and credential assessment](cloud/2026-12-13-authentication-assessment.md) — account selection, Settings, prompts, sessions and deployment guidance
