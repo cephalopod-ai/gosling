@@ -60,7 +60,7 @@ pub enum ModelError {
 }
 
 /// Default model for GCP Vertex AI.
-pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
+pub const DEFAULT_MODEL: &str = "gemini-4-neon";
 
 pub const KNOWN_MODELS: &[&str] = &[
     "claude-opus-5-6",
@@ -69,23 +69,10 @@ pub const KNOWN_MODELS: &[&str] = &[
     "claude-haiku-5-5",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-sonnet-4-6",
-    "claude-opus-4-5@20251101",
-    "claude-haiku-4-5@20251001",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
     "gemini-helium",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.1-pro-preview",
-    "gemini-3-flash-preview",
 ];
 
 /// Represents available GCP Vertex AI models for gosling.

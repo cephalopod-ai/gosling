@@ -47,15 +47,10 @@ pub const CLAUDE_CODE_DOC_URL: &str = "https://code.claude.com/docs/en/setup";
 const CLAUDE_CODE_KNOWN_MODELS: &[&str] = &[
     "claude-opus-5-6",
     "claude-opus-5-5",
-    "claude-opus-5",
     "claude-sonnet-5-6",
     "claude-sonnet-5-5",
-    "claude-sonnet-5",
     "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-fable-5",
     "claude-haiku-5-5",
-    "claude-haiku-4-5",
 ];
 
 /// How many prior messages to replay to a freshly spawned CLI child process
@@ -266,24 +261,16 @@ fn ask_user_question_response(
 }
 
 /// Maps a model value the CLI advertises onto the name Gosling passes back to it
-/// as `--model`. Fable 5 and Fable 5.1 are separate models the CLI serves side by
-/// side under separate names, and only a CLI new enough to advertise
-/// `claude-fable-5-1` accepts it — an older one returns a terminal model error —
-/// so each generation maps to itself rather than the newer name standing in for
-/// both.
+/// as `--model`. Each generation maps to itself, and a bare tier alias maps to the
+/// newest model of that tier. Models before Claude 5.2 are no longer offered.
 fn current_claude_model(model: &str) -> Option<&'static str> {
     match model.strip_suffix("[1m]").unwrap_or(model) {
-        "best" | "opus" | "claude-opus-5" => Some("claude-opus-5"),
-        "claude-opus-5-6" => Some("claude-opus-5-6"),
+        "best" | "opus" | "claude-opus-5-6" => Some("claude-opus-5-6"),
         "claude-opus-5-5" => Some("claude-opus-5-5"),
-        "claude-sonnet-5-6" => Some("claude-sonnet-5-6"),
+        "sonnet" | "claude-sonnet-5-6" => Some("claude-sonnet-5-6"),
         "claude-sonnet-5-5" => Some("claude-sonnet-5-5"),
-        "sonnet" | "claude-sonnet-5" => Some("claude-sonnet-5"),
-        "fable" | "claude-fable-5" => Some("claude-fable-5"),
-        "claude-fable-5-2" => Some("claude-fable-5-2"),
-        "claude-fable-5-1" => Some("claude-fable-5-1"),
-        "claude-haiku-5-5" => Some("claude-haiku-5-5"),
-        "haiku" | "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => Some("claude-haiku-4-5"),
+        "fable" | "claude-fable-5-2" => Some("claude-fable-5-2"),
+        "haiku" | "claude-haiku-5-5" => Some("claude-haiku-5-5"),
         _ => None,
     }
 }
@@ -2124,68 +2111,56 @@ mod tests {
         assert_eq!(extract_model_aliases(response.as_ref()), expected);
     }
 
-    /// Values captured from a live `claude` 2.1.259 initialize response.
     #[test]
     fn test_normalize_model_names_uses_current_claude_models() {
         let models = normalize_model_names(vec![
             "default".to_string(),
             "opus[1m]".to_string(),
-            "claude-fable-5-1[1m]".to_string(),
+            "claude-fable-5-2[1m]".to_string(),
             "sonnet".to_string(),
-            "claude-haiku-4-5-20251001".to_string(),
+            "claude-haiku-5-5".to_string(),
             "claude-opus-4-8".to_string(),
         ]);
 
         assert_eq!(
             models,
             vec![
-                "claude-opus-5",
-                "claude-sonnet-5",
-                "claude-fable-5-1",
-                "claude-haiku-4-5",
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
+                "claude-fable-5-2",
+                "claude-haiku-5-5",
             ]
         );
     }
 
-    /// A CLI too old to serve Fable 5.1 advertises the 5 generation instead, and
-    /// must be offered that name — passing it `claude-fable-5-1` returns a terminal
-    /// model error. Values captured from `claude` 2.1.228.
+    /// Models before Claude 5.2 are no longer offered, even when the CLI still
+    /// advertises them.
     #[test]
-    fn test_normalize_model_names_keeps_older_fable_on_older_cli() {
+    fn test_normalize_model_names_drops_models_before_5_2() {
         let models = normalize_model_names(vec![
-            "default".to_string(),
-            "opus[1m]".to_string(),
+            "claude-fable-5-1[1m]".to_string(),
             "claude-fable-5[1m]".to_string(),
-            "sonnet".to_string(),
-            "haiku".to_string(),
+            "claude-opus-5".to_string(),
+            "claude-sonnet-5".to_string(),
+            "claude-haiku-4-5-20251001".to_string(),
+            "claude-sonnet-5-5".to_string(),
         ]);
 
-        assert_eq!(
-            models,
-            vec![
-                "claude-opus-5",
-                "claude-sonnet-5",
-                "claude-fable-5",
-                "claude-haiku-4-5",
-            ]
-        );
+        assert_eq!(models, vec!["claude-sonnet-5-5"]);
     }
 
     #[test_case(
         json!({"models": [
             {"value": "default", "resolvedModel": "claude-opus-5-5[1m]"},
             {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5"},
-            {"value": "claude-fable-5-1[1m]", "resolvedModel": "claude-fable-5-1"},
-            {"value": "haiku", "resolvedModel": "claude-haiku-4-5-20251001"},
+            {"value": "claude-fable-5-2[1m]", "resolvedModel": "claude-fable-5-2"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5"},
             {"value": "claude-sonnet-5", "resolvedModel": "claude-sonnet-5"},
             {"value": "claude-opus-5", "resolvedModel": "claude-opus-5"},
             {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8"}
         ]}),
-        vec![
-            "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5",
-            "claude-fable-5-1", "claude-haiku-4-5"
-        ]
-        ; "cli_2_1_284_resolves_sonnet_to_5_5"
+        vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]
+        ; "cli_resolving_to_5_5_lists_it_and_drops_older_models"
     )]
     #[test_case(
         json!({"models": [
@@ -2199,29 +2174,18 @@ mod tests {
     )]
     #[test_case(
         json!({"models": [
-            {"value": "default", "resolvedModel": "claude-opus-5-5[1m]"},
-            {"value": "opus[1m]", "resolvedModel": "claude-opus-5-5[1m]"},
-            {"value": "claude-fable-5-1[1m]", "resolvedModel": "claude-fable-5-1"},
-            {"value": "sonnet", "resolvedModel": "claude-sonnet-5"},
-            {"value": "haiku", "resolvedModel": "claude-haiku-4-5-20251001"}
-        ]}),
-        vec!["claude-opus-5-5", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-4-5"]
-        ; "cli_2_1_282_resolves_opus_to_5_5"
-    )]
-    #[test_case(
-        json!({"models": [
             {"value": "default", "resolvedModel": "claude-opus-5[1m]"},
             {"value": "opus[1m]", "resolvedModel": "claude-opus-5[1m]"},
             {"value": "claude-fable-5-1[1m]", "resolvedModel": "claude-fable-5-1"},
             {"value": "sonnet", "resolvedModel": "claude-sonnet-5"},
             {"value": "haiku", "resolvedModel": "claude-haiku-4-5-20251001"}
         ]}),
-        vec!["claude-opus-5", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-4-5"]
-        ; "cli_2_1_259_resolves_opus_to_5"
+        Vec::<&str>::new()
+        ; "a_cli_that_only_serves_older_models_lists_none"
     )]
     #[test_case(
         json!({"models": [{"value": "opus[1m]"}, {"value": "sonnet"}]}),
-        vec!["claude-opus-5", "claude-sonnet-5"]
+        vec!["claude-opus-5-6", "claude-sonnet-5-6"]
         ; "aliases_without_resolved_models_still_map"
     )]
     fn test_listed_models_follow_what_the_cli_resolves(response: Value, expected: Vec<&str>) {
@@ -2239,7 +2203,7 @@ mod tests {
             "claude-opus-4-8".to_string(),
         ]);
 
-        assert_eq!(models, vec!["claude-sonnet-5", "claude-haiku-4-5"]);
+        assert_eq!(models, vec!["claude-sonnet-5-6", "claude-haiku-5-5"]);
     }
 
     #[test]
@@ -2473,7 +2437,7 @@ sleep 30
                 .await
                 .unwrap()
                 .unwrap();
-        assert_eq!(models, ["claude-sonnet-5"]);
+        assert_eq!(models, ["claude-sonnet-5-6"]);
     }
 
     #[tokio::test]

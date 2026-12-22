@@ -38,7 +38,7 @@ const DEFAULT_MODEL: &str = "muse-spark-1.3";
 const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RUN_DURATION: Duration = Duration::from_secs(30 * 60);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
-const KNOWN_MODELS: &[&str] = &["muse-spark-1.3", "muse-wonder-1.0", "muse-spark-1.2"];
+const KNOWN_MODELS: &[&str] = &["muse-spark-1.3", "muse-wonder-1.0"];
 
 pub struct MuseCodeProvider {
     cli: Arc<MuseCli>,

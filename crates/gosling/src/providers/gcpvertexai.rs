@@ -801,7 +801,7 @@ mod tests {
     fn test_provider_metadata() {
         let metadata = GcpVertexAIProvider::metadata();
         assert!(!metadata.known_models.is_empty());
-        assert_eq!(metadata.default_model, "gemini-3.8-flash");
+        assert_eq!(metadata.default_model, "gemini-4-neon");
         assert_eq!(metadata.config_keys.len(), 6);
     }
 }

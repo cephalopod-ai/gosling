@@ -23,7 +23,7 @@ use rmcp::model::Tool;
 pub const OPENROUTER_PROVIDER_NAME: &str = "openrouter";
 const OPENROUTER_PARAMETERS_CONFIG_KEY: &str = "OPENROUTER_PARAMETERS";
 pub const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-5.6";
-pub const OPENROUTER_DEFAULT_FAST_MODEL: &str = "google/gemini-3.5-flash-lite";
+pub const OPENROUTER_DEFAULT_FAST_MODEL: &str = "anthropic/claude-haiku-5.5";
 pub const OPENROUTER_MODEL_PREFIX_ANTHROPIC: &str = "anthropic";
 
 // OpenRouter can run many models, we suggest the default
@@ -35,7 +35,6 @@ pub const OPENROUTER_KNOWN_MODELS: &[&str] = &[
     "openai/gpt-6.3-astra",
     "openai/gpt-6.2-sol",
     "google/gemini-4-neon",
-    "google/gemini-3.5-flash-lite",
     "x-ai/grok-4.7",
     "deepseek/deepseek-v4.1-flash",
     "qwen/qwen3-coder-next",

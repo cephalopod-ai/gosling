@@ -97,18 +97,6 @@ pub const CHATGPT_CODEX_KNOWN_MODELS: &[ChatGptCodexModelAttrs] = &[
         name: "gpt-6-luna",
         reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
     },
-    ChatGptCodexModelAttrs {
-        name: "gpt-5.6-sol",
-        reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
-    },
-    ChatGptCodexModelAttrs {
-        name: "gpt-5.6-terra",
-        reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
-    },
-    ChatGptCodexModelAttrs {
-        name: "gpt-5.6-luna",
-        reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
-    },
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1888,6 +1876,9 @@ mod tests {
         assert!(!models.contains(&"gpt-5.5"));
         assert!(!models.contains(&"gpt-5.4"));
         assert!(!models.contains(&"gpt-5.4-mini"));
+        for retired in ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+            assert!(!models.contains(&retired), "{retired} is no longer offered");
+        }
     }
 
     #[test_case(
@@ -1901,14 +1892,14 @@ mod tests {
         "gpt-6.1-sol keeps max as its ceiling"
     )]
     #[test_case(
-        "gpt-5.6-sol",
+        "gpt-6-sol",
         &["low", "medium", "high", "xhigh", "max"];
-        "gpt-5.6-sol keeps max as its ceiling (backend rejects ultra over HTTP)"
+        "gpt-6-sol keeps max as its ceiling (backend rejects ultra over HTTP)"
     )]
     #[test_case(
-        "gpt-5.6-luna",
+        "gpt-6-luna",
         &["low", "medium", "high", "xhigh", "max"];
-        "gpt-5.6-luna keeps max as its ceiling"
+        "gpt-6-luna keeps max as its ceiling"
     )]
     #[test_case("unknown-model", &["medium", "high"]; "unknown model gets default reasoning levels")]
     fn test_reasoning_levels_for_model(model: &str, expected: &[&str]) {

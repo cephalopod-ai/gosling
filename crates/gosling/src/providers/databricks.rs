@@ -60,13 +60,11 @@ static DATABRICKS_ENDPOINT_INFO_CACHE: LazyLock<
     Mutex<std::collections::HashMap<String, CachedDatabricksEndpointInfo>>,
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 pub const DATABRICKS_DEFAULT_MODEL: &str = "databricks-claude-sonnet-5-6";
-pub const DATABRICKS_DEFAULT_FAST_MODEL: &str = "databricks-claude-haiku-4-5";
+pub const DATABRICKS_DEFAULT_FAST_MODEL: &str = "databricks-claude-haiku-5-5";
 pub const DATABRICKS_KNOWN_MODELS: &[&str] = &[
     "databricks-claude-sonnet-5-6",
     "databricks-claude-opus-5-6",
     "databricks-claude-haiku-5-5",
-    "databricks-claude-sonnet-4-6",
-    "databricks-claude-haiku-4-5",
     "databricks-meta-llama-3-3-70b-instruct",
     "databricks-meta-llama-3-1-405b-instruct",
 ];

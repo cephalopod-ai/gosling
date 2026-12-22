@@ -31,27 +31,13 @@ use rmcp::model::Tool;
 pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-6";
 pub const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-5-5";
 const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
-    // Claude 5 models
+    // Claude 5.2 and later
     "claude-opus-5-6",
     "claude-sonnet-5-6",
     "claude-fable-5-2",
     "claude-haiku-5-5",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
-    "claude-fable-5-1",
-    "claude-opus-5",
-    "claude-fable-5",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    // Claude 4.6 models
-    "claude-opus-4-6",
-    "claude-sonnet-4-6",
-    // Claude 4.5 models with aliases
-    "claude-haiku-4-5",
-    "claude-haiku-4-5-20251001",
-    "claude-opus-4-5",
-    "claude-opus-4-5-20251101",
 ];
 
 const ANTHROPIC_DOC_URL: &str = "https://platform.claude.com/docs/en/models/overview";
