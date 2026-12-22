@@ -150,3 +150,18 @@
 | 2026-12-22 | reports/2026-08-27-repository-defect-closeout.md | [record](reports/2026-08-27-repository-defect-closeout.md) | 2026-08-27-repository-defect-closeout: Audit, repair campaign or plan record | Dated evidence; open items are in docs/TODO.md | [current](../TODO.md) | 214a64cf4e114ae9b04ccb0dd87390edfbdd97915b5641291ec1ec7fb8ff5e25 |
 | 2026-12-22 | reports/2026-12-20-upstream-goose-evaluation.md | [record](reports/2026-12-20-upstream-goose-evaluation.md) | 2026-12-20-upstream-goose-evaluation: Audit, repair campaign or plan record | Dated evidence; open items are in docs/TODO.md | [current](../TODO.md) | 7a557645df63691b4ee32f44920591d392274c8b99de9a34da5a19b5586d0fcc |
 | 2026-12-22 | reports/ADR-2026-07-12-tagteam-workflow.md | [record](reports/ADR-2026-07-12-tagteam-workflow.md) | ADR-2026-07-12-tagteam-workflow: Audit, repair campaign or plan record | Dated evidence; open items are in docs/TODO.md | [current](../TODO.md) | ddcea7e91689b1d8b34cd0617d5bc7a7ad88dbcf0bfe348d2a44e9d8f826a6b9 |
+
+## Copy verification
+
+The table records original bytes. For these relocated files the stored copy differs.
+Use the matching table row for the original path. With full history, run
+`git show '<revision>:<original path>' | shasum -a 256` to verify the source.
+Use `shasum -a 256` on the archived path to check the copy against this list.
+
+| Copy | Original revision | Copy SHA-256 |
+| --- | --- | --- |
+| [2026-08-26-clean-independent-audit.md](cloud/2026-08-26-clean-independent-audit.md) | `364b610a5844` | `cddf43146c3a50be86ad77a7d0ba8bd38be20ea1dc665660aa3527690038de40` |
+| [2026-09-08-evening-audit-repair.md](cloud/2026-09-08-evening-audit-repair.md) | `364b610a5844` | `8842e438ff1ffbead1033d6acebd3bc33f5a98c4a7e22542469e659c49d5f92d` |
+| [2026-09-13-consolidated-audit-repair.md](cloud/2026-09-13-consolidated-audit-repair.md) | `364b610a5844` | `8f71ab068ede4a0d814d094419ae9d4d530b2b4e2d60b10af897a5b6183a8f9b` |
+| [2026-07-18-twelve-lens-agent-skills-audit.md](reports/2026-07-18-twelve-lens-agent-skills-audit.md) | `364b610a5844` | `eb6c1e1fa09e589f3ccf3c025db045e6f986973938781e27b78ac6785e90f6c1` |
+| [2026-12-20-upstream-goose-evaluation.md](reports/2026-12-20-upstream-goose-evaluation.md) | `364b610a5844` | `627684d804b20f9697540fb757b89610959a166826f2dc58c2d6c9be87cf31f1` |
