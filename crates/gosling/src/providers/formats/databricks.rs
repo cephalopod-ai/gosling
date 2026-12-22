@@ -1,7 +1,7 @@
 use crate::conversation::message::{Message, MessageContent};
 use crate::providers::formats::anthropic::{
     adaptive_output_effort, model_supports_temperature, thinking_budget_tokens,
-    thinking_type_for_provider, ThinkingType,
+    thinking_type_for_provider, without_unreplayable_thinking, ThinkingType,
 };
 use gosling_providers::model::ModelConfig;
 
@@ -267,10 +267,12 @@ fn apply_claude_thinking_config(
     match thinking_type_for_provider(provider_name, model_config) {
         ThinkingType::Adaptive => {
             obj.insert("thinking".to_string(), json!({ "type": "adaptive" }));
-            obj.insert(
-                "output_config".to_string(),
-                json!({ "effort": adaptive_output_effort(model_config).to_string() }),
-            );
+            if let Some(effort) = adaptive_output_effort(model_config) {
+                obj.insert(
+                    "output_config".to_string(),
+                    json!({ "effort": effort.to_string() }),
+                );
+            }
             obj.insert(
                 "max_completion_tokens".to_string(),
                 json!(model_config.max_output_tokens()),
@@ -657,7 +659,10 @@ pub fn create_request_for_provider(
         tool_call_id: None,
     };
 
-    let messages_spec = format_messages(messages, image_format);
+    let messages_spec = format_messages(
+        &without_unreplayable_thinking(messages, &model_config.model_name),
+        image_format,
+    );
     let mut tools_spec = if !tools.is_empty() {
         format_tools(tools, &model_config.model_name)?
     } else {
@@ -1305,8 +1310,7 @@ mod tests {
     }
 
     #[test]
-    fn test_create_request_always_on_adaptive_off_effort_falls_back_to_high() -> anyhow::Result<()>
-    {
+    fn test_create_request_always_on_adaptive_off_effort_falls_back_to_low() -> anyhow::Result<()> {
         let _guard = env_lock::lock_env([("GOSLING_THINKING_EFFORT", None::<&str>)]);
         let mut model_config = ModelConfig::new("databricks-claude-fable-5");
         model_config.max_tokens = Some(4096);
@@ -1317,7 +1321,7 @@ mod tests {
         let request = create_request(&model_config, "system", &[], &[], &ImageFormat::OpenAi)?;
 
         assert_eq!(request["thinking"]["type"], "adaptive");
-        assert_eq!(request["output_config"]["effort"], "high");
+        assert_eq!(request["output_config"]["effort"], "low");
 
         Ok(())
     }

@@ -25,7 +25,7 @@ under `crates/gosling-providers/src/canonical/data`. Review provider origins and
 authentication settings before committing those files.
 
 ```bash
-cargo run -p gosling --bin build_canonical_models
+cargo run -p gosling --features rustls-tls --bin build_canonical_models
 ```
 
 Pass `-- --do-check` to also query configured providers and write

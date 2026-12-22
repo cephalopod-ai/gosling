@@ -352,7 +352,7 @@ pub struct ModelOptions {
     #[arg(
         long = "model",
         value_name = "MODEL",
-        help = "Specify the model to use (e.g., 'gpt-4o', 'claude-sonnet-4-20250514')",
+        help = "Specify the model to use (e.g., 'gpt-6.2-sol', 'claude-sonnet-5-6')",
         long_help = "Override the GOSLING_MODEL environment variable for this run. The model must be supported by the specified provider."
     )]
     pub model: Option<String>,

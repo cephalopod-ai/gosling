@@ -29,7 +29,7 @@ These are the minimum required variables to get started with gosling.
 ```bash
 # Basic model configuration
 export GOSLING_PROVIDER="anthropic"
-export GOSLING_MODEL="claude-sonnet-4-5-20250929"
+export GOSLING_MODEL="claude-sonnet-5-6"
 export GOSLING_TEMPERATURE=0.7
 
 # Optional turn-local outage fallback. Both values are required.
@@ -37,7 +37,7 @@ export GOSLING_FAILOVER_PROVIDER="ollama"
 export GOSLING_FAILOVER_MODEL="qwen3-coder:latest"
 
 # Override the fast model used for auxiliary calls (tool-selection, classification, etc.)
-export GOSLING_FAST_MODEL="gpt-4o-mini"
+export GOSLING_FAST_MODEL="gpt-6-luna"
 
 # Set a lower limit for shorter interactions
 export GOSLING_MAX_TOKENS=4096
@@ -389,7 +389,7 @@ export GOSLING_EDITOR_MODEL="gpt-4o"
 # Anthropic configuration (via OpenAI-compatible proxy)
 export GOSLING_EDITOR_API_KEY="sk-ant-..."
 export GOSLING_EDITOR_HOST="https://api.anthropic.com/v1"
-export GOSLING_EDITOR_MODEL="claude-sonnet-4-20250514"
+export GOSLING_EDITOR_MODEL="claude-sonnet-5-6"
 
 # Local model configuration
 export GOSLING_EDITOR_API_KEY="your-key"

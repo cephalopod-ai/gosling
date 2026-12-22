@@ -24,7 +24,8 @@ use tokio_util::io::StreamReader;
 
 pub(crate) const GOOGLE_PROVIDER_NAME: &str = "google";
 pub const GOOGLE_API_HOST: &str = "https://generativelanguage.googleapis.com";
-pub const GOOGLE_DEFAULT_MODEL: &str = "gemini-2.5-pro";
+// The model Google has routed the deprecated `gemini-2.5-pro` to since December 2026.
+pub const GOOGLE_DEFAULT_MODEL: &str = "gemini-3.8-flash";
 // The pinned `gemini-2.5-flash` began returning 404 "no longer available to new
 // users" in September 2026; every tool-call summary then failed twice before
 // falling back to a deterministic title. The alias tracks whatever flash tier
@@ -34,6 +35,11 @@ pub const GOOGLE_KNOWN_MODELS: &[&str] = &[
     "gemini-flash-latest",
     "gemini-flash-lite-latest",
     "gemini-pro-latest",
+    // Gemini 4 models
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-helium",
     // Gemini 3 models
     "gemini-3.8-flash",
     "gemini-3.7-flash",
@@ -48,10 +54,8 @@ pub const GOOGLE_KNOWN_MODELS: &[&str] = &[
     "gemini-3-pro-image",
     "gemini-3-pro-image-preview",
     // Gemini 2.5 Pro models
-    "gemini-2.5-pro",
     "gemini-2.5-pro-preview-tts",
     // Gemini 2.5 Flash models
-    "gemini-2.5-flash",
     "gemini-2.5-flash-image",
     "gemini-2.5-flash-native-audio-preview-09-2025",
     "gemini-2.5-flash-preview-tts",

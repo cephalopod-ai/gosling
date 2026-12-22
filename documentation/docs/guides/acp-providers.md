@@ -33,7 +33,7 @@ Wraps [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp
 
 ### Codex ACP
 
-Wraps [codex-acp](https://github.com/zed-industries/codex-acp), an ACP adapter for OpenAI's Codex. It replaces the direct `codex` CLI provider removed in v1.2.5 and uses the same ChatGPT subscription. Codex's sandbox blocks network by default; gosling automatically enables network access when HTTP MCP servers are configured.
+Wraps [codex-acp](https://github.com/agentclientprotocol/codex-acp), an ACP adapter for OpenAI's Codex. It replaces the direct `codex` CLI provider removed in v1.2.5 and uses the same ChatGPT subscription. Codex's sandbox blocks network by default; gosling automatically enables network access when HTTP MCP servers are configured.
 
 **Requirements:**
 - Node.js and npm
@@ -92,7 +92,7 @@ Wraps `pi-acp`, an ACP adapter for Pi. Uses your existing Pi installation.
 1. **Install the ACP adapter**
 
    ```bash
-   npm install -g @zed-industries/codex-acp
+   npm install -g @agentclientprotocol/codex-acp
    ```
 
 2. **Authenticate with OpenAI**
@@ -127,7 +127,9 @@ Wraps `pi-acp`, an ACP adapter for Pi. Uses your existing Pi installation.
 
 1. **Install the Pi CLI and ACP adapter**
 
-   Install the `pi` CLI and the `pi-acp` ACP adapter following the project's installation instructions.
+   ```bash
+   npm install -g @earendil-works/pi-coding-agent pi-acp
+   ```
 
 2. **Authenticate with Pi**
 
@@ -206,7 +208,7 @@ When the agent asks a question (Claude Code's `AskUserQuestion`), the adapter se
 
 **Known Models:**
 
-Model selection belongs to the Codex CLI, so gosling passes `current` and the adapter uses whatever `~/.codex/config.toml` selects. Run `codex` to change it. The current catalog includes `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, and `gpt-5.3-codex-spark`; Astra appears when the account has rollout access.
+Model selection belongs to the Codex CLI, so gosling passes `current` and the adapter uses whatever `~/.codex/config.toml` selects. Run `codex` to change it. The current catalog includes `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, and `gpt-5.6-luna`; the models listed depend on the account.
 
 **Permission Modes (`GOSLING_MODE`):**
 
@@ -219,7 +221,7 @@ Model selection belongs to the Codex CLI, so gosling passes `current` and the ad
 
 The session-mode ids are Codex's own; `codex-acp` rejects a mode it does not advertise, so this table tracks what a current adapter offers.
 
-See [codex-acp](https://github.com/zed-industries/codex-acp) for approval policy and sandbox details.
+See [codex-acp](https://github.com/agentclientprotocol/codex-acp) for approval policy and sandbox details.
 
 ### Pi ACP Configuration
 

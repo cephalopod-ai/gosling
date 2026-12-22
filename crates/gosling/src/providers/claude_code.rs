@@ -45,11 +45,16 @@ const CLAUDE_CODE_PROVIDER_NAME: &str = "claude-code";
 pub const CLAUDE_CODE_DEFAULT_MODEL: &str = "default";
 pub const CLAUDE_CODE_DOC_URL: &str = "https://code.claude.com/docs/en/setup";
 const CLAUDE_CODE_KNOWN_MODELS: &[&str] = &[
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
     "claude-sonnet-5",
+    "claude-fable-5-2",
     "claude-fable-5-1",
     "claude-fable-5",
+    "claude-haiku-5-5",
     "claude-haiku-4-5",
 ];
 
@@ -269,10 +274,15 @@ fn ask_user_question_response(
 fn current_claude_model(model: &str) -> Option<&'static str> {
     match model.strip_suffix("[1m]").unwrap_or(model) {
         "best" | "opus" | "claude-opus-5" => Some("claude-opus-5"),
+        "claude-opus-5-6" => Some("claude-opus-5-6"),
         "claude-opus-5-5" => Some("claude-opus-5-5"),
+        "claude-sonnet-5-6" => Some("claude-sonnet-5-6"),
+        "claude-sonnet-5-5" => Some("claude-sonnet-5-5"),
         "sonnet" | "claude-sonnet-5" => Some("claude-sonnet-5"),
         "fable" | "claude-fable-5" => Some("claude-fable-5"),
+        "claude-fable-5-2" => Some("claude-fable-5-2"),
         "claude-fable-5-1" => Some("claude-fable-5-1"),
+        "claude-haiku-5-5" => Some("claude-haiku-5-5"),
         "haiku" | "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => Some("claude-haiku-4-5"),
         _ => None,
     }
@@ -2161,6 +2171,32 @@ mod tests {
         );
     }
 
+    #[test_case(
+        json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-5[1m]"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5"},
+            {"value": "claude-fable-5-1[1m]", "resolvedModel": "claude-fable-5-1"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-4-5-20251001"},
+            {"value": "claude-sonnet-5", "resolvedModel": "claude-sonnet-5"},
+            {"value": "claude-opus-5", "resolvedModel": "claude-opus-5"},
+            {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8"}
+        ]}),
+        vec![
+            "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5",
+            "claude-fable-5-1", "claude-haiku-4-5"
+        ]
+        ; "cli_2_1_284_resolves_sonnet_to_5_5"
+    )]
+    #[test_case(
+        json!({"models": [
+            {"value": "opus", "resolvedModel": "claude-opus-5-6"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6"},
+            {"value": "fable", "resolvedModel": "claude-fable-5-2"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5"}
+        ]}),
+        vec!["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5"]
+        ; "current_generation_is_listed"
+    )]
     #[test_case(
         json!({"models": [
             {"value": "default", "resolvedModel": "claude-opus-5-5[1m]"},

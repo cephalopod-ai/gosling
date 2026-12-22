@@ -693,7 +693,8 @@ mod tests {
                 ("GOSLING_MAX_TOKENS", None::<&str>),
                 ("GOSLING_CONTEXT_LIMIT", None::<&str>),
             ]);
-            let config = ModelConfig::new("moonshotai/kimi-k2.6").with_canonical_limits("nvidia");
+            let config =
+                ModelConfig::new("minimaxai/minimax-m3.1-flash").with_canonical_limits("nvidia");
 
             assert_eq!(config.context_limit, Some(262_144));
             assert_eq!(config.max_tokens, None);

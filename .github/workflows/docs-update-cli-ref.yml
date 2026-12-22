@@ -91,7 +91,7 @@ jobs:
       - name: Configure gosling for CI
         env:
           GOSLING_PROVIDER: ${{ vars.GOSLING_PROVIDER || 'anthropic' }}
-          GOSLING_MODEL: ${{ vars.GOSLING_MODEL || 'claude-opus-4-5' }}
+          GOSLING_MODEL: ${{ vars.GOSLING_MODEL || 'claude-opus-5-5' }}
         run: |
           mkdir -p ~/.config/gosling
           cat <<EOF > ~/.config/gosling/config.yaml
@@ -174,7 +174,7 @@ jobs:
         timeout-minutes: 10
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GOSLING_MODEL: ${{ vars.GOSLING_MODEL || 'claude-opus-4-5' }}
+          GOSLING_MODEL: ${{ vars.GOSLING_MODEL || 'claude-opus-5-5' }}
         run: python3 documentation/automation/cli-command-tracking/scripts/synthesize-ci-guide.py
 
       - name: Upload automation outputs

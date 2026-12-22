@@ -35,28 +35,15 @@ pub const OPEN_AI_DEFAULT_BASE_PATH: &str = "v1/chat/completions";
 pub const OPEN_AI_VERSIONLESS_BASE_PATH: &str = "chat/completions";
 const OPEN_AI_DEFAULT_RESPONSES_PATH: &str = "v1/responses";
 const OPEN_AI_DEFAULT_MODELS_PATH: &str = "v1/models";
-pub const OPEN_AI_DEFAULT_MODEL: &str = "gpt-4o";
-pub const OPEN_AI_DEFAULT_FAST_MODEL: &str = "gpt-4o-mini";
+pub const OPEN_AI_DEFAULT_MODEL: &str = "gpt-6.2-sol";
+pub const OPEN_AI_DEFAULT_FAST_MODEL: &str = "gpt-6-luna";
 pub const OPEN_AI_KNOWN_MODELS: &[(&str, usize)] = &[
     ("gpt-4o", 128_000),
     ("gpt-4o-mini", 128_000),
     ("gpt-4.1", 1_047_576),
     ("gpt-4.1-mini", 1_047_576),
-    ("gpt-4.1-nano", 1_047_576),
-    ("o1", 200_000),
-    ("o3", 200_000),
-    ("gpt-3.5-turbo", 16_385),
-    ("gpt-4-turbo", 128_000),
-    ("o4-mini", 200_000),
-    ("gpt-5", 400_000),
-    ("gpt-5-mini", 400_000),
-    ("gpt-5-nano", 400_000),
-    ("gpt-5-pro", 400_000),
-    ("gpt-5-codex", 400_000),
     ("gpt-5.1", 400_000),
-    ("gpt-5.1-codex", 400_000),
     ("gpt-5.2", 400_000),
-    ("gpt-5.2-codex", 400_000),
     ("gpt-5.2-pro", 400_000),
     ("gpt-5.3-codex", 400_000),
     ("gpt-5.4", 1_050_000),
@@ -69,6 +56,10 @@ pub const OPEN_AI_KNOWN_MODELS: &[(&str, usize)] = &[
     ("gpt-5.6-sol", 1_050_000),
     ("gpt-5.6-terra", 1_050_000),
     ("gpt-5.6-luna", 1_050_000),
+    ("gpt-6.3-astra", 1_050_000),
+    ("gpt-6.2-sol", 1_050_000),
+    ("gpt-6.2-astra", 1_050_000),
+    ("gpt-6.1-terra", 1_050_000),
     ("gpt-6-astra", 1_050_000),
     ("gpt-6.1-sol", 1_050_000),
     ("gpt-6-sol", 1_050_000),
@@ -1690,8 +1681,10 @@ mod tests {
 
         assert_eq!(limits.get("gpt-4.1"), Some(&1_047_576));
         assert_eq!(limits.get("gpt-4.1-mini"), Some(&1_047_576));
-        assert_eq!(limits.get("gpt-4.1-nano"), Some(&1_047_576));
-        assert_eq!(limits.get("o4-mini"), Some(&200_000));
+        assert_eq!(limits.get(OPEN_AI_DEFAULT_MODEL), Some(&1_050_000));
+        assert_eq!(limits.get(OPEN_AI_DEFAULT_FAST_MODEL), Some(&1_050_000));
+        assert_eq!(limits.get("gpt-6.3-astra"), Some(&1_050_000));
+        assert_eq!(limits.get("gpt-5"), None);
         assert_eq!(limits.get("gpt-5.5"), Some(&1_050_000));
         assert_eq!(limits.get("gpt-5.5-pro"), Some(&1_050_000));
         assert_eq!(limits.get("gpt-6-astra"), Some(&1_050_000));

@@ -189,7 +189,7 @@ fn replay_conversation_to_client(
                         SessionUpdate::ToolCallUpdate(update),
                     ))?;
                 }
-                MessageContent::Thinking(thinking) => {
+                MessageContent::Thinking(thinking) if !thinking.thinking.is_empty() => {
                     cx.send_notification(SessionNotification::new(
                         session_id.clone(),
                         SessionUpdate::AgentThoughtChunk(

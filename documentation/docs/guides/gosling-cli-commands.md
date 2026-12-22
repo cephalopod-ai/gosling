@@ -561,7 +561,7 @@ gosling run --instructions plan.md --interactive
 gosling run --no-session -i instructions.txt
 
 # Run with a specified provider and model
-gosling run --provider anthropic --model claude-4-sonnet -t "initial prompt"
+gosling run --provider anthropic --model claude-sonnet-5-6 -t "initial prompt"
 
 # Run with limited turns before prompting user
 gosling run --instructions plan.md --max-turns 10

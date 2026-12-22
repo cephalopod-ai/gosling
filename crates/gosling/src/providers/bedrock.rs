@@ -18,6 +18,7 @@ use base64::Engine;
 use futures::future::BoxFuture;
 use gosling_providers::conversation::token_usage::{ProviderUsage, Usage};
 use gosling_providers::errors::ProviderError;
+use gosling_providers::formats::anthropic::without_unreplayable_thinking;
 use gosling_providers::formats::openai::extract_reasoning_effort;
 use gosling_providers::formats::openai_responses::create_responses_request;
 use gosling_providers::model::ModelConfig;
@@ -36,12 +37,18 @@ pub(crate) const BEDROCK_PROVIDER_NAME: &str = "aws_bedrock";
 pub const BEDROCK_DOC_LINK: &str =
     "https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html";
 
-pub const BEDROCK_DEFAULT_MODEL: &str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+pub const BEDROCK_DEFAULT_MODEL: &str = "us.anthropic.claude-sonnet-5-6";
 pub const BEDROCK_KNOWN_MODELS: &[&str] = &[
+    "us.anthropic.claude-sonnet-5-6",
+    "us.anthropic.claude-opus-5-6",
+    "us.anthropic.claude-fable-5-2",
+    "us.anthropic.claude-haiku-5-5",
+    "us.anthropic.claude-opus-5-5",
+    "us.anthropic.claude-sonnet-5-5",
+    "us.anthropic.claude-opus-4-8",
+    "us.anthropic.claude-sonnet-4-6",
     "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "us.anthropic.claude-sonnet-4-20250514-v1:0",
-    "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "us.anthropic.claude-opus-4-20250514-v1:0",
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     "us.anthropic.claude-opus-4-1-20250805-v1:0",
     "openai.gpt-5.5",
     "openai.gpt-5.4",
@@ -300,6 +307,7 @@ impl BedrockProvider {
             vec![bedrock::SystemContentBlock::Text(system.to_string())]
         };
 
+        let messages = without_unreplayable_thinking(messages, &model.model_name);
         let visible_messages: Vec<&Message> =
             messages.iter().filter(|m| m.is_agent_visible()).collect();
 

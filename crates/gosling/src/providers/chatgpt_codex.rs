@@ -49,7 +49,7 @@ const OAUTH_TIMEOUT_SECS: u64 = 300;
 const HTML_AUTO_CLOSE_TIMEOUT_MS: u64 = 2000;
 
 const CHATGPT_CODEX_PROVIDER_NAME: &str = "chatgpt_codex";
-pub const CHATGPT_CODEX_DEFAULT_MODEL: &str = "gpt-5.6-sol";
+pub const CHATGPT_CODEX_DEFAULT_MODEL: &str = "gpt-6.2-sol";
 const CODEX_RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 
 #[derive(Debug)]
@@ -67,6 +67,10 @@ pub struct ChatGptCodexModelAttrs {
 pub const CHATGPT_CODEX_KNOWN_MODELS: &[ChatGptCodexModelAttrs] = &[
     ChatGptCodexModelAttrs {
         name: "gpt-6.2-sol",
+        reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
+    },
+    ChatGptCodexModelAttrs {
+        name: "gpt-6.3-astra",
         reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
     },
     ChatGptCodexModelAttrs {
@@ -103,11 +107,7 @@ pub const CHATGPT_CODEX_KNOWN_MODELS: &[ChatGptCodexModelAttrs] = &[
     },
     ChatGptCodexModelAttrs {
         name: "gpt-5.6-luna",
-        reasoning_levels: &["low", "medium", "high", "xhigh"],
-    },
-    ChatGptCodexModelAttrs {
-        name: "gpt-5.5",
-        reasoning_levels: &["low", "medium", "high", "xhigh"],
+        reasoning_levels: &["low", "medium", "high", "xhigh", "max"],
     },
 ];
 
@@ -161,8 +161,8 @@ fn resolved_route_context_limit(model: &ChatGptCodexRouteModel) -> Option<usize>
 
 pub(crate) fn context_limit_for_model(model_name: &str) -> Option<usize> {
     match model_name {
-        "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.1-terra" | "gpt-6.1-sol" | "gpt-6-astra"
-        | "gpt-6-sol" | "gpt-6-luna" => Some(828_400),
+        "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.1-terra" | "gpt-6.1-sol"
+        | "gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna" => Some(828_400),
         "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4"
         | "gpt-5.4-mini" => Some(258_400),
         "gpt-5.3-codex-spark" => Some(121_600),
@@ -1643,7 +1643,7 @@ mod tests {
     fn test_create_codex_request_reasoning_effort_from_unified_thinking() {
         let mut params = std::collections::HashMap::new();
         params.insert("thinking_effort".to_string(), json!("max"));
-        let mut config = ModelConfig::new("gpt-5.5");
+        let mut config = ModelConfig::new("gpt-6.2-sol");
         config.request_params = Some(params);
 
         let payload = create_codex_request(&config, "sys", &[], &[]).unwrap();
@@ -1885,6 +1885,7 @@ mod tests {
         let models = known_model_names();
 
         assert!(models.contains(&CHATGPT_CODEX_DEFAULT_MODEL));
+        assert!(!models.contains(&"gpt-5.5"));
         assert!(!models.contains(&"gpt-5.4"));
         assert!(!models.contains(&"gpt-5.4-mini"));
     }
@@ -1906,19 +1907,15 @@ mod tests {
     )]
     #[test_case(
         "gpt-5.6-luna",
-        &["low", "medium", "high", "xhigh"];
-        "gpt-5.6-luna stops at xhigh, unlike its sol and terra siblings"
-    )]
-    #[test_case(
-        "gpt-5.5",
-        &["low", "medium", "high", "xhigh"];
-        "gpt-5.5 keeps xhigh as its ceiling"
+        &["low", "medium", "high", "xhigh", "max"];
+        "gpt-5.6-luna keeps max as its ceiling"
     )]
     #[test_case("unknown-model", &["medium", "high"]; "unknown model gets default reasoning levels")]
     fn test_reasoning_levels_for_model(model: &str, expected: &[&str]) {
         assert_eq!(reasoning_levels_for_model(model), expected);
     }
 
+    #[test_case("gpt-6.3-astra", false, Some(828_400); "gpt 6.3 astra")]
     #[test_case("gpt-6.2-sol", false, Some(828_400); "gpt 6.2 sol")]
     #[test_case("gpt-6.2-astra", false, Some(828_400); "gpt 6.2 astra")]
     #[test_case("gpt-6.1-terra", false, Some(828_400); "gpt 6.1 terra")]
@@ -1959,6 +1956,7 @@ mod tests {
     #[test]
     fn automatic_limits_match_the_available_codex_catalog() {
         for (slug, default_window, expected_limit) in [
+            ("gpt-6.3-astra", 272_000, 828_400),
             ("gpt-6.2-sol", 500_000, 828_400),
             ("gpt-6.2-astra", 272_000, 828_400),
             ("gpt-6.1-sol", 500_000, 828_400),
@@ -2052,8 +2050,7 @@ mod tests {
     #[test_case("gpt-6-astra", ThinkingEffort::Ultra, Some("max"); "astra falls back to max")]
     #[test_case("gpt-6.1-sol", ThinkingEffort::Ultra, Some("max"); "gpt 6.1 sol falls back to max")]
     #[test_case("gpt-5.6-sol", ThinkingEffort::Ultra, Some("max"); "sol falls back to max (backend rejects ultra over HTTP)")]
-    #[test_case("gpt-5.6-luna", ThinkingEffort::Ultra, Some("xhigh"); "luna falls back to xhigh")]
-    #[test_case("gpt-5.5", ThinkingEffort::Ultra, Some("xhigh"); "older models fall back to xhigh")]
+    #[test_case("gpt-5.6-luna", ThinkingEffort::Ultra, Some("max"); "luna falls back to max")]
     fn test_reasoning_effort_for_config_uses_supported_ceiling(
         model: &str,
         effort: ThinkingEffort,

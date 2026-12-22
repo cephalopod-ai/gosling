@@ -31,25 +31,38 @@ use crate::conversation::message::{Message, MessageContent};
 use crate::subprocess::{configure_subprocess, ProcessGroup};
 
 const ANTIGRAVITY_PROVIDER_NAME: &str = "antigravity";
-pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-3.1-pro-high";
-pub const ANTIGRAVITY_FAST_MODEL: &str = "gemini-3.8-flash-low";
+pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-neon-high";
+pub const ANTIGRAVITY_FAST_MODEL: &str = "gemini-4-carbon-low";
 pub const ANTIGRAVITY_DOC_URL: &str = "https://antigravity.google/docs/cli/reference";
 
 /// Fallback list used when `agy models` cannot be reached; the CLI serves the
 /// authoritative list per account, so `fetch_supported_models` prefers it.
 ///
-/// Antigravity fronts models from three vendors under its own ids, which the
+/// Antigravity fronts models from several vendors under its own ids, which the
 /// canonical registry does not carry, so each limit is stated here from the
 /// serving vendor's published window rather than left to the 128k default.
 pub const ANTIGRAVITY_KNOWN_MODELS: &[(&str, usize)] = &[
-    ("gemini-3.1-pro-high", 1_048_576),
-    ("gemini-3.1-pro-low", 1_048_576),
-    ("gemini-3.8-flash-high", 1_048_576),
-    ("gemini-3.8-flash-medium", 1_048_576),
-    ("gemini-3.8-flash-low", 1_048_576),
-    ("claude-opus-4-6-thinking", 200_000),
-    ("claude-sonnet-4-6", 200_000),
-    ("gpt-oss-120b-medium", 131_072),
+    ("gemini-4-neon-xhigh", 1_048_576),
+    ("gemini-4-neon-high", 1_048_576),
+    ("gemini-4-neon-medium", 1_048_576),
+    ("gemini-4-neon-low", 1_048_576),
+    ("gemini-helium-xhigh", 1_048_576),
+    ("gemini-helium-high", 1_048_576),
+    ("gemini-helium-medium", 1_048_576),
+    ("gemini-helium-low", 1_048_576),
+    ("gemini-4-hydrogen-xhigh", 1_048_576),
+    ("gemini-4-hydrogen-high", 1_048_576),
+    ("gemini-4-hydrogen-medium", 1_048_576),
+    ("gemini-4-hydrogen-low", 1_048_576),
+    ("gemini-4-carbon-high", 1_048_576),
+    ("gemini-4-carbon-medium", 1_048_576),
+    ("gemini-4-carbon-low", 1_048_576),
+    ("claude-opus-5-5-high", 1_000_000),
+    ("claude-opus-5-5-medium", 1_000_000),
+    ("claude-opus-5-5-low", 1_000_000),
+    ("claude-sonnet-5-5-high", 1_000_000),
+    ("claude-sonnet-5-5-medium", 1_000_000),
+    ("claude-sonnet-5-5-low", 1_000_000),
 ];
 
 /// Keep the CLI's own cutoff outside the host deadlines.
@@ -481,7 +494,7 @@ impl gosling_providers::base::ProviderDescriptor for AntigravityProvider {
             "Install the Antigravity CLI (it ships with the Antigravity IDE and the Antigravity VS Code extension), then run `agy install` to put `agy` on your PATH",
             "Sign in once in a terminal: run `agy`, complete the Google sign-in, then exit. Gosling reuses that session from `~/.gemini/`",
             "Confirm headless access works: `agy models` should list models without prompting",
-            "Add to your gosling config file (`~/.config/gosling/config.yaml` on macOS/Linux):\n  GOSLING_PROVIDER: antigravity\n  GOSLING_MODEL: gemini-3.1-pro-high",
+            "Add to your gosling config file (`~/.config/gosling/config.yaml` on macOS/Linux):\n  GOSLING_PROVIDER: antigravity\n  GOSLING_MODEL: gemini-4-neon-high",
             "Restart gosling for changes to take effect",
         ])
     }

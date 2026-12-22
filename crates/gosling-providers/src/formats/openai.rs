@@ -1973,8 +1973,12 @@ pub fn openai_reasoning_effort_for_thinking(
 ) -> Option<String> {
     if effort == ThinkingEffort::Off {
         let normalized = model_name.to_ascii_lowercase();
+        let is_gpt_6 = normalized.contains("gpt-6");
+        let accepts_none = ["gpt-6-sol", "terra", "luna"]
+            .iter()
+            .any(|name| normalized.contains(name));
         return Some(
-            if normalized.contains("gpt-6-astra") || normalized.contains("gpt-6.1-sol") {
+            if is_gpt_6 && !accepts_none {
                 "low"
             } else {
                 "none"
@@ -1990,7 +1994,9 @@ pub fn openai_reasoning_effort_for_thinking(
         ThinkingEffort::Medium => &["medium", "high", "low", "xhigh"],
         ThinkingEffort::High => &["high", "medium", "xhigh", "low"],
         ThinkingEffort::Max => &["xhigh", "high", "medium", "low"],
-        ThinkingEffort::Ultra => &["ultra", "max", "xhigh", "high", "medium", "low"],
+        // The Codex CLI offers "ultra" as client-side delegation on top of "max";
+        // the API itself rejects the value.
+        ThinkingEffort::Ultra => &["max", "xhigh", "high", "medium", "low"],
     };
 
     preferred
@@ -2008,11 +2014,7 @@ fn openai_reasoning_efforts_for_model(model_name: &str) -> &'static [&'static st
         if normalized.contains("-pro") || normalized.contains("/pro") {
             &["high"]
         } else if normalized.contains("gpt-5.6") || normalized.contains("gpt-5-6") {
-            if normalized.contains("luna") {
-                &["low", "medium", "high", "xhigh", "max"]
-            } else {
-                &["low", "medium", "high", "xhigh", "max", "ultra"]
-            }
+            &["low", "medium", "high", "xhigh", "max"]
         } else if normalized.contains("gpt-5.4")
             || normalized.contains("gpt-5-4")
             || normalized.contains("gpt-5.5")
@@ -3373,10 +3375,15 @@ mod tests {
         Ok(())
     }
 
-    #[test_case("gpt-5.6-sol", ThinkingEffort::Ultra, Some("ultra"); "sol supports ultra")]
+    #[test_case("gpt-5.6-sol", ThinkingEffort::Ultra, Some("max"); "sol falls back to max")]
     #[test_case("gpt-5.6-luna", ThinkingEffort::Ultra, Some("max"); "luna falls back to max")]
     #[test_case("gpt-6-astra", ThinkingEffort::Off, Some("low"); "astra raises off to its minimum")]
     #[test_case("gpt-6.1-sol", ThinkingEffort::Off, Some("low"); "gpt 6.1 sol raises off to its minimum")]
+    #[test_case("gpt-6.2-sol", ThinkingEffort::Off, Some("low"); "gpt 6.2 sol raises off to its minimum")]
+    #[test_case("gpt-6.2-astra", ThinkingEffort::Off, Some("low"); "gpt 6.2 astra raises off to its minimum")]
+    #[test_case("gpt-6.3-astra", ThinkingEffort::Off, Some("low"); "gpt 6.3 astra raises off to its minimum")]
+    #[test_case("databricks-gpt-6-1-sol", ThinkingEffort::Off, Some("low"); "hosted spelling raises off to its minimum")]
+    #[test_case("gpt-6.1-terra", ThinkingEffort::Off, Some("none"); "gpt 6.1 terra supports off")]
     #[test_case("gpt-6-sol", ThinkingEffort::Off, Some("none"); "gpt 6 sol supports off")]
     #[test_case("gpt-6-luna", ThinkingEffort::Off, Some("none"); "gpt 6 luna supports off")]
     #[test_case("gpt-6-astra", ThinkingEffort::Ultra, Some("max"); "astra lowers ultra to its maximum")]

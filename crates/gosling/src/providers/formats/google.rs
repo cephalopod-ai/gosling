@@ -543,7 +543,9 @@ struct GenerationConfig {
 #[serde(rename_all = "lowercase")]
 enum ThinkingLevel {
     Low,
+    Medium,
     High,
+    Xhigh,
 }
 
 #[derive(Serialize)]
@@ -587,13 +589,17 @@ fn get_thinking_config(model_config: &ModelConfig) -> Option<ThinkingConfig> {
         return None;
     }
     let model_name = model_config.model_name.to_lowercase();
-    let is_gemini_3 = model_name.starts_with("gemini-3");
+    let supports_xhigh = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"]
+        .iter()
+        .any(|name| model_name.starts_with(name));
+    let uses_thinking_level =
+        supports_xhigh || model_name.starts_with("gemini-3") || model_name.starts_with("gemini-4");
     let is_gemini_25 = model_name.starts_with("gemini-2.5");
-    if !is_gemini_3 && !is_gemini_25 {
+    if !uses_thinking_level && !is_gemini_25 {
         return None;
     }
 
-    if is_gemini_3 {
+    if uses_thinking_level {
         let effort = model_config
             .thinking_effort()
             .unwrap_or(ThinkingEffort::Off);
@@ -601,9 +607,11 @@ fn get_thinking_config(model_config: &ModelConfig) -> Option<ThinkingConfig> {
             return None;
         }
         let thinking_level = match effort {
-            ThinkingEffort::Off | ThinkingEffort::Low | ThinkingEffort::Medium => {
-                ThinkingLevel::Low
-            }
+            ThinkingEffort::Off | ThinkingEffort::Low => ThinkingLevel::Low,
+            // The one family served without a medium level.
+            ThinkingEffort::Medium if model_name.starts_with("gemini-3-pro") => ThinkingLevel::Low,
+            ThinkingEffort::Medium => ThinkingLevel::Medium,
+            ThinkingEffort::Max | ThinkingEffort::Ultra if supports_xhigh => ThinkingLevel::Xhigh,
             ThinkingEffort::High | ThinkingEffort::Max | ThinkingEffort::Ultra => {
                 ThinkingLevel::High
             }
@@ -1620,6 +1628,25 @@ data: [DONE]"#;
 
         let config = ModelConfig::new("gemini-2.5-pro").with_thinking_effort(ThinkingEffort::Off);
         assert!(get_thinking_config(&config).is_none());
+    }
+
+    #[test]
+    fn thinking_level_follows_what_each_gemini_family_serves() {
+        for (model, effort, expected) in [
+            ("gemini-4-neon", ThinkingEffort::Medium, "medium"),
+            ("gemini-4-neon", ThinkingEffort::Max, "xhigh"),
+            ("gemini-4-hydrogen", ThinkingEffort::Max, "xhigh"),
+            ("gemini-helium", ThinkingEffort::Low, "low"),
+            ("gemini-4-carbon", ThinkingEffort::Max, "high"),
+            ("gemini-3.8-flash", ThinkingEffort::Medium, "medium"),
+            ("gemini-3.8-flash", ThinkingEffort::Max, "high"),
+            ("gemini-3-pro-preview", ThinkingEffort::Medium, "low"),
+        ] {
+            let config =
+                gosling_providers::model::ModelConfig::new(model).with_thinking_effort(effort);
+            let thinking = serde_json::to_value(get_thinking_config(&config)).unwrap();
+            assert_eq!(thinking["thinkingLevel"], expected, "{model} {effort}");
+        }
     }
 
     #[test]

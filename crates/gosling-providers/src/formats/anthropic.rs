@@ -1,5 +1,7 @@
-use crate::canonical::maybe_get_canonical_model;
-use crate::canonical::ThinkingMode;
+use crate::canonical::{
+    claude_binds_thinking_to_prefix, claude_thinking_mode, claude_thinks_by_default,
+    maybe_get_canonical_model, ThinkingMode,
+};
 use crate::conversation::message::{Message, MessageContent};
 use crate::conversation::token_usage::{ProviderUsage, Usage};
 use crate::errors::ProviderError;
@@ -11,6 +13,7 @@ use anyhow::{anyhow, Result};
 use rmcp::model::{ErrorCode, ErrorData, JsonObject, Role, Tool};
 use rmcp::object as json_object;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
@@ -48,6 +51,7 @@ pub struct AnthropicFormatOptions {
     pub preserve_unsigned_thinking: bool,
     pub preserve_thinking_context: bool,
     pub thinking_disabled: bool,
+    pub omit_thinking_history: bool,
 }
 
 impl AnthropicFormatOptions {
@@ -66,12 +70,17 @@ impl AnthropicFormatOptions {
             preserve_unsigned_thinking,
             preserve_thinking_context,
             thinking_disabled,
+            omit_thinking_history: self.omit_thinking_history
+                || thinking_disabled
+                || claude_binds_thinking_to_prefix(&model_config.model_name),
         }
     }
 }
 
 fn canonical_thinking_mode(provider_name: &str, model_name: &str) -> Option<ThinkingMode> {
-    maybe_get_canonical_model(provider_name, model_name).and_then(|model| model.thinking_mode)
+    maybe_get_canonical_model(provider_name, model_name)
+        .and_then(|model| model.thinking_mode)
+        .or_else(|| claude_thinking_mode(model_name))
 }
 
 fn canonical_reasoning(provider_name: &str, model_config: &ModelConfig) -> Option<bool> {
@@ -93,7 +102,8 @@ pub fn thinking_type_for_provider(provider_name: &str, model_config: &ModelConfi
     let mode = canonical_thinking_mode(provider_name, &model_config.model_name);
     let reasoning = model_config
         .reasoning
-        .or_else(|| canonical_reasoning(provider_name, model_config));
+        .or_else(|| canonical_reasoning(provider_name, model_config))
+        .or(mode.map(|_| true));
 
     if reasoning != Some(true) {
         return ThinkingType::Disabled;
@@ -161,6 +171,45 @@ const REFUSAL_FALLBACK_DETAILS: &str = "No additional details were provided.";
 /// See issue #9287.
 fn args_to_input_value(arguments: Option<JsonObject>) -> Value {
     Value::Object(arguments.unwrap_or_default())
+}
+
+/// Remove thinking that `model_name` would reject on replay.
+///
+/// Models that bind thinking to its prefix return a 400 when anything before a
+/// block has changed, and Gosling changes it on every request by moving the
+/// turn-context block to the newest message. Leaving out all thinking is valid;
+/// leaving out part of it is not. The other wire formats that carry Claude
+/// thinking have no confirmed encoding for a signed block without text, so
+/// those are removed too.
+pub fn without_unreplayable_thinking<'a>(
+    messages: &'a [Message],
+    model_name: &str,
+) -> Cow<'a, [Message]> {
+    let binds_to_prefix = claude_binds_thinking_to_prefix(model_name);
+    let unreplayable = |content: &MessageContent| match content {
+        MessageContent::Thinking(thinking) => {
+            binds_to_prefix || (thinking.thinking.is_empty() && !thinking.signature.is_empty())
+        }
+        MessageContent::RedactedThinking(_) => binds_to_prefix,
+        _ => false,
+    };
+    if !messages
+        .iter()
+        .any(|message| message.content.iter().any(unreplayable))
+    {
+        return Cow::Borrowed(messages);
+    }
+
+    messages
+        .iter()
+        .filter_map(|message| {
+            let mut message = message.clone();
+            let original_len = message.content.len();
+            message.content.retain(|content| !unreplayable(content));
+            (original_len == 0 || !message.content.is_empty()).then_some(message)
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Convert internal Message format to Anthropic's API message specification
@@ -260,8 +309,9 @@ fn format_messages_with_options(
                     // Skip
                 }
                 MessageContent::Thinking(thinking) => {
-                    // Anthropic rejects thinking blocks sent without a matching thinking config.
-                    if !options.thinking_disabled {
+                    // Anthropic rejects thinking blocks sent without a matching thinking config,
+                    // or behind a changed prefix (see `without_unreplayable_thinking`).
+                    if !options.omit_thinking_history {
                         if !thinking.signature.is_empty() {
                             content.push(json!({
                                 TYPE_FIELD: THINKING_TYPE,
@@ -279,7 +329,7 @@ fn format_messages_with_options(
                     }
                 }
                 MessageContent::RedactedThinking(redacted) => {
-                    if !options.thinking_disabled {
+                    if !options.omit_thinking_history {
                         content.push(json!({
                             TYPE_FIELD: REDACTED_THINKING_TYPE,
                             DATA_FIELD: redacted.data
@@ -600,17 +650,15 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
     }
 }
 
-pub fn thinking_effort(model_config: &ModelConfig) -> ThinkingEffort {
-    model_config
-        .thinking_effort()
-        .unwrap_or(ThinkingEffort::High)
-}
-
-pub fn adaptive_output_effort(model_config: &ModelConfig) -> ThinkingEffort {
-    match thinking_effort(model_config) {
-        ThinkingEffort::Off => ThinkingEffort::High,
+/// The `output_config.effort` to send with adaptive thinking, or `None` to use
+/// the model's own default, which differs between generations.
+pub fn adaptive_output_effort(model_config: &ModelConfig) -> Option<ThinkingEffort> {
+    model_config.thinking_effort().map(|effort| match effort {
+        // Reached only on models that cannot stop thinking.
+        ThinkingEffort::Off => ThinkingEffort::Low,
+        ThinkingEffort::Ultra => ThinkingEffort::Max,
         effort => effort,
-    }
+    })
 }
 
 pub fn thinking_budget_tokens(model_config: &ModelConfig) -> i32 {
@@ -652,8 +700,12 @@ fn apply_thinking_config(
     match thinking_type_for_provider(provider_name, model_config) {
         ThinkingType::Adaptive => {
             obj.insert("thinking".to_string(), json!({"type": "adaptive"}));
-            let effort = adaptive_output_effort(model_config).to_string();
-            obj.insert("output_config".to_string(), json!({"effort": effort}));
+            if let Some(effort) = adaptive_output_effort(model_config) {
+                obj.insert(
+                    "output_config".to_string(),
+                    json!({"effort": effort.to_string()}),
+                );
+            }
         }
         ThinkingType::Enabled => {
             let budget_tokens = thinking_budget_tokens(model_config)
@@ -668,7 +720,11 @@ fn apply_thinking_config(
                 );
             }
         }
-        ThinkingType::Disabled => {}
+        ThinkingType::Disabled => {
+            if options.thinking_disabled && claude_thinks_by_default(&model_config.model_name) {
+                obj.insert("thinking".to_string(), json!({"type": "disabled"}));
+            }
+        }
     }
 
     if options.preserve_thinking_context && !options.thinking_disabled {
@@ -922,7 +978,9 @@ where
                 }
                 EVENT_CONTENT_BLOCK_STOP => {
                     if let Some(state) = thinking.take() {
-                        if !state.text.is_empty() {
+                        // Newer models return the signature with no text by default, and the
+                        // block still has to be sent back with its tool results.
+                        if !state.text.is_empty() || !state.signature.is_empty() {
                             let mut message = Message::assistant()
                                 .with_thinking(state.text, state.signature);
                             message.id = message_id.clone();
@@ -1344,8 +1402,7 @@ data: {"type":"message_stop"}"#;
             &messages,
             AnthropicFormatOptions {
                 preserve_unsigned_thinking: true,
-                preserve_thinking_context: false,
-                thinking_disabled: false,
+                ..Default::default()
             },
         );
 
@@ -1557,7 +1614,7 @@ data: {"type":"message_stop"}"#;
             AnthropicFormatOptions {
                 preserve_unsigned_thinking: true,
                 preserve_thinking_context: true,
-                thinking_disabled: false,
+                ..Default::default()
             },
         )?;
 
@@ -1905,9 +1962,151 @@ data: {"type":"message_stop"}"#;
 
         assert_eq!(payload["thinking"]["type"], "adaptive");
         assert!(payload.get("temperature").is_none());
-        assert_eq!(payload["output_config"]["effort"], "high");
+        assert!(payload.get("output_config").is_none());
 
         Ok(())
+    }
+
+    #[test]
+    fn request_shape_is_accepted_by_each_claude_generation() -> Result<()> {
+        let _guard = env_lock::lock_env([("GOSLING_THINKING_EFFORT", None::<&str>)]);
+        let messages = vec![Message::user().with_text("Hello")];
+        for (model, effort, thinking, output_effort) in [
+            ("claude-opus-5-6", None, Some("adaptive"), None),
+            (
+                "claude-opus-5-6",
+                Some("off"),
+                Some("adaptive"),
+                Some("low"),
+            ),
+            (
+                "claude-opus-5-6",
+                Some("high"),
+                Some("adaptive"),
+                Some("high"),
+            ),
+            (
+                "claude-opus-5-6",
+                Some("ultra"),
+                Some("adaptive"),
+                Some("max"),
+            ),
+            (
+                "claude-sonnet-5-6",
+                Some("medium"),
+                Some("adaptive"),
+                Some("medium"),
+            ),
+            (
+                "claude-opus-5-5",
+                Some("off"),
+                Some("adaptive"),
+                Some("low"),
+            ),
+            (
+                "claude-sonnet-5-5",
+                Some("high"),
+                Some("adaptive"),
+                Some("high"),
+            ),
+            (
+                "claude-fable-5-2",
+                Some("high"),
+                Some("adaptive"),
+                Some("high"),
+            ),
+            (
+                "claude-haiku-5-5",
+                Some("high"),
+                Some("adaptive"),
+                Some("high"),
+            ),
+            ("claude-haiku-5-5", Some("off"), Some("disabled"), None),
+            ("claude-opus-5", Some("off"), Some("disabled"), None),
+            ("claude-sonnet-5", Some("off"), Some("disabled"), None),
+            ("claude-opus-5", None, None, None),
+            ("claude-opus-4-8", Some("off"), None, None),
+            ("claude-haiku-4-5", Some("high"), Some("enabled"), None),
+        ] {
+            let config = match effort {
+                Some(effort) => cfg_with_effort(model, effort),
+                None => cfg(model),
+            };
+            let payload = create_request_with_default_options(&config, "system", &messages, &[])?;
+            assert_eq!(
+                payload["thinking"]["type"].as_str(),
+                thinking,
+                "{model} {effort:?}"
+            );
+            assert_eq!(
+                payload["output_config"]["effort"].as_str(),
+                output_effort,
+                "{model} {effort:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signed_thinking_without_text_is_replayed_only_where_the_prefix_may_change() -> Result<()> {
+        let _guard = env_lock::lock_env([("GOSLING_THINKING_EFFORT", None::<&str>)]);
+        let messages = vec![
+            Message::user().with_text("Hello"),
+            Message::assistant()
+                .with_thinking("", "sig")
+                .with_redacted_thinking("opaque")
+                .with_text("Hi"),
+            Message::user().with_text("Continue"),
+        ];
+        for (model, expected) in [
+            (
+                "claude-opus-4-8",
+                vec!["thinking", "redacted_thinking", "text"],
+            ),
+            (
+                "claude-opus-5",
+                vec!["thinking", "redacted_thinking", "text"],
+            ),
+            ("claude-haiku-5-5", vec!["text"]),
+            ("claude-opus-5-5", vec!["text"]),
+            ("claude-opus-5-6", vec!["text"]),
+        ] {
+            let payload =
+                create_request_with_default_options(&cfg(model), "system", &messages, &[])?;
+            let types: Vec<_> = payload["messages"][1]["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| block["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(types, expected, "{model}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unreplayable_thinking_is_removed_without_emptying_the_history() {
+        let messages = vec![
+            Message::user().with_text("Hello"),
+            Message::assistant().with_thinking("", "sig"),
+            Message::assistant()
+                .with_thinking("visible", "sig-2")
+                .with_text("Hi"),
+        ];
+
+        let other_model = without_unreplayable_thinking(&messages, "claude-opus-4-6");
+        assert_eq!(other_model.len(), 2);
+        assert_eq!(other_model[1].content.len(), 2);
+
+        let bound = without_unreplayable_thinking(&messages, "us.anthropic.claude-opus-5-6");
+        assert_eq!(bound.len(), 2);
+        assert_eq!(bound[1].as_concat_text(), "Hi");
+        assert_eq!(bound[1].content.len(), 1);
+
+        assert!(matches!(
+            without_unreplayable_thinking(&messages[..1], "claude-opus-5-6"),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
@@ -2084,6 +2283,26 @@ data: {"type":"message_stop"}"#;
         assert_eq!(parts.thinking.len(), 1);
         assert_eq!(parts.thinking[0].0, "Initial reasoning continues.");
         assert_eq!(parts.thinking[0].1, "");
+    }
+
+    #[tokio::test]
+    async fn streaming_keeps_signed_thinking_without_text() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[],"model":"claude-opus-5","usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            "\n",
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#,
+            "\n",
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
+            "\n",
+            r#"data: {"type":"content_block_stop","index":0}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+
+        let parts = collect_stream(events).await;
+        assert_eq!(parts.thinking, vec![(String::new(), "sig".to_string())]);
     }
 
     #[tokio::test]

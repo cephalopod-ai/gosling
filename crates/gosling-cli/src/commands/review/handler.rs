@@ -832,7 +832,7 @@ mod tests {
     fn rebase_touched_to_scope_strips_scope_prefix() {
         let repo = PathBuf::from("/repo");
         let scope = PathBuf::from("/repo/api/v2");
-        let touched = vec![
+        let touched = [
             "api/v2/foo.rs".to_string(),
             "api/v2/bar.rs".to_string(),
             "frontend/main.tsx".to_string(),

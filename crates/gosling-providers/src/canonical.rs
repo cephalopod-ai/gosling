@@ -11,7 +11,10 @@ pub use model::{
 pub use name_builder::{
     canonical_name, map_provider_name, map_to_canonical_model, strip_version_suffix,
 };
-pub use overrides::apply_curated_model_contracts;
+pub use overrides::{
+    apply_curated_model_contracts, claude_binds_thinking_to_prefix, claude_generation,
+    claude_thinking_mode, claude_thinks_by_default,
+};
 pub use registry::CanonicalModelRegistry;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -96,6 +99,31 @@ pub fn maybe_get_canonical_model(provider: &str, model: &str) -> Option<Canonica
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_retired_by_their_vendor_still_resolve_on_other_hosts() {
+        for (provider, model, context) in [
+            (
+                "aws_bedrock",
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                200_000,
+            ),
+            ("databricks", "databricks-claude-sonnet-4-5", 200_000),
+            ("litellm", "gpt-5", 400_000),
+        ] {
+            let canonical = maybe_get_canonical_model(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} should resolve"));
+            assert_eq!(canonical.limit.context, context, "{provider}/{model}");
+        }
+
+        let registry = CanonicalModelRegistry::bundled().unwrap();
+        assert!(registry
+            .get_active("anthropic", "claude-sonnet-4.5")
+            .is_none());
+        assert!(registry
+            .get_active("anthropic", "claude-opus-5.6")
+            .is_some());
+    }
 
     #[test]
     fn ollama_models_have_zero_cost() {

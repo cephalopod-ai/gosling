@@ -454,6 +454,8 @@ mod tests {
     use crate::config::paths::{Paths, RuntimePaths};
 
     #[tokio::test]
+    // The task has to be created inside the scope and awaited outside it.
+    #[allow(clippy::async_yields_async)]
     async fn deferred_tool_task_keeps_the_dispatching_sessions_paths() {
         let original = Paths::data_dir();
         let scoped = RuntimePaths::new("config".into(), "scoped-data".into(), "state".into());
