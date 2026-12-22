@@ -452,8 +452,8 @@ evidence are recorded in
       workspace, credential profile/binding, folder grants, enabled executable
       extensions, workflow ownership, or tool-permission authority; the caller
       selects the working directory and the new session starts in Approve.
-- [ ] **CMP-GSL-004** — run a fresh Giles scan before changing advisory stale
-      compliance YAML or promoting it to repo truth.
+- [ ] **CMP-GSL-004** — recheck stale advisory YAML against current source and
+      local validation before proposing changes. Preserve historical evidence.
 - [x] **ACP-GSL-003** — managed-context/external-tool providers remain valid in
       Solo Research but are excluded from every multi-model seat because those
       delegates cannot safely run with Gosling-hosted research tools. The
