@@ -38,24 +38,6 @@ const OPEN_AI_DEFAULT_MODELS_PATH: &str = "v1/models";
 pub const OPEN_AI_DEFAULT_MODEL: &str = "gpt-6.2-sol";
 pub const OPEN_AI_DEFAULT_FAST_MODEL: &str = "gpt-6-luna";
 pub const OPEN_AI_KNOWN_MODELS: &[(&str, usize)] = &[
-    ("gpt-4o", 128_000),
-    ("gpt-4o-mini", 128_000),
-    ("gpt-4.1", 1_047_576),
-    ("gpt-4.1-mini", 1_047_576),
-    ("gpt-5.1", 400_000),
-    ("gpt-5.2", 400_000),
-    ("gpt-5.2-pro", 400_000),
-    ("gpt-5.3-codex", 400_000),
-    ("gpt-5.4", 1_050_000),
-    ("gpt-5.4-mini", 400_000),
-    ("gpt-5.4-nano", 400_000),
-    ("gpt-5.4-pro", 1_050_000),
-    ("gpt-5.5", 1_050_000),
-    ("gpt-5.5-pro", 1_050_000),
-    ("gpt-5.6", 1_050_000),
-    ("gpt-5.6-sol", 1_050_000),
-    ("gpt-5.6-terra", 1_050_000),
-    ("gpt-5.6-luna", 1_050_000),
     ("gpt-6.3-astra", 1_050_000),
     ("gpt-6.2-sol", 1_050_000),
     ("gpt-6.2-astra", 1_050_000),
@@ -1202,14 +1184,7 @@ mod tests {
 
     #[test]
     fn responses_api_routing_uses_model_family_unless_path_forces_chat() {
-        for (model_name, base_path, expected) in [
-            ("gpt-6-astra", "v1/chat/completions", true),
-            ("gpt-5.4", "v1/chat/completions", true),
-            ("gpt-5.4-xhigh", "v1/chat/completions", true),
-            ("gpt-5.2-pro-2025-12-11", "v1/chat/completions", true),
-            ("gpt-4o", "v1/chat/completions", false),
-            ("gpt-5.2-codex", "openai/v1/chat/completions", false),
-        ] {
+        for (model_name, base_path, expected) in [("gpt-6-astra", "v1/chat/completions", true)] {
             assert_eq!(
                 OpenAiProvider::should_use_responses_api(model_name, base_path),
                 expected,
@@ -1679,14 +1654,19 @@ mod tests {
             .map(|model| (model.name.as_str(), model.context_limit))
             .collect();
 
-        assert_eq!(limits.get("gpt-4.1"), Some(&1_047_576));
-        assert_eq!(limits.get("gpt-4.1-mini"), Some(&1_047_576));
+        for retired in [
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "gpt-5",
+            "gpt-5.5",
+            "gpt-5.5-pro",
+            "gpt-5.6-sol",
+        ] {
+            assert_eq!(limits.get(retired), None, "{retired} is no longer offered");
+        }
         assert_eq!(limits.get(OPEN_AI_DEFAULT_MODEL), Some(&1_050_000));
         assert_eq!(limits.get(OPEN_AI_DEFAULT_FAST_MODEL), Some(&1_050_000));
         assert_eq!(limits.get("gpt-6.3-astra"), Some(&1_050_000));
-        assert_eq!(limits.get("gpt-5"), None);
-        assert_eq!(limits.get("gpt-5.5"), Some(&1_050_000));
-        assert_eq!(limits.get("gpt-5.5-pro"), Some(&1_050_000));
         assert_eq!(limits.get("gpt-6-astra"), Some(&1_050_000));
         assert_eq!(limits.get("gpt-6.1-sol"), Some(&1_050_000));
     }
