@@ -1,3 +1,7 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use super::{
     CanonicalModel, CanonicalModelRegistry, Limit, Modalities, Modality, Pricing, ThinkingMode,
 };
@@ -6,7 +10,6 @@ struct AnthropicContract {
     model: &'static str,
     context: usize,
     output: usize,
-    thinking_mode: Option<ThinkingMode>,
 }
 
 const ANTHROPIC_CONTRACTS: &[AnthropicContract] = &[
@@ -14,81 +17,145 @@ const ANTHROPIC_CONTRACTS: &[AnthropicContract] = &[
         model: "claude-fable-5",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::AlwaysOnAdaptive),
     },
     AnthropicContract {
         model: "claude-fable-5.1",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::AlwaysOnAdaptive),
+    },
+    AnthropicContract {
+        model: "claude-fable-5.2",
+        context: 1_000_000,
+        output: 128_000,
     },
     AnthropicContract {
         model: "claude-haiku-4.5",
         context: 200_000,
         output: 64_000,
-        thinking_mode: None,
+    },
+    AnthropicContract {
+        model: "claude-haiku-5.5",
+        context: 1_000_000,
+        output: 128_000,
     },
     AnthropicContract {
         model: "claude-opus-4.1",
         context: 200_000,
         output: 32_000,
-        thinking_mode: None,
     },
     AnthropicContract {
         model: "claude-opus-4.5",
         context: 200_000,
         output: 64_000,
-        thinking_mode: None,
     },
     AnthropicContract {
         model: "claude-opus-4.6",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
     },
     AnthropicContract {
         model: "claude-opus-4.7",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
     },
     AnthropicContract {
         model: "claude-opus-4.8",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
     },
     AnthropicContract {
         model: "claude-opus-5",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
     },
     AnthropicContract {
         model: "claude-opus-5.5",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
+    },
+    AnthropicContract {
+        model: "claude-opus-5.6",
+        context: 1_000_000,
+        output: 128_000,
     },
     AnthropicContract {
         model: "claude-sonnet-4.5",
         context: 200_000,
         output: 64_000,
-        thinking_mode: None,
     },
     AnthropicContract {
         model: "claude-sonnet-4.6",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
     },
     AnthropicContract {
         model: "claude-sonnet-5",
         context: 1_000_000,
         output: 128_000,
-        thinking_mode: Some(ThinkingMode::Adaptive),
+    },
+    AnthropicContract {
+        model: "claude-sonnet-5.5",
+        context: 1_000_000,
+        output: 128_000,
+    },
+    AnthropicContract {
+        model: "claude-sonnet-5.6",
+        context: 1_000_000,
+        output: 128_000,
     },
 ];
+
+static CLAUDE_GENERATION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:[.-](\d{1,2}))?(?:\D|$)")
+        .unwrap()
+});
+
+/// Tier and generation of a Claude model under any provider's spelling, e.g.
+/// `("opus", (5, 6))` for `us.anthropic.claude-opus-5-6`. Pre-4 names, which
+/// put the version before the tier, return `None`.
+fn claude_tier_and_generation(model_name: &str) -> Option<(&str, (u32, u32))> {
+    let captures = CLAUDE_GENERATION_RE.captures(model_name)?;
+    let tier = captures.get(1)?.as_str();
+    let major = captures.get(2)?.as_str().parse().ok()?;
+    let minor = captures
+        .get(3)
+        .map_or(Some(0), |minor| minor.as_str().parse().ok())?;
+    Some((tier, (major, minor)))
+}
+
+/// The `(major, minor)` version in a Claude model name, in any provider's spelling.
+pub fn claude_generation(model_name: &str) -> Option<(u32, u32)> {
+    claude_tier_and_generation(model_name).map(|(_, generation)| generation)
+}
+
+/// Derived from the generation rather than listed per model, because a model
+/// missing from a list would be sent `budget_tokens`, which every Claude model
+/// after 4.6 rejects. A newer generation defaults to `AlwaysOnAdaptive`, whose
+/// request shape all of them accept.
+/// <https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration>
+pub fn claude_thinking_mode(model_name: &str) -> Option<ThinkingMode> {
+    let (tier, generation) = claude_tier_and_generation(model_name)?;
+    match tier {
+        "fable" | "mythos" => Some(ThinkingMode::AlwaysOnAdaptive),
+        _ if generation < (4, 6) => None,
+        _ if generation <= (5, 0) => Some(ThinkingMode::Adaptive),
+        "haiku" if generation == (5, 5) => Some(ThinkingMode::Adaptive),
+        _ => Some(ThinkingMode::AlwaysOnAdaptive),
+    }
+}
+
+/// Models that think when the request has no `thinking` field, so turning
+/// thinking off takes an explicit `disabled`.
+pub fn claude_thinks_by_default(model_name: &str) -> bool {
+    claude_tier_and_generation(model_name).is_some_and(|(_, generation)| generation >= (5, 0))
+}
+
+/// Models whose thinking blocks are only valid behind the exact system prompt,
+/// tools and messages that produced them.
+/// <https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>
+pub fn claude_binds_thinking_to_prefix(model_name: &str) -> bool {
+    claude_tier_and_generation(model_name).is_some_and(|(_, generation)| generation > (5, 0))
+}
 
 fn pending_openai_models() -> Vec<(&'static str, CanonicalModel)> {
     vec![
@@ -262,11 +329,17 @@ pub fn apply_curated_model_contracts(registry: &mut CanonicalModelRegistry) {
     for contract in ANTHROPIC_CONTRACTS {
         if let Some(model) = registry.get_mut("anthropic", contract.model) {
             model.reasoning = Some(true);
-            model.thinking_mode = contract.thinking_mode;
             model.limit = Limit {
                 context: contract.context,
                 output: Some(contract.output),
             };
+        }
+    }
+
+    for model in registry.provider_models_mut("anthropic") {
+        model.thinking_mode = claude_thinking_mode(&model.id);
+        if model.thinking_mode.is_some() {
+            model.reasoning = Some(true);
         }
     }
 
@@ -400,6 +473,69 @@ mod tests {
         assert_eq!(sonnet_5.limit.context, 1_000_000);
         assert_eq!(sonnet_5.limit.output, Some(128_000));
         assert_eq!(sonnet_5.thinking_mode, Some(ThinkingMode::Adaptive));
+    }
+
+    #[test]
+    fn claude_contracts_follow_the_generation_under_any_spelling() {
+        use ThinkingMode::{Adaptive, AlwaysOnAdaptive};
+        for (name, mode, thinks_by_default, binds_to_prefix) in [
+            ("claude-opus-5-6", Some(AlwaysOnAdaptive), true, true),
+            (
+                "anthropic/claude-opus-5.6",
+                Some(AlwaysOnAdaptive),
+                true,
+                true,
+            ),
+            (
+                "global.anthropic.claude-sonnet-5-6",
+                Some(AlwaysOnAdaptive),
+                true,
+                true,
+            ),
+            (
+                "databricks-claude-opus-5-5",
+                Some(AlwaysOnAdaptive),
+                true,
+                true,
+            ),
+            ("claude-fable-5-2", Some(AlwaysOnAdaptive), true, true),
+            ("claude-haiku-5-5", Some(Adaptive), true, true),
+            ("claude-opus-9", Some(AlwaysOnAdaptive), true, true),
+            ("claude-fable-5", Some(AlwaysOnAdaptive), true, false),
+            ("claude-opus-5", Some(Adaptive), true, false),
+            ("claude-sonnet-5", Some(Adaptive), true, false),
+            ("claude-opus-4-8", Some(Adaptive), false, false),
+            ("claude-sonnet-4-6", Some(Adaptive), false, false),
+            ("claude-haiku-4-5-20251001", None, false, false),
+            ("claude-opus-4-5@20251101", None, false, false),
+            ("claude-sonnet-4-20250514", None, false, false),
+            ("claude-3-7-sonnet-20250219", None, false, false),
+            ("gpt-6.2-sol", None, false, false),
+        ] {
+            assert_eq!(claude_thinking_mode(name), mode, "{name}");
+            assert_eq!(claude_thinks_by_default(name), thinks_by_default, "{name}");
+            assert_eq!(
+                claude_binds_thinking_to_prefix(name),
+                binds_to_prefix,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_published_claude_model_without_a_contract_gets_a_thinking_mode() {
+        let mut registry = CanonicalModelRegistry::new();
+        registry.register(
+            "anthropic",
+            "claude-sonnet-6.1",
+            current_model("claude-sonnet-6.1"),
+        );
+        apply_curated_model_contracts(&mut registry);
+
+        let model = registry.get("anthropic", "claude-sonnet-6.1").unwrap();
+        assert_eq!(model.thinking_mode, Some(ThinkingMode::AlwaysOnAdaptive));
+        assert_eq!(model.reasoning, Some(true));
+        assert_eq!(model.limit.context, 123);
     }
 
     #[test]

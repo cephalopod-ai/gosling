@@ -28,11 +28,16 @@ use crate::conversation::message::Message;
 use crate::model::ModelConfig;
 use rmcp::model::Tool;
 
-pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-4-5";
-pub const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-4-5";
+pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-6";
+pub const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-5-5";
 const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
     // Claude 5 models
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
     "claude-opus-5-5",
+    "claude-sonnet-5-5",
     "claude-fable-5-1",
     "claude-opus-5",
     "claude-fable-5",
@@ -43,15 +48,13 @@ const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     // Claude 4.5 models with aliases
-    "claude-sonnet-4-5",
-    "claude-sonnet-4-5-20250929",
     "claude-haiku-4-5",
     "claude-haiku-4-5-20251001",
     "claude-opus-4-5",
     "claude-opus-4-5-20251101",
 ];
 
-const ANTHROPIC_DOC_URL: &str = "https://docs.anthropic.com/en/docs/about-claude/models";
+const ANTHROPIC_DOC_URL: &str = "https://platform.claude.com/docs/en/models/overview";
 pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 #[derive(serde::Serialize)]
@@ -379,7 +382,7 @@ fn format_options_for_provider(preserves_thinking: bool) -> AnthropicFormatOptio
     AnthropicFormatOptions {
         preserve_unsigned_thinking: preserves_thinking,
         preserve_thinking_context: preserves_thinking,
-        thinking_disabled: false,
+        ..Default::default()
     }
 }
 

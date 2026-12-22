@@ -101,7 +101,7 @@ gosling run --no-session -t "your command here"
 You can run gosling sessions with a specific provider and model, which overrides the provider and model settings in your [environment variables](/docs/guides/environment-variables.md).
 
 ```bash
-gosling run --provider anthropic --model claude-4-sonnet -t "initial prompt"
+gosling run --provider anthropic --model claude-sonnet-5-6 -t "initial prompt"
 ```
 
 ### Working with Extensions

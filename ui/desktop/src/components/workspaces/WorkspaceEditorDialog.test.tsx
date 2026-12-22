@@ -150,7 +150,7 @@ describe('WorkspaceEditorDialog', () => {
               thinkingEfforts: ['off', 'low', 'medium', 'high', 'max'],
             },
             {
-              id: 'gpt-5.6-terra',
+              id: 'gpt-6.1-terra',
               reasoning: true,
               thinkingEfforts: ['off', 'low', 'medium', 'high', 'max'],
             },
@@ -207,8 +207,8 @@ describe('WorkspaceEditorDialog', () => {
     expect(screen.getByLabelText('Output path')).toHaveValue('/Users/tester/Work/Outputs');
     expect(await screen.findByRole('option', { name: 'ChatGPT Codex' })).toBeInTheDocument();
     expect(screen.getByLabelText('Default provider (optional)')).toHaveValue('chatgpt_codex');
-    expect(await screen.findByRole('option', { name: 'gpt-5.6-terra' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Default model (optional)')).toHaveValue('gpt-5.6-terra');
+    expect(await screen.findByRole('option', { name: 'gpt-6.1-terra' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Default model (optional)')).toHaveValue('gpt-6.1-terra');
     expect(screen.getByLabelText('Default reasoning effort (optional)')).toHaveValue('medium');
     expect(screen.queryByRole('option', { name: 'Ultra' })).not.toBeInTheDocument();
   });

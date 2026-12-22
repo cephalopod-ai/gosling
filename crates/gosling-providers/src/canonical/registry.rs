@@ -133,6 +133,16 @@ impl CanonicalModelRegistry {
             .get_mut(&(provider.to_string(), model.to_string()))
     }
 
+    pub(super) fn provider_models_mut<'a>(
+        &'a mut self,
+        provider: &'a str,
+    ) -> impl Iterator<Item = &'a mut CanonicalModel> + 'a {
+        self.models
+            .iter_mut()
+            .filter(move |((owner, _), _)| owner == provider)
+            .map(|(_, model)| model)
+    }
+
     pub(super) fn register_compatibility(
         &mut self,
         provider: &str,

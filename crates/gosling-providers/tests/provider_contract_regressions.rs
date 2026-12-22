@@ -306,7 +306,7 @@ async fn responses_reports_incomplete_events_and_premature_eof() {
         .unwrap()
         .unwrap_err()
         .to_string()
-        .contains("max_output_tokens"));
+        .contains("reached its output token limit"));
 
     let event = json!({"type": "response.output_text.delta", "sequence_number": 1, "item_id": "item", "output_index": 0, "content_index": 0, "delta": "Partial answer"});
     let mut stream = std::pin::pin!(responses_api_to_streaming_message(tokio_stream::iter(

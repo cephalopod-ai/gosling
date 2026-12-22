@@ -1,6 +1,7 @@
 use super::{anthropic, google};
 use crate::conversation::message::Message;
 use anyhow::{Context, Result};
+use gosling_providers::canonical::claude_generation;
 use gosling_providers::conversation::token_usage::{ProviderUsage, Usage};
 use gosling_providers::formats::anthropic::AnthropicFormatOptions;
 use gosling_providers::model::ModelConfig;
@@ -59,28 +60,32 @@ pub enum ModelError {
 }
 
 /// Default model for GCP Vertex AI.
-pub const DEFAULT_MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
 
 pub const KNOWN_MODELS: &[&str] = &[
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-opus-4-5@20251101",
-    "claude-sonnet-4-5@20250929",
-    "claude-opus-4-1@20250805",
     "claude-haiku-4-5@20251001",
-    "claude-opus-4@20250514",
-    "claude-sonnet-4@20250514",
-    "claude-3-5-haiku@20241022",
-    "claude-3-haiku@20240307",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-helium",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3.1-pro-preview",
-    "gemini-3-pro-preview",
     "gemini-3-flash-preview",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
 ];
 
 /// Represents available GCP Vertex AI models for gosling.
@@ -112,15 +117,21 @@ impl GcpVertexAIModel {
     /// Returns the default GCP location for the model.
     ///
     /// Location routing by model family:
-    /// - Claude models: Ohio (us-east5)
-    /// - Gemini 3.x models: Global
-    /// - Other Gemini models: Iowa (us-central1)
+    /// - Claude models up to 4.6: Ohio (us-east5)
+    /// - Newer Claude models, which have no regional endpoint: Global
+    /// - Gemini models up to 2.x: Iowa (us-central1)
+    /// - Newer Gemini models: Global
     /// - MaaS models: Iowa (us-central1)
     pub fn known_location(&self) -> GcpLocation {
         match self {
+            Self::Claude(name) if claude_generation(name).is_some_and(|g| g > (4, 6)) => {
+                GcpLocation::Global
+            }
             Self::Claude(_) => GcpLocation::Ohio,
-            Self::Gemini(name) if name.starts_with("gemini-3") => GcpLocation::Global,
-            Self::Gemini(_) => GcpLocation::Iowa,
+            Self::Gemini(name) if name.starts_with("gemini-1") || name.starts_with("gemini-2") => {
+                GcpLocation::Iowa
+            }
+            Self::Gemini(_) => GcpLocation::Global,
             Self::MaaS(_, _) => GcpLocation::Iowa,
         }
     }
@@ -379,6 +390,21 @@ mod tests {
 
         let gemini_3_model = GcpVertexAIModel::try_from("gemini-3.1-flash-lite")?;
         assert_eq!(gemini_3_model.known_location(), GcpLocation::Global);
+
+        for (model, location) in [
+            ("claude-sonnet-4-6", GcpLocation::Ohio),
+            ("claude-opus-4-7", GcpLocation::Global),
+            ("claude-opus-5-6", GcpLocation::Global),
+            ("claude-fable-5-2", GcpLocation::Global),
+            ("gemini-4-neon", GcpLocation::Global),
+            ("gemini-helium", GcpLocation::Global),
+        ] {
+            assert_eq!(
+                GcpVertexAIModel::try_from(model)?.known_location(),
+                location,
+                "{model}"
+            );
+        }
 
         Ok(())
     }

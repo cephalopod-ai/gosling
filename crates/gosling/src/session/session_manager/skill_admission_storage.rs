@@ -610,6 +610,8 @@ mod tests {
         let reloaded = sessions.get_session(&child.id, false).await.unwrap();
         assert_eq!(reloaded.credential_profile_id, parent.credential_profile_id);
         assert!(restricted(&sessions, &child.id).await);
+        // The future has to be created inside the scope and awaited outside it.
+        #[allow(clippy::async_yields_async)]
         let stale_create = lease
             .scope(async { super::super::SessionTurnLease::bind_current_future(create()) })
             .await;

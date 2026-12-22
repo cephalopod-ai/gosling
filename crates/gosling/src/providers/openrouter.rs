@@ -13,6 +13,7 @@ use super::openai_compatible::{handle_status, stream_openai_compat};
 use super::retry::ProviderRetry;
 use crate::conversation::message::Message;
 use crate::providers::formats::openrouter as openrouter_format;
+use gosling_providers::canonical::claude_binds_thinking_to_prefix;
 use gosling_providers::errors::ProviderError;
 use gosling_providers::formats::openai::create_request;
 use gosling_providers::model::ModelConfig;
@@ -21,22 +22,24 @@ use rmcp::model::Tool;
 
 pub const OPENROUTER_PROVIDER_NAME: &str = "openrouter";
 const OPENROUTER_PARAMETERS_CONFIG_KEY: &str = "OPENROUTER_PARAMETERS";
-pub const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-4.5";
-pub const OPENROUTER_DEFAULT_FAST_MODEL: &str = "google/gemini-2.5-flash";
+pub const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-5.6";
+pub const OPENROUTER_DEFAULT_FAST_MODEL: &str = "google/gemini-3.5-flash-lite";
 pub const OPENROUTER_MODEL_PREFIX_ANTHROPIC: &str = "anthropic";
 
 // OpenRouter can run many models, we suggest the default
 pub const OPENROUTER_KNOWN_MODELS: &[&str] = &[
-    "x-ai/grok-code-fast-1",
-    "anthropic/claude-sonnet-4.5",
-    "anthropic/claude-sonnet-4",
-    "anthropic/claude-opus-4.1",
-    "anthropic/claude-opus-4",
-    "google/gemini-2.5-pro",
-    "google/gemini-2.5-flash",
-    "deepseek/deepseek-r1-0528",
-    "qwen/qwen3-coder",
-    "moonshotai/kimi-k2",
+    "anthropic/claude-sonnet-5.6",
+    "anthropic/claude-opus-5.6",
+    "anthropic/claude-fable-5.2",
+    "anthropic/claude-haiku-5.5",
+    "openai/gpt-6.3-astra",
+    "openai/gpt-6.2-sol",
+    "google/gemini-4-neon",
+    "google/gemini-3.5-flash-lite",
+    "x-ai/grok-4.7",
+    "deepseek/deepseek-v4.1-flash",
+    "qwen/qwen3-coder-next",
+    "moonshotai/kimi-k3.1-pro",
 ];
 pub const OPENROUTER_DOC_URL: &str = "https://openrouter.ai/models";
 
@@ -312,7 +315,9 @@ impl Provider for OpenRouterProvider {
             payload = update_request_for_anthropic(&payload);
         }
 
-        openrouter_format::add_reasoning_details_to_request(&mut payload, messages);
+        if !claude_binds_thinking_to_prefix(&model_config.model_name) {
+            openrouter_format::add_reasoning_details_to_request(&mut payload, messages);
+        }
         openrouter_format::apply_reasoning_config(&mut payload, model_config);
 
         if let Some(obj) = payload.as_object_mut() {

@@ -60,13 +60,15 @@ pub fn bedrock_anthropic_thinking_fields(model_config: &ModelConfig) -> Option<D
     let mut fields = HashMap::from([("thinking".to_string(), thinking)]);
 
     if thinking_type == ThinkingType::Adaptive {
-        fields.insert(
-            "output_config".to_string(),
-            Document::Object(HashMap::from([(
-                "effort".to_string(),
-                Document::String(adaptive_output_effort(model_config).to_string()),
-            )])),
-        );
+        if let Some(effort) = adaptive_output_effort(model_config) {
+            fields.insert(
+                "output_config".to_string(),
+                Document::Object(HashMap::from([(
+                    "effort".to_string(),
+                    Document::String(effort.to_string()),
+                )])),
+            );
+        }
     }
 
     Some(Document::Object(fields))
@@ -713,7 +715,7 @@ mod tests {
             from_bedrock_json(&fields).unwrap(),
             json!({
                 "thinking": {"type": "adaptive"},
-                "output_config": {"effort": "high"}
+                "output_config": {"effort": "low"}
             })
         );
     }

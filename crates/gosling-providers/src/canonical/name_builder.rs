@@ -542,24 +542,24 @@ mod tests {
 
         // === GCP Vertex AI ===
         assert_eq!(
-            map_to_canonical_model("gcp_vertex_ai", "gemini-2.5-flash", r),
-            Some("google-vertex/gemini-2.5-flash".to_string())
+            map_to_canonical_model("gcp_vertex_ai", "gemini-3.8-flash", r),
+            Some("google-vertex/gemini-3.8-flash".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("gcp_vertex_ai", "gemini-2.5-pro", r),
-            Some("google-vertex/gemini-2.5-pro".to_string())
+            map_to_canonical_model("gcp_vertex_ai", "gemini-4-neon", r),
+            Some("google-vertex/gemini-4-neon".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-sonnet-4@20250514", r),
-            Some("google-vertex/claude-sonnet-4".to_string())
+            Some("anthropic/claude-sonnet-4".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("gcp_vertex_ai", "claude-opus-4-1@20250805", r),
-            Some("google-vertex/claude-opus-4.1".to_string())
+            map_to_canonical_model("gcp_vertex_ai", "claude-opus-5-5", r),
+            Some("anthropic/claude-opus-5.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-sonnet-4-5@20250929", r),
-            Some("google-vertex/claude-sonnet-4.5".to_string())
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-opus-4-5@20251101", r),

@@ -310,8 +310,10 @@ const i18n = defineMessages({
 // Thinking effort options are created inside the component to support i18n.
 
 const PREFERRED_MODEL_PATTERNS = [
+  /claude-sonnet-5/i,
   /claude-sonnet-4/i,
   /claude-4/i,
+  /gpt-6\.2-sol/i,
   /gpt-4o(?!-mini)/i,
   /claude-3-5-sonnet/i,
   /claude-3\.5-sonnet/i,

@@ -218,10 +218,10 @@ impl GcpVertexAIProvider {
     }
 
     fn build_host_url(location: &str) -> String {
-        if location == "global" {
-            "https://aiplatform.googleapis.com".to_string()
-        } else {
-            format!("https://{}-aiplatform.googleapis.com", location)
+        match location {
+            "global" => "https://aiplatform.googleapis.com".to_string(),
+            "us" | "eu" => format!("https://aiplatform.{location}.rep.googleapis.com"),
+            region => format!("https://{region}-aiplatform.googleapis.com"),
         }
     }
 
@@ -801,7 +801,7 @@ mod tests {
     fn test_provider_metadata() {
         let metadata = GcpVertexAIProvider::metadata();
         assert!(!metadata.known_models.is_empty());
-        assert_eq!(metadata.default_model, "gemini-2.5-flash");
+        assert_eq!(metadata.default_model, "gemini-3.8-flash");
         assert_eq!(metadata.config_keys.len(), 6);
     }
 }

@@ -44,7 +44,7 @@ export GOSLING_EDITOR_MODEL="gpt-4o"
 ```bash
 export GOSLING_EDITOR_API_KEY="sk-ant-..."
 export GOSLING_EDITOR_HOST="https://api.anthropic.com/v1"
-export GOSLING_EDITOR_MODEL="claude-3-5-sonnet-20241022"
+export GOSLING_EDITOR_MODEL="claude-sonnet-5-6"
 ```
 
 **Morph:**

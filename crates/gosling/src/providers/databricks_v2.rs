@@ -38,8 +38,11 @@ const DATABRICKS_V2_PROVIDER_NAME: &str = "databricks_v2";
 const DATABRICKS_V2_LIST_ENDPOINTS_PATH: &str = "api/ai-gateway/v2/endpoints";
 const DATABRICKS_V2_LIST_ENDPOINTS_PAGE_SIZE: usize = 100;
 pub const DATABRICKS_V2_DEFAULT_MODEL: &str = "databricks-gpt-5-5";
-pub const DATABRICKS_V2_KNOWN_MODELS: &[&str] =
-    &["databricks-gpt-5-5", "databricks-claude-opus-4-7"];
+pub const DATABRICKS_V2_KNOWN_MODELS: &[&str] = &[
+    "databricks-gpt-5-5",
+    "databricks-claude-opus-5-6",
+    "databricks-claude-sonnet-5-6",
+];
 
 pub const DATABRICKS_V2_DOC_URL: &str = "https://docs.databricks.com/en/generative-ai/ai-gateway/";
 

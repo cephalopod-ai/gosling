@@ -385,7 +385,7 @@ pub fn message_to_markdown(message: &Message, export_all_content: bool) -> Strin
                     image.data.chars().take(30).collect::<String>()
                 ));
             }
-            MessageContent::Thinking(thinking) => {
+            MessageContent::Thinking(thinking) if !thinking.thinking.is_empty() => {
                 md.push_str("**Thinking:**\n");
                 md.push_str("> ");
                 md.push_str(&thinking.thinking.replace("\n", "\n> "));

@@ -45,28 +45,30 @@ use rmcp::model::{RawContent, Tool};
 use std::ops::Deref;
 
 const GITHUB_COPILOT_PROVIDER_NAME: &str = "github_copilot";
-pub const GITHUB_COPILOT_DEFAULT_MODEL: &str = "gpt-4.1";
+pub const GITHUB_COPILOT_DEFAULT_MODEL: &str = "gpt-6.2-sol";
 pub const GITHUB_COPILOT_KNOWN_MODELS: &[&str] = &[
-    "claude-haiku-4.5",
-    "claude-opus-4.5",
-    "claude-opus-4.6",
-    "claude-opus-4.7",
-    "claude-sonnet-4",
-    "claude-sonnet-4.5",
-    "claude-sonnet-4.6",
-    "gemini-2.5-pro",
-    "gemini-3-flash-preview",
-    "gemini-3.1-pro-preview",
-    "gpt-4.1",
-    "gpt-4o",
-    "grok-code-fast-1",
-    "gpt-5-mini",
-    "gpt-5.2",
-    "gpt-5.2-codex",
+    "claude-fable-5.2",
+    "claude-haiku-5.5",
+    "claude-opus-5.5",
+    "claude-opus-5.6",
+    "claude-sonnet-5",
+    "claude-sonnet-5.5",
+    "claude-sonnet-5.6",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-helium",
     "gpt-5.3-codex",
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5.5",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+    "grok-4.7",
 ];
 
 // Models that support streaming on the /chat/completions path.

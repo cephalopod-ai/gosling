@@ -13,7 +13,7 @@ use crate::providers::base::{
 };
 
 pub(crate) const PI_ACP_PROVIDER_NAME: &str = "pi-acp";
-const PI_ACP_DOC_URL: &str = "https://github.com/anthropics/pi";
+const PI_ACP_DOC_URL: &str = "https://github.com/svkozak/pi-acp";
 pub(crate) const PI_ACP_BINARY: &str = "pi-acp";
 
 pub struct PiAcpProvider;
@@ -30,7 +30,7 @@ impl gosling_providers::base::ProviderDescriptor for PiAcpProvider {
             vec![],
         )
         .with_setup_steps(vec![
-            "Install the Pi CLI and the pi-acp adapter",
+            "Install the Pi CLI and the ACP adapter: `npm install -g @earendil-works/pi-coding-agent pi-acp`",
             "Ensure your Pi CLI is authenticated (run `pi` to verify)",
             "Add to your gosling config file (`~/.config/gosling/config.yaml` on macOS/Linux):\n  GOSLING_PROVIDER: pi-acp\n  GOSLING_MODEL: current\n  pi-acp_configured: true",
             "Restart gosling for changes to take effect",

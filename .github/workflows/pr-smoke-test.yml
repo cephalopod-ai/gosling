@@ -252,7 +252,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOSLING_PROVIDER: anthropic
-          GOSLING_MODEL: claude-sonnet-4-5-20250929
+          GOSLING_MODEL: claude-sonnet-5-6
           HOME: /tmp/gosling-home
           GOSLING_DISABLE_KEYRING: 1
           SKIP_BUILD: 1

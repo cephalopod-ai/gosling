@@ -82,7 +82,7 @@ const i18n = defineMessages({
 });
 
 const DEFAULT_WORKSPACE_PROVIDER = 'chatgpt_codex';
-const DEFAULT_WORKSPACE_MODEL = 'gpt-5.6-terra';
+const DEFAULT_WORKSPACE_MODEL = 'gpt-6.1-terra';
 const DEFAULT_WORKSPACE_EFFORT: WorkspaceThinkingEffort = 'medium';
 const CONFIGURE_PROVIDERS_OPTION = '__configure_providers__';
 

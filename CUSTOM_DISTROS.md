@@ -149,7 +149,7 @@ export OLLAMA_HOST=http://localhost:11434  # Or your hosted instance
 ```yaml
 # config.yaml (distributed with your package)
 GOSLING_PROVIDER: anthropic
-GOSLING_MODEL: claude-sonnet-4-20250514
+GOSLING_MODEL: claude-sonnet-5-6
 ```
 
 2. **Provision secrets separately** through gosling's existing secure configuration path. An
@@ -514,7 +514,7 @@ GOSLING_WORKSPACE_TEMPLATES:
             isDefault: true
         defaultCredentialBindingId: "0b029eb4-e3e1-40ed-ab98-a0117d18e99d"
         defaultProvider: "anthropic"
-        defaultModel: "claude-sonnet-4-20250514"
+        defaultModel: "claude-sonnet-5-6"
   activeWorkspaceTemplateId: "638f97aa-91a0-4768-b72e-5a1919e9db38"
 ```
 
@@ -608,7 +608,7 @@ Use the full model for complex analysis:
 subagent(
   instructions: "Review this code for security vulnerabilities",
   settings: {
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-5-6",
     temperature: 0.1
   }
 )

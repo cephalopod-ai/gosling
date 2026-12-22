@@ -242,7 +242,7 @@ gosling therefore accepts this provider only in `auto` mode and refuses `approve
 
    ```bash
    export GOSLING_PROVIDER=antigravity
-   export GOSLING_MODEL=gemini-3.1-pro-high
+   export GOSLING_MODEL=gemini-4-neon-high
    export GOSLING_MODE=auto
    ```
 
