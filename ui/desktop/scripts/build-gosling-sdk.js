@@ -11,7 +11,7 @@
 // the build being re-run by hand.
 
 const { createHash } = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const run = require('./run-build-command');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -57,10 +57,6 @@ function currentStamp() {
   return hash.digest('hex');
 }
 
-function run(command, args, cwd) {
-  execFileSync(command, args, { cwd, stdio: 'inherit' });
-}
-
 const stamp = currentStamp();
 let previous = null;
 try {
@@ -74,8 +70,8 @@ if (previous === stamp && fs.existsSync(path.join(sdkRoot, 'dist', 'index.js')))
   process.exit(0);
 }
 
-run('pnpm', ['--filter', '@repo-makeover/gosling-sdk', 'run', 'build'], repoRoot);
+run('pnpm', ['--filter', '@repo-makeover/gosling-sdk', 'run', 'build'], { cwd: sdkRoot });
 // Vite pre-bundles the SDK, so its cache is only stale when the SDK actually changed.
-run('node', [path.join(desktopRoot, 'scripts/clean-vite-cache.js')], desktopRoot);
+run(process.execPath, [path.join(desktopRoot, 'scripts/clean-vite-cache.js')], { cwd: desktopRoot });
 
 fs.writeFileSync(stampPath, `${currentStamp()}\n`);

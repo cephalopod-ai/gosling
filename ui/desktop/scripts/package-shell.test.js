@@ -82,7 +82,12 @@ test('wrapper requires exactly one source-controlled profile and a supported tar
   assert.throws(
     () =>
       packageShell(
-        { profileFile: fixtureA, consumerFile: consumerA, platform: 'linux', architecture: 'arm64' },
+        {
+          profileFile: fixtureA,
+          consumerFile: consumerA,
+          platform: 'linux',
+          architecture: 'arm64',
+        },
         {
           hostTarget: () => 'aarch64-unknown-linux-gnu',
           run() {},
@@ -114,4 +119,29 @@ test('wrapper requires exactly one source-controlled profile and a supported tar
       ),
     /requires a consumer manifest/
   );
+});
+
+test('build runner resolves a package shim and preserves argument boundaries', (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const run = require('./run-build-command');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gosling package shim '));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const windows = process.platform === 'win32';
+  fs.writeFileSync(
+    path.join(cwd, windows ? 'fixture-pnpm.cmd' : 'fixture-pnpm'),
+    windows ? '@echo off\r\nnode fixture.cjs %*\r\n' : '#!/bin/sh\nexec node fixture.cjs "$@"\n',
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(
+    path.join(cwd, 'fixture.cjs'),
+    "require('node:fs').writeFileSync('args.json', JSON.stringify(process.argv.slice(2)))"
+  );
+  const env = { ...process.env };
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH');
+  env[key] = cwd + path.delimiter + env[key];
+  const args = ['run', 'build with spaces', '--arch', 'x64'];
+  run('fixture-pnpm', args, { cwd, env });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cwd, 'args.json'), 'utf8')), args);
+  assert.throws(() => run(process.execPath, ['-e', 'process.exit(7)']), /exit code 7/);
 });

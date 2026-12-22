@@ -167,6 +167,7 @@
     "@vitest/coverage-v8": "^4.0.18",
     "@vitest/ui": "^4.0.18",
     "autoprefixer": "^10.4.24",
+    "cross-spawn": "7.0.6",
     "electron": "41.10.3",
     "electron-devtools-installer": "^4.0.0",
     "eslint": "^9.39.2",
