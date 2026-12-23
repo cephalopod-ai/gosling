@@ -2,7 +2,7 @@
 //!
 //! The bundled catalog is compared with the documented provider limits, and each
 //! subscription route with the limits recorded for that route. A limit above the
-//! contract fails unless `ACCEPTED` says why. A lower one is reported only. A
+//! contract fails. A lower one is reported only. A
 //! route without a record is unknown, so it is listed and not treated as a match.
 //!
 //! The catalog is read from a local checkout and is not copied here:
@@ -21,12 +21,6 @@ use gosling::providers::xai_oauth::XaiOAuthProvider;
 use gosling_providers::base::{ProviderDescriptor, ProviderMetadata};
 use gosling_providers::canonical::CanonicalModelRegistry;
 use serde::Deserialize;
-
-/// Intended differences, with the reason. One that no longer applies fails too.
-const ACCEPTED: &[(&str, &str)] = &[(
-    "xai_oauth/grok-4.7 context 500000, contract 256000",
-    "the recorded limit is one account's Grok CLI cache, not the SuperGrok route",
-)];
 
 const EFFORT_TIERS: &[&str] = &["-xhigh", "-high", "-medium", "-low"];
 
@@ -230,6 +224,34 @@ fn no_limit_exceeds_the_control_hooks_contract() -> anyhow::Result<()> {
     };
     let records = serde_json::from_slice::<Source>(&std::fs::read(path)?)?.models;
     assert!(records.iter().any(|r| r.status == "maintained"));
+    if let Some(path) = std::env::var_os("CONTROL_HOOKS_CASES") {
+        let cases: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(path)?)?;
+        assert!(!cases.is_empty());
+        for case in cases {
+            let model = records.iter().find(|m| case["id"] == m.id).unwrap();
+            let route = model.route_limits.get(case["route"].as_str().unwrap());
+            let default = route.map(|r| r.context_window);
+            let maximum = route.map(|r| r.max_context_window.unwrap_or(r.context_window));
+            let usable = maximum.map(|n| n * route.unwrap().usable_percent.unwrap_or(100) / 100);
+            let budget = case["budget"].as_u64().unwrap() as usize;
+            assert_eq!(
+                serde_json::json!([
+                    model.context_window,
+                    default,
+                    maximum,
+                    usable,
+                    usable.map(|n| n.min(budget))
+                ]),
+                serde_json::json!([
+                    case["provider"],
+                    case["default"],
+                    case["maximum"],
+                    case["usable"],
+                    case["effective"]
+                ])
+            );
+        }
+    }
     let report = compare(
         &[
             bundled("anthropic", "anthropic", "anthropic", &records)?,
@@ -247,10 +269,10 @@ fn no_limit_exceeds_the_control_hooks_contract() -> anyhow::Result<()> {
         &records,
     );
     println!("{report:#?}");
-    let accepted: Vec<&str> = ACCEPTED.iter().map(|(finding, _)| *finding).collect();
-    assert_eq!(
-        report.above, accepted,
-        "left: limits above the contract; right: the accepted ones"
+    assert!(
+        report.above.is_empty(),
+        "above contract: {:?}",
+        report.above
     );
     Ok(())
 }
