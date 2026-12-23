@@ -1,5 +1,41 @@
 # TODO
 
+## 2026-12-13 aggregated code audit
+
+Recorded from the [archived audit](archive/cloud/2026-12-13-aggregated-code-audit.md)
+(revision `ef4c847d3`, 2026-12-13). The audit reported 25 findings — 1 Critical, 8 High,
+12 Medium, 4 Low — under a P0–P3 priority ordering mapped here to the repository's
+Critical/High/Medium/Low scheme. These are candidate work items recorded from the audit;
+they are **not independently re-verified against current source**, and the audit's own
+"Reconciliation of historical evidence" section maps several of them to existing rows below.
+Reconcile against those rows before starting new work.
+
+- [ ] **Critical · NEG-GOS-001** — Cache lookup failure can redirect Clear to the system temporary root (`crates/gosling-mcp`). Contain the fallback cleanup target; make directory ownership a precondition of Clear.
+- [ ] **High · STT-GOS-002** — Managed child failure or interruption can become success (Orchestrator).
+- [ ] **High · WFG-GOS-003** — Desktop can send an old message while its replacement is being edited (MessageQueue/ChatInput).
+- [ ] **High · DAT-GOS-004** — An ordinary external revert can block every later restore (output revisions).
+- [ ] **High · DAT-GOS-005** — Spreadsheet export changes identifiers into numbers (document writer).
+- [ ] **High · DAT-GOS-006** — A failed Office overwrite can destroy the previous document.
+- [ ] **High · CON-GOS-007** — Separate controller instances can overwrite each other's cached output.
+- [ ] **High · CON-GOS-008** — Linux multi-command automation shares one script file.
+- [ ] **High · DAT-GOS-009** — Acknowledged steering has no durable receipt across a crash.
+- [ ] **Medium · STT-GOS-010** — A managed child can ask a question nobody can answer.
+- [ ] **Medium · REL-GOS-011** — Dropped provider questions leave global pending entries.
+- [ ] **Medium · TMP-GOS-012** — Timed-out status checks can block later checks on a new connection.
+- [ ] **Medium · WFG-GOS-013** — Terminal input disappears after session creation fails (Ink).
+- [ ] **Medium · CON-GOS-014** — Loading a running task removes it from other observers (Summon).
+- [ ] **Medium · REL-GOS-015** — Late frontend results accumulate without an expiry boundary.
+- [ ] **Medium · REL-GOS-016** — Computer control can block runtime workers without an execution deadline.
+- [ ] **Medium · IOP-GOS-017** — MCP resource reads can lose all content.
+- [ ] **Medium · CAS-GOS-018** — Resource listing can report an empty success during a total outage.
+- [ ] **Medium · IOP-GOS-019** — A corrupt PNG can panic the DOCX image path.
+- [ ] **Medium · INV-GOS-020** — Terminal re-enable reconstructs an incomplete extension.
+- [ ] **Medium · REL-GOS-021** — An unrelated large file can block a scoped checks-only review.
+- [ ] **Low · CMP-GOS-022** — Model mapping checks turn missing evidence into an empty baseline.
+- [ ] **Low · WFG-GOS-023** — Terminal diff can label an interrupted command clean.
+- [ ] **Low · IOP-GOS-024** — Long bot replies can lose indentation or split a Unicode character.
+- [ ] **Low · CMP-GOS-025** — Version and evidence pointers disagree with the checkout.
+
 ## 2026-10-06 extension removal during restoration
 
 - [~] **SUP-DISABLE-001** — Saved-chat removal now persists the disabled extension, cancels
