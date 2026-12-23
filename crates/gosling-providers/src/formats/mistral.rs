@@ -5,8 +5,11 @@ use serde_json::{json, Value};
 pub fn prepare_request(mut payload: Value, model: &ModelConfig) -> Value {
     if model.is_reasoning_model() && payload.get("reasoning_effort").is_none() {
         if let Some(effort) = model.thinking_effort() {
-            let glm = model.model_name.starts_with("zai-glm-");
-            let effort = match (glm, effort) {
+            // GLM and Mistral 5 take low, high and max; they have no "none".
+            let low_high_max = ["zai-glm-", "mistral-5-"]
+                .iter()
+                .any(|prefix| model.model_name.starts_with(prefix));
+            let effort = match (low_high_max, effort) {
                 (true, ThinkingEffort::Off | ThinkingEffort::Low) => "low",
                 (true, ThinkingEffort::Medium | ThinkingEffort::High) => "high",
                 (true, ThinkingEffort::Max | ThinkingEffort::Ultra) => "max",
@@ -79,6 +82,9 @@ mod tests {
         for (name, effort, expected) in [
             ("mistral-large-4", ThinkingEffort::Off, "none"),
             ("mistral-large-4", ThinkingEffort::High, "high"),
+            ("mistral-5-flash", ThinkingEffort::Off, "low"),
+            ("mistral-5-flash", ThinkingEffort::Medium, "high"),
+            ("mistral-5-0-nano", ThinkingEffort::Max, "max"),
             ("zai-glm-5-3", ThinkingEffort::Off, "low"),
             ("zai-glm-5-3", ThinkingEffort::High, "high"),
             ("zai-glm-5-3", ThinkingEffort::Ultra, "max"),
