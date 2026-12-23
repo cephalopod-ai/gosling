@@ -150,6 +150,8 @@
 | 2026-12-22 | reports/2026-08-27-repository-defect-closeout.md | [record](reports/2026-08-27-repository-defect-closeout.md) | 2026-08-27-repository-defect-closeout: Audit, repair campaign or plan record | Dated evidence; open items are in docs/TODO.md | [current](../TODO.md) | 214a64cf4e114ae9b04ccb0dd87390edfbdd97915b5641291ec1ec7fb8ff5e25 |
 | 2026-12-22 | reports/2026-12-20-upstream-goose-evaluation.md | [record](reports/2026-12-20-upstream-goose-evaluation.md) | 2026-12-20-upstream-goose-evaluation: Audit, repair campaign or plan record | Dated evidence; open items are in docs/TODO.md | [current](../TODO.md) | 7a557645df63691b4ee32f44920591d392274c8b99de9a34da5a19b5586d0fcc |
 | 2026-12-22 | reports/ADR-2026-07-12-tagteam-workflow.md | [record](reports/ADR-2026-07-12-tagteam-workflow.md) | ADR-2026-07-12-tagteam-workflow: Audit, repair campaign or plan record | Dated evidence; open items are in docs/TODO.md | [current](../TODO.md) | ddcea7e91689b1d8b34cd0617d5bc7a7ad88dbcf0bfe348d2a44e9d8f826a6b9 |
+| 2026-12-22 | plan.md | [record](plan.md) | plan: Gosling Continuity and Security Remediation Master Plan | Superseded master plan; self-labeled historical; current open work is in docs/TODO.md | [current](../TODO.md) | 282b835fc0342b014b5f9f1090b6ee2b551248abf155dda2ac6d37b6c773bcda |
+| 2026-12-22 | docs/cloud/2026-12-13-aggregated-code-audit.md | [record](cloud/2026-12-13-aggregated-code-audit.md) | 2026-12-13-aggregated-code-audit: Aggregated code audit, 25 findings (1 Critical, 8 High, 12 Medium, 4 Low) | Dated evidence; open findings tracked in docs/TODO.md | [current](../TODO.md) | 733e17465a481a7f73229886556699e08d538c7b0f4b5b373ef3138c14b56dca |
 
 ## Copy verification
 

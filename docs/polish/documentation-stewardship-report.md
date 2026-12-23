@@ -1,5 +1,14 @@
 # Documentation stewardship report
 
+## Consolidation notice — 2026-12-22
+
+`docs/polish/documentation-inventory.md` and `docs/polish/structure-compliance.md`
+are now the single canonical inventory and structure-compliance records. The
+duplicate copies at `documentation/DOCUMENTATION_INVENTORY.md` and
+`documentation/STRUCTURE_COMPLIANCE.md` were removed on 2026-12-22 and their
+unique content merged into the canonical `docs/polish/` files; links in
+`documentation/INDEX.md` now point to the `docs/polish/` records.
+
 ## Advisory metadata notice — 2026-10-12
 
 The current source declares 1.5.0. The July `.giles/*.yaml` reports and historical
@@ -39,7 +48,7 @@ Date: 2026-08-27
 |---|---|
 | 0 — authority and safety | Read `AGENTS.md`, README, indexes, architecture/intent, Giles advisory metadata, manifests, CI, and recent relevant session logs before editing. |
 | 1 — conventions and structure | Repository-declared layout governs; seven Tier A items are compliant/repaired, one Tier B Giles item and one Tier C rebucketing item are routed. |
-| 2 — inventory | `documentation-inventory.md` maps canonical, current, stale, and historical surfaces. |
+| 2 — inventory | `docs/polish/documentation-inventory.md` maps canonical, current, stale, and historical surfaces; consolidated 2026-12-22 as the single canonical inventory. |
 | 3 — logs | Raw session records were preserved; `docs/logs/README.md` documents the established flat convention. No historical log was moved or rewritten. |
 | 4 — TODOs | Active mirror now has 12 unresolved rows; completed evidence remains in the canonical backlog and logs. |
 | 5 — spec and architecture | Existing architecture, ADR, intent, and shell-contract surfaces were retained; the stale SessionManager schema label was corrected to v30. |
@@ -61,7 +70,10 @@ configuration.
 ## Created and updated
 
 - Created the documentation inventory, structure-compliance report, log
-  convention README, this report, and a dated session record.
+  convention README, this report, and a dated session record (the inventory and
+  compliance report were consolidated 2026-12-22 as the single canonical records
+  at `docs/polish/documentation-inventory.md` and
+  `docs/polish/structure-compliance.md`).
 - Updated the README, docs index, architecture label, active TODO mirror, test
   ledger, and existing polish evidence.
 - Archived or moved logs: none.

@@ -9,8 +9,8 @@ This file is the durable map for the repository's documentation surface.
 - [documentation style guide](./AGENTS.md)
 - [root overview](../README.md)
 - [docs-site workflow](./README.md)
-- [structure compliance](./STRUCTURE_COMPLIANCE.md)
-- [documentation inventory](./DOCUMENTATION_INVENTORY.md)
+- [structure compliance](../docs/polish/structure-compliance.md)
+- [documentation inventory](../docs/polish/documentation-inventory.md)
 
 ## user-facing docs
 
@@ -74,7 +74,7 @@ This file is the durable map for the repository's documentation surface.
   `docs/`.
 - Root `README.md` is the product entry point; `documentation/README.md` is the docs-site build and publishing guide.
 - Session-share deep links are documented with the `gosling://` scheme only. Legacy `goose://` share-link compatibility is not part of the current docs contract.
-- Durable documentation governance artifacts currently live in this directory as point-in-time records rather than a full log/archive program.
+- Durable documentation governance artifacts live in `../docs/polish/` as point-in-time records rather than a full log/archive program.
 - The [Rust workspace](../Cargo.toml) and [Desktop package](../ui/desktop/package.json) declare `1.6.0`. The [September 29 build notes](./docs/release-notes/v1.4.0.md) record a successful local macOS arm64 launch of `1.4.0`. Verify publication, notarization and updater readiness separately through the release page and [release process](../RELEASE.md).
 
 ## follow-up disposition
