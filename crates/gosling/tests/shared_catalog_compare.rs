@@ -32,6 +32,10 @@ struct Source {
 #[derive(Clone, Deserialize)]
 struct Record {
     id: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    roster: serde_json::Value,
     family: String,
     status: String,
     context_window: Option<usize>,
@@ -156,6 +160,8 @@ fn subscription(
 fn each_provider_is_compared_with_the_contract_for_its_own_route() {
     let record = |id: &str| Record {
         id: id.to_string(),
+        aliases: vec![],
+        roster: serde_json::Value::Null,
         family: "f".to_string(),
         status: "maintained".to_string(),
         context_window: Some(100),
@@ -227,8 +233,22 @@ fn no_limit_exceeds_the_control_hooks_contract() -> anyhow::Result<()> {
     if let Some(path) = std::env::var_os("CONTROL_HOOKS_CASES") {
         let cases: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(path)?)?;
         assert!(!cases.is_empty());
-        for case in cases {
-            let model = records.iter().find(|m| case["id"] == m.id).unwrap();
+        for case in &cases {
+            let model = records
+                .iter()
+                .find(|m| m.status == "maintained" && case["id"] == m.id);
+            if case["retired"] == true {
+                assert!(model.is_none(), "retired model in roster: {case}");
+                continue;
+            }
+            let model = model.unwrap();
+            assert_eq!(
+                model.roster["wire_id"].as_str().unwrap_or(&model.id),
+                case["wire"].as_str().unwrap_or(&model.id)
+            );
+            if let Some(alias) = case["alias"].as_str() {
+                assert!(model.aliases.iter().any(|a| a == alias));
+            }
             let route = model.route_limits.get(case["route"].as_str().unwrap());
             let default = route.map(|r| r.context_window);
             let maximum = route.map(|r| r.max_context_window.unwrap_or(r.context_window));
@@ -251,6 +271,7 @@ fn no_limit_exceeds_the_control_hooks_contract() -> anyhow::Result<()> {
                 ])
             );
         }
+        println!("CONTROL_HOOKS_CASES_PASSED={}", cases.len());
     }
     let report = compare(
         &[
@@ -269,6 +290,9 @@ fn no_limit_exceeds_the_control_hooks_contract() -> anyhow::Result<()> {
         &records,
     );
     println!("{report:#?}");
+    // SuperGrok offers 4.6, but its subscription window is still undocumented.
+    // Review additions and remove this exception when the route gains evidence.
+    assert_eq!(report.unrecorded, ["xai_oauth/grok-4.6"]);
     assert!(
         report.above.is_empty(),
         "above contract: {:?}",
