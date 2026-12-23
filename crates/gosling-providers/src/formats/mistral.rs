@@ -5,19 +5,24 @@ use serde_json::{json, Value};
 pub fn prepare_request(mut payload: Value, model: &ModelConfig) -> Value {
     if model.is_reasoning_model() && payload.get("reasoning_effort").is_none() {
         if let Some(effort) = model.thinking_effort() {
-            // GLM and Mistral 5 take low, high and max; they have no "none".
-            let low_high_max = ["zai-glm-", "mistral-5-"]
-                .iter()
-                .any(|prefix| model.model_name.starts_with(prefix));
-            let effort = match (low_high_max, effort) {
-                (true, ThinkingEffort::Off | ThinkingEffort::Low) => "low",
-                (true, ThinkingEffort::Medium | ThinkingEffort::High) => "high",
-                (true, ThinkingEffort::Max | ThinkingEffort::Ultra) => "max",
-                (false, ThinkingEffort::Off | ThinkingEffort::Low | ThinkingEffort::Medium) => {
-                    "none"
+            // Each family accepts its own values, and Mistral rejects any other with HTTP 400.
+            let name = model.model_name.as_str();
+            let effort = if name.starts_with("mistral-large-4") {
+                match effort {
+                    ThinkingEffort::Off | ThinkingEffort::Low => "low",
+                    ThinkingEffort::Medium => "medium",
+                    ThinkingEffort::High | ThinkingEffort::Max | ThinkingEffort::Ultra => "high",
                 }
-                (false, ThinkingEffort::High | ThinkingEffort::Max | ThinkingEffort::Ultra) => {
-                    "high"
+            } else if name.starts_with("zai-glm-") || name.starts_with("mistral-5-") {
+                match effort {
+                    ThinkingEffort::Off | ThinkingEffort::Low => "low",
+                    ThinkingEffort::Medium | ThinkingEffort::High => "high",
+                    ThinkingEffort::Max | ThinkingEffort::Ultra => "max",
+                }
+            } else {
+                match effort {
+                    ThinkingEffort::Off | ThinkingEffort::Low | ThinkingEffort::Medium => "none",
+                    ThinkingEffort::High | ThinkingEffort::Max | ThinkingEffort::Ultra => "high",
                 }
             };
             payload["reasoning_effort"] = json!(effort);
@@ -80,8 +85,11 @@ mod tests {
     #[test]
     fn maps_ui_effort_to_supported_mistral_and_glm_levels() {
         for (name, effort, expected) in [
-            ("mistral-large-4", ThinkingEffort::Off, "none"),
-            ("mistral-large-4", ThinkingEffort::High, "high"),
+            ("mistral-medium-3-5", ThinkingEffort::Off, "none"),
+            ("mistral-medium-3-5", ThinkingEffort::High, "high"),
+            ("mistral-large-4", ThinkingEffort::Off, "low"),
+            ("mistral-large-4", ThinkingEffort::Medium, "medium"),
+            ("mistral-large-4-0", ThinkingEffort::Ultra, "high"),
             ("mistral-5-flash", ThinkingEffort::Off, "low"),
             ("mistral-5-flash", ThinkingEffort::Medium, "high"),
             ("mistral-5-0-nano", ThinkingEffort::Max, "max"),
