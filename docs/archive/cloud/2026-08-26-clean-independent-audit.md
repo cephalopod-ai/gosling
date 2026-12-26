@@ -41,7 +41,7 @@ excluded.
 
 ## Scope
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Branch / commit: `main` `82e676be3`
 - Prompt: clean independent comprehensive agent-skills audit; no prior
   audit/log evidence; do not apply playtest; then aggregate, deconflict,

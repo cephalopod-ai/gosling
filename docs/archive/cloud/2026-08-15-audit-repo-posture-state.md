@@ -1,7 +1,7 @@
 # Gosling — Combined Repo Posture / State Audit (2026-08-15)
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **Branch:** `main`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8` (`refine XAI auth settings and OAuth handling`)  
 **Authority:** `read_only` — source not modified. This file is the only write.  
@@ -771,7 +771,7 @@ Alternatives if the operator’s goal is open-source publish rather than Default
 | IDE without hermit | `SHP-DEF-010` class: Homebrew/system rust judges a different compiler. |
 | Case folding | `core.ignorecase=true`; Windows/macOS risk not deep-audited. |
 
-RPC-001 committed machine paths in **product source**: not found. `/Users/eric/...` hits are session logs, playtests, and `docs/cloud` reports (documentation of a run), plus fictional fixtures. Non-finding for runtime portability.
+RPC-001 committed machine paths in **product source**: not found. `<HOME>/...` hits are session logs, playtests, and `docs/cloud` reports (documentation of a run), plus fictional fixtures. Non-finding for runtime portability.
 
 RPC-005 worktree drift: **not present**.
 

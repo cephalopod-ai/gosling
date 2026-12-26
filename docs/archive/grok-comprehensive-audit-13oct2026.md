@@ -1300,7 +1300,7 @@ Evidence basis: source-evidenced
 Domain: Architecture
 
 Evidence:
-- `docs/build/shell-productization/build-state.md:345` under “Verify-don't-trust resume commands” is `cd /Users/eric/Work/vscode/forked/gosling`.
+- `docs/build/shell-productization/build-state.md:345` under “Verify-don't-trust resume commands” is `cd <HOME>/Work/vscode/forked/gosling`.
 - The architecture lane cited the same absolute `cd` in `docs/build/shell-productization/gui/gate-3-build-record.md:200`. That second file was not re-opened during synthesis.
 
 Observed behavior:

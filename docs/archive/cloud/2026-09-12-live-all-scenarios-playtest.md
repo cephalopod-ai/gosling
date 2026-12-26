@@ -19,7 +19,7 @@ interaction follow-up. Card-level post-repair statuses were not re-run as a full
 
 ## Target and method
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Baseline: clean `main` at `63fb501f2`; repair branch `claude/playtest-repair-20260912`
 - Run ID: `GSL-PT-20260912`; finding IDs `GSL-PT-20260912-<group>-<n>`
 - Provider oracle: loopback fixture (markers for delay, slow stream, 429/500/401, in-band and

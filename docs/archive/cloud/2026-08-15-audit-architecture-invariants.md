@@ -1,7 +1,7 @@
 # Gosling Audit — Architecture, Invariants, Negative Space
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8` (`refine XAI auth settings and OAuth handling`)  
 **Authority:** `read_only` — source was not modified. This file is the assigned report.  
 **Lenses:** `audit-architecture-seam` (ARC-001..025), `audit-invariant-sync` (INV-001..015), `audit-negative-space` (NEG-001..015)  

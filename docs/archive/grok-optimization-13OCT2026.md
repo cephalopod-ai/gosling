@@ -18,7 +18,7 @@ No dollar, latency, or percentage claim below is a measurement from this run. Wh
 ## Preflight
 
 ```text
-Target:      /Users/eric/Work/vscode/forked/gosling (branch main, HEAD 4eb529775)
+Target:      <HOME>/Work/vscode/forked/gosling (branch main, HEAD 4eb529775)
 Dirty in:    docs/logs/session/2026-10-13-resource-handoff-audit.md (pre-existing; left untouched)
 Involvement: inferred L2 — the request named the report file and the question; no extra questions were required
 Ceiling:     read_only for code — lower of the skill declaration and this task; the named report is the requested deliverable

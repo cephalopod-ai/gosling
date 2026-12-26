@@ -1,7 +1,7 @@
 # Gosling Exhaustive Audit — Master Report
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling` @ `073d19428509ea6eb317924b1856a1fe7e9002c8` (`main`, clean)  
+**Target:** `<HOME>/Work/vscode/forked/gosling` @ `073d19428509ea6eb317924b1856a1fe7e9002c8` (`main`, clean)  
 **Authority:** audit-only / read-only for static lenses; `test_only` for playtest. Source was not modified.  
 **Catalog:** `search_skills` audit-suite / exhaustive. Consensus overlay was not requested.
 

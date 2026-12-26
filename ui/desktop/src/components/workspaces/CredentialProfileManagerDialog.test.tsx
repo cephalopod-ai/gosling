@@ -80,7 +80,7 @@ describe('CredentialProfileManagerDialog', () => {
     });
 
     await user.click(screen.getByRole('button', { name: 'New profile' }));
-    await user.type(screen.getByLabelText('Profile name'), 'AFRL Anthropic');
+    await user.type(screen.getByLabelText('Profile name'), 'Example Lab Anthropic');
     await user.selectOptions(screen.getByLabelText('Provider or service'), 'anthropic');
     const secret = await screen.findByLabelText('ANTHROPIC_API_KEY (required)');
     expect(secret).toHaveAttribute('type', 'password');
@@ -148,7 +148,7 @@ describe('CredentialProfileManagerDialog', () => {
       credentialProfiles: [
         {
           id: 'profile-1',
-          name: 'AFRL Anthropic',
+          name: 'Example Lab Anthropic',
           providerOrServiceId: 'anthropic',
           authKind: 'config_fields',
           configuredSecretFields: ['ANTHROPIC_API_KEY'],
@@ -171,7 +171,7 @@ describe('CredentialProfileManagerDialog', () => {
       wrapper: IntlTestWrapper,
     });
 
-    await user.click(screen.getByRole('button', { name: 'Delete AFRL Anthropic' }));
+    await user.click(screen.getByRole('button', { name: 'Delete Example Lab Anthropic' }));
 
     expect(window.electron.showMessageBox).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining('Annual Meeting') })
@@ -187,7 +187,7 @@ describe('CredentialProfileManagerDialog', () => {
       credentialProfiles: [
         {
           id: 'profile-1',
-          name: 'AFRL Anthropic',
+          name: 'Example Lab Anthropic',
           providerOrServiceId: 'anthropic',
           authKind: 'config_fields',
           configuredSecretFields: ['ANTHROPIC_API_KEY'],
@@ -207,11 +207,11 @@ describe('CredentialProfileManagerDialog', () => {
       wrapper: IntlTestWrapper,
     });
 
-    await user.click(screen.getByRole('button', { name: 'Check saved fields for AFRL Anthropic' }));
+    await user.click(screen.getByRole('button', { name: 'Check saved fields for Example Lab Anthropic' }));
 
     expect(acpTestCredentialProfile).toHaveBeenCalledWith('profile-1');
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'Saved fields for AFRL Anthropic · configured. Live verification is unavailable for this profile.'
+      'Saved fields for Example Lab Anthropic · configured. Live verification is unavailable for this profile.'
     );
     expect(screen.queryByText(/SENTINEL_WORKSPACE_SECRET/)).not.toBeInTheDocument();
   });

@@ -25,7 +25,7 @@ deferred architecture, performance, and security work remains unchanged.
 
 ## Target and method
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Baseline: clean `main` at `c203282753b93066f0af88ce196200b785e6454f`
 - Repair branch: `codex/playtest-repair-20260818`
 - Involvement: L2 standard (inferred)

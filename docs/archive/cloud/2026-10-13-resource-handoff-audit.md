@@ -2,7 +2,7 @@
 
 ## Intake and frozen findings
 
-Target: `/Users/eric/Work/vscode/forked/gosling`, branch `main`, baseline
+Target: `<HOME>/Work/vscode/forked/gosling`, branch `main`, baseline
 `77da40dda`; initially clean. The operator requested a comprehensive audit and
 patch of excessive work, zombie processes, lost handoffs, deadends, redundancy,
 logic, seams, and races. This is a broad source screening with deeper lifecycle

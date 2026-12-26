@@ -28,7 +28,7 @@ attach to the Electron instance even after the CDP port itself was confirmed rea
 
 ## Target and method
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Baseline: clean `main` at `c75f0894612b5c5849d0f33b76ea8e4fcd3e9396` (unchanged by this pass;
   only `docs/test_scenarios/*` were edited)
 - Scope: today's (2026-09-08) 19 commits and their changed user-facing surfaces, cross-referenced

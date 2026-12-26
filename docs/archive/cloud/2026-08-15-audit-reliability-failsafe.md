@@ -1,7 +1,7 @@
 # Gosling Reliability + Failsafe Family Audit — 2026-08-15
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8` (`refine XAI auth settings and OAuth handling`)  
 **Authority:** `read_only` — source not modified. Static traces only; no kill/network/corruption drills.  
 **Lenses:** `audit-reliability` (REL-001..015) + failsafe family umbrella `audit-failsafe-readiness` (FSR-001..016) with siblings `audit-recovery-idempotency` (REC-001..012), `audit-dependency-criticality` (DEP-001..014), `audit-operator-signal` (SIG-001..013).  

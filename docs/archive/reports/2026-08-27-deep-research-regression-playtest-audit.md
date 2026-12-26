@@ -1,7 +1,7 @@
 # Deep Research regression playtest and flow audits
 
 Date: 2026-08-27  
-Repository: `/Users/eric/Work/vscode/forked/gosling`  
+Repository: `<HOME>/Work/vscode/forked/gosling`  
 Baseline: `eceaa5b3d76cb567563394b1336513fd9a632160` (`main`, synchronized with `origin/main`)  
 Authority: playtest/test-only followed by read-only workflow, pipeline, and input/output audits
 

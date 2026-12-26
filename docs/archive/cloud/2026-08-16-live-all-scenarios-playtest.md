@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-16 (America/New_York)  
 **Lens:** `agent-skills` catalog `audit-playtest-app`  
-**Scope:** All scenario cards in [`docs/test_scenarios/`](file:///Users/eric/Work/vscode/forked/gosling/docs/test_scenarios/) (18 files, 110 scenario IDs)  
+**Scope:** All scenario cards in [`docs/test_scenarios/`](file://<HOME>/Work/vscode/forked/gosling/docs/test_scenarios/) (18 files, 110 scenario IDs)  
 **Build:** Local debug `./target/debug/gosling`, version `0.1.0` (macOS arm64)  
 **Focal Investigation:** Mistral AI provider access via ACP and CLI  
 
@@ -88,7 +88,7 @@ the caller supplies `--yes`; both branches were verified live. See
 ## 3. Dedicated Verification: Mistral AI Access
 
 ### Declarative Provider Definition
-Mistral AI is defined in [`crates/gosling/src/providers/declarative/mistral.json`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/providers/declarative/mistral.json):
+Mistral AI is defined in [`crates/gosling/src/providers/declarative/mistral.json`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/providers/declarative/mistral.json):
 - **Base Endpoint:** `https://api.mistral.ai/v1/chat/completions`
 - **Required Env Var:** `MISTRAL_API_KEY`
 - **Available Models:** 11 models including `mistral-medium-latest` (with reasoning support), `codestral-2508`, `devstral-2512`, `ministral-8b-2410`, and `ministral-3b-2410`.

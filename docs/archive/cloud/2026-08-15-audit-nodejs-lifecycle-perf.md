@@ -1,7 +1,7 @@
 # Combined Audit — Node.js Security, Architecture, Memory, Resource, Performance
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **Branch:** `main`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8`  
 **Authority:** `read_only` — source not modified except this report.  

@@ -11,11 +11,11 @@
 ## Executive Summary
 
 This independent, clean-slate audit covers the primary runtime execution and data-flow systems of the `gosling` agent framework:
-1. **Session Persistence & SQLite Schema Architecture** ([`crates/gosling/src/session/`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/))
-2. **Chat Execution, Agent Loop & Turn Leases** ([`crates/gosling/src/agents/agent/`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/agents/agent/))
-3. **Research & Deep Research Deliverable Pipeline** ([`crates/gosling/src/session/research.rs`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/research.rs) & [`crates/gosling/src/acp/server/research_completion.rs`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/acp/server/research_completion.rs))
-4. **Session Handoff & Continuity** ([`crates/gosling/src/session/handoff.rs`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/handoff.rs) & [`crates/gosling/src/session/session_manager/handoff_storage.rs`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/handoff_storage.rs))
-5. **Context Management, Memory Retrieval & Cross-Workspace Isolation** ([`crates/gosling/src/context_mgmt/`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/) & [`crates/gosling/src/workspace/`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/workspace/))
+1. **Session Persistence & SQLite Schema Architecture** ([`crates/gosling/src/session/`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/))
+2. **Chat Execution, Agent Loop & Turn Leases** ([`crates/gosling/src/agents/agent/`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/agents/agent/))
+3. **Research & Deep Research Deliverable Pipeline** ([`crates/gosling/src/session/research.rs`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/research.rs) & [`crates/gosling/src/acp/server/research_completion.rs`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/acp/server/research_completion.rs))
+4. **Session Handoff & Continuity** ([`crates/gosling/src/session/handoff.rs`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/handoff.rs) & [`crates/gosling/src/session/session_manager/handoff_storage.rs`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/handoff_storage.rs))
+5. **Context Management, Memory Retrieval & Cross-Workspace Isolation** ([`crates/gosling/src/context_mgmt/`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/) & [`crates/gosling/src/workspace/`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/workspace/))
 
 ### High-Level Summary of Findings
 
@@ -39,7 +39,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
 ## 1. Data Paths & Session Persistence Architecture
 
 ### 1.1 Process-Local Concurrency Guard on Shared Database (`AUD-DAT-007`)
-- **File Reference**: [`crates/gosling/src/session/session_manager/pool_lifecycle.rs:24-91`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/pool_lifecycle.rs#L24-L91)
+- **File Reference**: [`crates/gosling/src/session/session_manager/pool_lifecycle.rs:24-91`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/pool_lifecycle.rs#L24-L91)
 - **Mechanism**:
   ```rust
   static FIRST_INIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -63,7 +63,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
   Use an operating system advisory lock (via `fs4` / `fs2` lockfile on `.session_db.lock`) or execute a SQLite `PRAGMA busy_timeout` loop with exponential backoff on migration transactions.
 
 ### 1.2 Unscoped `output_revisions` Table and Archival Leak (`AUD-DAT-008`)
-- **File Reference**: [`crates/gosling/src/session/session_manager/output_revisions_storage.rs:41-45`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/output_revisions_storage.rs#L41-L45), [`crates/gosling/src/session/session_manager/session_crud.rs:453-495`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/session_crud.rs#L453-L495)
+- **File Reference**: [`crates/gosling/src/session/session_manager/output_revisions_storage.rs:41-45`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/output_revisions_storage.rs#L41-L45), [`crates/gosling/src/session/session_manager/session_crud.rs:453-495`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/session_crud.rs#L453-L495)
 - **Mechanism**:
   The schema for output revision tracking is defined as:
   ```sql
@@ -75,12 +75,12 @@ This independent, clean-slate audit covers the primary runtime execution and dat
   ```
 - **Vulnerability / Flaw**:
   1. **Cross-Session Version Collision**: The primary key is solely `(path, version)`. It contains neither `session_id` nor `workspace_id`. If two concurrent sessions or workspaces write to the same relative or absolute path, their versions and event IDs collide in this table.
-  2. **Indefinite Storage Bloat / Archival Leak**: `delete_session` in [`session_crud.rs:453-495`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/session_crud.rs#L453-L495) explicitly cleans up `session_summary_facts`, `session_summaries`, `messages`, `session_library_items`, and `sessions`. Because `output_revisions` lacks a `session_id` column and foreign key reference to `sessions(id)`, every file revision BLOB ever written by any tool remains permanently stored in SQLite, causing unbounded database bloat.
+  2. **Indefinite Storage Bloat / Archival Leak**: `delete_session` in [`session_crud.rs:453-495`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/session_crud.rs#L453-L495) explicitly cleans up `session_summary_facts`, `session_summaries`, `messages`, `session_library_items`, and `sessions`. Because `output_revisions` lacks a `session_id` column and foreign key reference to `sessions(id)`, every file revision BLOB ever written by any tool remains permanently stored in SQLite, causing unbounded database bloat.
 - **Recommended Remediation**:
   Alter `output_revisions` to include `session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE` and update primary key to `(session_id, path, version)`.
 
 ### 1.3 Full-Table Deserialization on Session Import (`AUD-DAT-009`)
-- **File Reference**: [`crates/gosling/src/session/session_manager.rs:1098-1109`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager.rs#L1098-L1109), [`crates/gosling/src/session/session_manager.rs:1141-1155`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager.rs#L1141-L1155)
+- **File Reference**: [`crates/gosling/src/session/session_manager.rs:1098-1109`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager.rs#L1098-L1109), [`crates/gosling/src/session/session_manager.rs:1141-1155`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager.rs#L1141-L1155)
 - **Mechanism**:
   ```rust
   for session in self.list_all_sessions().await? {
@@ -102,7 +102,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
   Extract `source_sha256` into a first-class indexed column or use SQLite's `json_extract(extension_data, '$.provenance.source_sha256')` directly in a `SELECT id FROM sessions WHERE ...` query.
 
 ### 1.4 Dead Schema Columns from Upstream Goose (`AUD-DAT-010`)
-- **File Reference**: [`crates/gosling/src/session/session_manager/schema.rs:100-102`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/schema.rs#L100-L102), [`crates/gosling/src/session/session_manager/migrations.rs:99`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/migrations.rs#L99)
+- **File Reference**: [`crates/gosling/src/session/session_manager/schema.rs:100-102`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/schema.rs#L100-L102), [`crates/gosling/src/session/session_manager/migrations.rs:99`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/migrations.rs#L99)
 - **Mechanism**:
   The `sessions` table contains:
   ```sql
@@ -118,7 +118,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
 ## 2. Chat Execution, Agent Loop & Context Management
 
 ### 2.1 100ms Busy-Wait Polling in Streaming Tool Dispatch (`AUD-DAT-006`)
-- **File Reference**: [`crates/gosling/src/agents/agent/reply_stream.rs:680-757`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/agents/agent/reply_stream.rs#L680-L757)
+- **File Reference**: [`crates/gosling/src/agents/agent/reply_stream.rs:680-757`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/agents/agent/reply_stream.rs#L680-L757)
 - **Mechanism**:
   ```rust
   while !is_token_cancelled(&cancel_token) {
@@ -141,10 +141,10 @@ This independent, clean-slate audit covers the primary runtime execution and dat
   ```
 
 ### 2.2 Conversation Truncation Leaves Stale Token Usage / Compaction Thrashing (`AUD-DAT-005`)
-- **File Reference**: [`crates/gosling/src/session/session_manager/message_storage.rs:644-709`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/message_storage.rs#L644-L709), [`crates/gosling/src/context_mgmt/mod.rs:705-723`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/mod.rs#L705-L723)
+- **File Reference**: [`crates/gosling/src/session/session_manager/message_storage.rs:644-709`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/message_storage.rs#L644-L709), [`crates/gosling/src/context_mgmt/mod.rs:705-723`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/mod.rs#L705-L723)
 - **Mechanism**:
   1. `truncate_conversation` and `truncate_conversation_from_message` delete rows from `messages`, `session_summary_facts`, and `session_summaries`. However, they **do not** update or clear `sessions.total_tokens` or `sessions.input_tokens`.
-  2. When resolving context usage on the subsequent turn, [`context_mgmt/mod.rs:712-715`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/mod.rs#L712-L715) calculates:
+  2. When resolving context usage on the subsequent turn, [`context_mgmt/mod.rs:712-715`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/mod.rs#L712-L715) calculates:
      ```rust
      let current_tokens = match stored_current_tokens {
          Some(stored) => stored.max(estimated_tokens),
@@ -162,7 +162,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
 ## 3. Research & Deep Research Deliverable Pipeline
 
 ### 3.1 Silent Deliverable Verification Bypass on Artifact Limit (>2000) (`AUD-DAT-003`)
-- **File Reference**: [`crates/gosling/src/session/research.rs:145-173`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/research.rs#L145-L173)
+- **File Reference**: [`crates/gosling/src/session/research.rs:145-173`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/research.rs#L145-L173)
 - **Mechanism**:
   ```rust
   pub async fn list_all_artifacts(...) -> Result<Vec<SessionArtifact>> {
@@ -193,7 +193,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
   Differentiate between transient database errors and artifact limit thresholds. If the session has too many artifacts, log a warning and fallback to a targeted file-system check of `state.output_paths` directly rather than unconditionally returning `true`.
 
 ### 3.2 Path Verification Divergence Between Closeout and Verification (`AUD-DAT-004`)
-- **File Reference**: [`crates/gosling/src/acp/server/research_completion.rs:166`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/acp/server/research_completion.rs#L166), [`crates/gosling/src/acp/server/research_completion.rs:294-302`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/acp/server/research_completion.rs#L294-L302)
+- **File Reference**: [`crates/gosling/src/acp/server/research_completion.rs:166`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/acp/server/research_completion.rs#L166), [`crates/gosling/src/acp/server/research_completion.rs:294-302`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/acp/server/research_completion.rs#L294-L302)
 - **Mechanism**:
   1. In `close_out_deliverables`:
      ```rust
@@ -223,9 +223,9 @@ This independent, clean-slate audit covers the primary runtime execution and dat
 ## 4. Context Management, Memory Retrieval & Cross-Workspace Isolation
 
 ### 4.1 Cross-Workspace Memory Leak in Global `memories.jsonl` (`AUD-DAT-001`)
-- **File Reference**: [`crates/gosling/src/context_mgmt/memory.rs:63-68`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L63-L68), [`crates/gosling/src/context_mgmt/memory.rs:173-208`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L173-L208), [`crates/gosling/src/context_mgmt/summarizer/mod.rs:333`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/summarizer/mod.rs#L333)
+- **File Reference**: [`crates/gosling/src/context_mgmt/memory.rs:63-68`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L63-L68), [`crates/gosling/src/context_mgmt/memory.rs:173-208`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L173-L208), [`crates/gosling/src/context_mgmt/summarizer/mod.rs:333`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/summarizer/mod.rs#L333)
 - **Mechanism**:
-  1. [`memories_file_path()`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L63-L68) resolves the memory file:
+  1. [`memories_file_path()`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L63-L68) resolves the memory file:
      ```rust
      pub fn memories_file_path() -> PathBuf {
          Config::global()
@@ -246,7 +246,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
   Scope `memories.jsonl` to the active workspace directory (or record `workspace_id` in `MemoryRecord` and enforce strict filtering during retrieval).
 
 ### 4.2 Inverted Read Window in `FileMemorySource` (`AUD-DAT-002`)
-- **File Reference**: [`crates/gosling/src/context_mgmt/memory.rs:81-85`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L81-L85), [`crates/gosling/src/context_mgmt/memory.rs:133-140`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L133-L140)
+- **File Reference**: [`crates/gosling/src/context_mgmt/memory.rs:81-85`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L81-L85), [`crates/gosling/src/context_mgmt/memory.rs:133-140`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/context_mgmt/memory.rs#L133-L140)
 - **Mechanism**:
   ```rust
   // Comment at line 81:
@@ -278,7 +278,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
 ## 5. Session Handoff & Continuity
 
 ### 5.1 Sequential Row-by-Row Invisibility Serialization inside Transaction (`AUD-DAT-011`)
-- **File Reference**: [`crates/gosling/src/session/session_manager/handoff_storage.rs:255-272`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/handoff_storage.rs#L255-L272)
+- **File Reference**: [`crates/gosling/src/session/session_manager/handoff_storage.rs:255-272`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/session/session_manager/handoff_storage.rs#L255-L272)
 - **Mechanism**:
   ```rust
   if let Some(covered_through_row_id) = snapshot.coverage.covered_through_row_id {
@@ -317,7 +317,7 @@ This independent, clean-slate audit covers the primary runtime execution and dat
 ## 6. Workspaces & Isolation
 
 ### 6.1 Synchronous File Locking Inside Async Service Methods (`AUD-DAT-012`)
-- **File Reference**: [`crates/gosling/src/workspace/store.rs:202-254`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/workspace/store.rs#L202-L254), [`crates/gosling/src/workspace/service.rs:77`](file:///Users/eric/Work/vscode/forked/gosling/crates/gosling/src/workspace/service.rs#L77)
+- **File Reference**: [`crates/gosling/src/workspace/store.rs:202-254`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/workspace/store.rs#L202-L254), [`crates/gosling/src/workspace/service.rs:77`](file://<HOME>/Work/vscode/forked/gosling/crates/gosling/src/workspace/service.rs#L77)
 - **Mechanism**:
   `WorkspaceStore::load` and `WorkspaceStore::mutate` use `fs2::FileExt`:
   ```rust

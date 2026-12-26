@@ -634,7 +634,7 @@ This section incorporates the prior Session Handoff plan rather than replacing i
 
 The planning structure follows the existing-repository, or "Giles," profile from:
 
-- `/Users/eric/Work/vscode/agent-skills/030_plan/plan-prototype-build/SKILL.md`
+- `<HOME>/Work/vscode/agent-skills/030_plan/plan-prototype-build/SKILL.md`
 - `references/evidence-and-traceability.md`
 - `references/continuation-and-handoff.md`
 - `references/target-repo-standard.md`
@@ -1702,7 +1702,7 @@ This section is updated with observed results, not intentions.
 - Node JSON parse of `ui/package.json`: passed.
 - `pnpm install --lockfile-only --ignore-scripts` after peer isolation: passed without peer warnings; only expected cross-platform workspace notices and existing deprecated-subdependency notices remained.
 - `pnpm --dir ui/desktop install --frozen-lockfile --lockfile-only --ignore-scripts`: passed with pnpm `10.30.3`.
-- Desktop pnpm execution PATH inspection: confirmed `/Users/eric/Work/vscode/forked/gosling/ui/node_modules/.bin` is present.
+- Desktop pnpm execution PATH inspection: confirmed `<HOME>/Work/vscode/forked/gosling/ui/node_modules/.bin` is present.
 - Official npm metadata readback: exact package versions, executable names, and the three lockfile integrity hashes matched.
 - Live JBang archive download and `shasum -a 256 -c -`: passed for `jbang-0.139.3.zip`.
 - Live `unzip -Z1` archive inspection: found exact path `jbang-0.139.3/bin/jbang`.

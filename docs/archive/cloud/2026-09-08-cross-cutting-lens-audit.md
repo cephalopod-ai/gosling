@@ -17,7 +17,7 @@ from that pass's disposition.
 
 Four independent research agents applied `audit-negative-space`, `audit-invariant-sync`,
 `audit-resource-lifecycle`, and `audit-recovery-idempotency` from
-`/Users/eric/Work/vscode/agent-skills/010_audit/` as blind, read-only passes over the
+`<HOME>/Work/vscode/agent-skills/010_audit/` as blind, read-only passes over the
 diff, each producing an assumption ledger / invariant-sync inventory / resource
 ownership matrix / recovery map plus findings in the standard finding format. A
 parent reviewer then triaged every finding independently against source before

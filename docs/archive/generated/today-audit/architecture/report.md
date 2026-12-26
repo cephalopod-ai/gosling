@@ -2,7 +2,7 @@
 
 ## Executive summary
 
-Target: `/Users/eric/Work/vscode/forked/gosling`, main at `a48108750`; tree clean at intake. Independent read-only audit using catalog `audit-architecture-drift`. Security excluded. One Low, Confirmed invariant violation: four new artifact IPC channel names bypass the shared command contract. No current caller/handler mismatch is claimed. A separate Low working-directory metadata propagation defect is handed to Workflow/Dataflow and the authorized repair stage.
+Target: `<HOME>/Work/vscode/forked/gosling`, main at `a48108750`; tree clean at intake. Independent read-only audit using catalog `audit-architecture-drift`. Security excluded. One Low, Confirmed invariant violation: four new artifact IPC channel names bypass the shared command contract. No current caller/handler mismatch is claimed. A separate Low working-directory metadata propagation defect is handed to Workflow/Dataflow and the authorized repair stage.
 
 Health score: not computed (narrative registry has no normalized scope/weights); risk mass: zero Critical/High, one Low. Trend and new-versus-known unavailable: no stored architectural baseline. This is a scoped static audit, not whole-repository architectural certification.
 

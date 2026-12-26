@@ -2,7 +2,7 @@
 
 ## Gate 0 - Orientation, Safety, Git Posture
 
-Target repository: `/Users/eric/Work/vscode/forked/gosling`
+Target repository: `<HOME>/Work/vscode/forked/gosling`
 
 Branch and baseline commit: `main` at `7c08048a6`
 

@@ -2,7 +2,7 @@
 
 Date: 2026-08-27  
 Campaign: `repair-defect-campaign`  
-Repository: `/Users/eric/Work/vscode/forked/gosling`  
+Repository: `<HOME>/Work/vscode/forked/gosling`  
 Initial baseline: `cecbe4680`  
 Automation-created repair commits observed during execution: `dc2bfbf26`, `4f6ccba30`
 

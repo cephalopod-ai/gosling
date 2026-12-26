@@ -2,7 +2,7 @@
 
 ## Intake and scope
 
-Target: `/Users/eric/Work/vscode/forked/gosling`, clean `main` at `da493ef4d`.
+Target: `<HOME>/Work/vscode/forked/gosling`, clean `main` at `da493ef4d`.
 The operator requests human-readable code using semantic sugar and commenting
 guidance, with every refactor confined to its own source file. This pass starts
 with the recently repaired permission workflow. Scope clarification was offered;

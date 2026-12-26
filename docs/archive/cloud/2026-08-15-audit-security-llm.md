@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-15  
 **Lens:** `audit-security-llm` + vuln-harness exploitability ladder (static, authorized, no live payloads)  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8`  
 **Authority:** `read_only` — source inspected only; this file is the assigned report.  
 **Orientation:** `docs/cloud/2026-08-15-orientation.md`

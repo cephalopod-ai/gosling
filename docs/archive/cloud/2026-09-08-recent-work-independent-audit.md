@@ -12,7 +12,7 @@ Patching is recommended now for the compacted-resume persist path. Do not treat 
 
 ## Scope
 
-- Repository: `gosling` (`/Users/eric/Work/vscode/forked/gosling`)
+- Repository: `gosling` (`<HOME>/Work/vscode/forked/gosling`)
 - Branch / commit: `main` @ `1a2504e0588fe73720b90b673ca81122064df7d0`
 - Prompt: independent multi-lens audit of the latest work (last ~20 commits, 2026-09-07/08); no security scan; no prior logs/scans; write to the repo audit location
 - Change-set window: `0105cd449` … `1a2504e05` (plus one dependency hop). Clusters: output revisions, auto-compaction/reduction, artifact trash/copy/timestamps/filter, permission-prompt readability / working-dir inspector, workspace unread indicator, z-index, ACP schema/config

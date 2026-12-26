@@ -1,7 +1,7 @@
 # Gosling audit — orchestration + contracts
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8`  
 **Authority:** `read_only` / static-read. Source was not modified. No live provider, MCP inspector, or fake-agent break-it run was executed.  
 **Lenses (this report):** `audit-agent-orchestration-code` (AOC), `audit-mcp-server` (MCP, limited apply), `audit-pipeline-externalapi` (XAPI), `audit-contract-internalapi` (IAPI), `audit-contract-crossrepo` (XREP, limited apply).

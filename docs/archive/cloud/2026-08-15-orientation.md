@@ -1,7 +1,7 @@
 # Gosling Exhaustive Audit — 2026-08-15 Orientation
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **Branch:** `main` (clean)  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8` (`refine XAI auth settings and OAuth handling`)  
 **Authority:** audit-only / read-only for static lenses; `test_only` for `audit-playtest-app`. Source is not modified. Reports land under `docs/cloud/` and a session log under `docs/logs/session/`.
@@ -9,7 +9,7 @@
 ## Preflight
 
 ```
-Target:      /Users/eric/Work/vscode/forked/gosling (branch main, clean)
+Target:      <HOME>/Work/vscode/forked/gosling (branch main, clean)
 Involvement: L2 standard — exhaustive catalog audit + full 110-card playtest
 Ceiling:     read_only for static lenses; test_only for live playtest
 Assumed:     whole repository; existing docs/test_scenarios library is authoritative

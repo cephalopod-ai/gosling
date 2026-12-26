@@ -23,7 +23,7 @@ decisive run was attempted and is not counted as coverage.
 
 ## Environment and evidence
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Platform: macOS 26.5.2, arm64
 - Isolated state/evidence root: `/tmp/gosling-playtest-20260812.xHd6A7`
 - Raw evidence: `/tmp/gosling-playtest-20260812.xHd6A7/evidence`

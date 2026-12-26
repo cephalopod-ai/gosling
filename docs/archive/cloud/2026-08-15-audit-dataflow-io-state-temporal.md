@@ -1,7 +1,7 @@
 # Gosling Audit — Input/Output, State Transition, Temporal
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8`  
 **Authority:** `read_only` — source was not modified; no tests executed.  
 **Lenses:** `audit-dataflow-input-output` (IOP-001..015), `audit-dataflow-state-transition` (STT-001..012), `audit-dataflow-temporal` (TMP-001..015)

@@ -16,7 +16,7 @@ This was an audit-only static pass. I did not modify product code, run `cargo bu
 
 ## Scope
 
-Repository: `/Users/eric/Work/vscode/forked/gosling`
+Repository: `<HOME>/Work/vscode/forked/gosling`
 
 Branch and commit: `main` at `7c08048a6`
 

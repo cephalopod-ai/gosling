@@ -20,7 +20,7 @@ earlier product failure prevented its decisive step. It is not counted as a pass
 
 ## Test environment and evidence
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Isolated state root: `/tmp/gosling-playtest-20260720.uhtKri`
 - Raw evidence: `/tmp/gosling-playtest-20260720.uhtKri/evidence`
 - Disposable workspaces: `projects/alpha`, `projects/beta`, `context-root`, and

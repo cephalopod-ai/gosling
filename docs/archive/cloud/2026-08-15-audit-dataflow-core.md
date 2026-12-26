@@ -1,7 +1,7 @@
 # Gosling Audit — Dataflow Core (Cascade + Concurrency + Integrity)
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8`  
 **Authority:** `read_only` — source was not modified; no tests were executed.  
 **Lenses:** `audit-dataflow-cascade` (CAS-001..015), `audit-dataflow-concurrency` (CON-001..018), `audit-dataflow-integrity` (DAT-001..015)  

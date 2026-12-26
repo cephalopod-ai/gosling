@@ -2,7 +2,7 @@
 
 ## Task and baseline
 
-- Repository `/Users/eric/Work/vscode/forked/gosling`, clean `main` at
+- Repository `<HOME>/Work/vscode/forked/gosling`, clean `main` at
   `61eb3399a5a5b3f6ad54b86f4c84bde20c0b4f75`, tracking `origin/main`.
   Muse provider history starts at `340efa6d0` with fixture fixes at `9b72051bd`.
 - Host macOS arm64, repository Rust toolchain `1.92`, and installed Muse Code

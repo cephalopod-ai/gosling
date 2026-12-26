@@ -744,7 +744,7 @@ describe('WorkspaceEditorDialog', () => {
           credentialBindings: [
             {
               id: 'binding-1',
-              label: 'AFRL Anthropic',
+              label: 'Example Lab Anthropic',
               credentialProfileId: 'deleted-profile',
               targetKind: 'provider',
               targetId: 'anthropic',

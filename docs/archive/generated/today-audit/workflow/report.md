@@ -6,7 +6,7 @@ Two contained workflow defects are source-confirmed: unread indicators derive fr
 
 ## Scope and execution
 
-- Target: `/Users/eric/Work/vscode/forked/gosling`, branch `main`, clean at initial inspection, HEAD `a48108750945e42509164980e49ad452c3e12e79`.
+- Target: `<HOME>/Work/vscode/forked/gosling`, branch `main`, clean at initial inspection, HEAD `a48108750945e42509164980e49ad452c3e12e79`.
 - Changes: commits since 2026-09-08 00:00 America/Denver, through that HEAD, with adjacent callers and existing cache behavior.
 - Skill: catalog `audit-workflow-gui`, read-only authority. Required shared contracts, detection playbook, test patterns, OUTPUTS and report template loaded. User authorized repair at campaign level; implementation belongs to parent lane.
 - Assumption: source audit is sufficient to identify deterministic UI defects; native Electron behavior requires separate runtime verification.

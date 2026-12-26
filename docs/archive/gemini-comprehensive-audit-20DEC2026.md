@@ -1,7 +1,7 @@
 # Comprehensive Blind + Skill-Guided Defensive Audit & Recommendations (`gosling`)
 
 - **Date:** 2026-12-20
-- **Repository:** `/Users/eric/Work/vscode/forked/gosling`
+- **Repository:** `<HOME>/Work/vscode/forked/gosling`
 - **Target Revision:** `e73acf827` (`main`, workspace version `1.6.0`)
 - **Audit Mode:** Static source-code inspection only (read-only; no runtime tests, no builds, no playtest execution, no prior audit reports consulted during either phase)
 - **Methodology:** Two-stage protocol:

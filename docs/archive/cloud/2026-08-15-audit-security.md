@@ -1,7 +1,7 @@
 # Combined Security Audit — gosling
 
 - **Date:** 2026-08-15
-- **Target:** `/Users/eric/Work/vscode/forked/gosling`
+- **Target:** `<HOME>/Work/vscode/forked/gosling`
 - **Branch:** `main` (clean)
 - **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8`
 - **Authority:** read_only / repo-only static review

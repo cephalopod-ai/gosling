@@ -14,7 +14,7 @@ test("redacts credential fields without mutating ordinary ACP data", () => {
   const redacted = redactAcpDebugPayload({
     method: "_gosling/unstable/credential-profiles/create",
     params: {
-      name: "AFRL OpenAI",
+      name: "Example Lab OpenAI",
       secretFields: [{ key: "OPENAI_API_KEY", value: sentinel }],
       nested: { password: sentinel },
     },
@@ -23,7 +23,7 @@ test("redacts credential fields without mutating ordinary ACP data", () => {
   const encoded = JSON.stringify(redacted);
 
   assert.equal(encoded.includes(sentinel), false);
-  assert.equal(encoded.includes("AFRL OpenAI"), true);
+  assert.equal(encoded.includes("Example Lab OpenAI"), true);
   assert.equal(encoded.includes("[redacted]"), true);
 });
 

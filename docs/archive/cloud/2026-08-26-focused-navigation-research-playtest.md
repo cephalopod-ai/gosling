@@ -1,7 +1,7 @@
 # Focused Navigation and Deep Research Playtest
 
 **Date:** 2026-08-26  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **Branch / HEAD:** `main` / `82e676be3809739ebc079f87811b7139d9234751`  
 **Result:** Partial pass — the focused GUI paths passed; a credential-free profile could not execute a live Deep Research model turn.
 

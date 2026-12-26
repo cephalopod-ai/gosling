@@ -37,7 +37,7 @@ ordering counterexamples before asserting. Final results supersede that first ru
 ## Rust probe output (final)
 
 ```text
-Compiling gosling v1.2.1 (/Users/eric/Work/vscode/forked/gosling/crates/gosling)
+Compiling gosling v1.2.1 (<HOME>/Work/vscode/forked/gosling/crates/gosling)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.82s
      Running tests/permission_audit_20260907.rs (target/debug/deps/permission_audit_20260907-3ac2f3d83508a004)
 
@@ -97,11 +97,11 @@ The expected error logs for mocked save failure belong to existing negative test
 The single failed test is the new request-identity regression.
 
 ```text
-> gosling-app@1.2.1 test:run /Users/eric/Work/vscode/forked/gosling/ui/desktop
+> gosling-app@1.2.1 test:run <HOME>/Work/vscode/forked/gosling/ui/desktop
 > vitest run src/components/ToolApprovalButtons.test.tsx src/acp/__tests__/permissionRequests.test.ts src/components/PermissionAudit20260907.test.tsx
 
 
- RUN  v4.1.0 /Users/eric/Work/vscode/forked/gosling/ui/desktop
+ RUN  v4.1.0 <HOME>/Work/vscode/forked/gosling/ui/desktop
 
  ❯ src/components/PermissionAudit20260907.test.tsx (1 test | 1 failed) 100ms
      × keeps a second session approval actionable when its tool id was used before 99ms
@@ -161,7 +161,7 @@ Ignored nodes: comments, script, style
 ## CLI headless behavior
 
 ```text
-Compiling gosling-cli v1.2.1 (/Users/eric/Work/vscode/forked/gosling/crates/gosling-cli)
+Compiling gosling-cli v1.2.1 (<HOME>/Work/vscode/forked/gosling/crates/gosling-cli)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 3.98s
      Running unittests src/lib.rs (target/debug/deps/gosling_cli-88b191298f67ba9e)
 
@@ -176,7 +176,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 251 filtered out; fi
 ## Inspection aggregation
 
 ```text
-Compiling gosling v1.2.1 (/Users/eric/Work/vscode/forked/gosling/crates/gosling)
+Compiling gosling v1.2.1 (<HOME>/Work/vscode/forked/gosling/crates/gosling)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
      Running tests/tool_inspection_manager_tests.rs (target/debug/deps/tool_inspection_manager_tests-1347ac6b42da8408)
 
@@ -191,11 +191,11 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## Desktop lifecycle
 
 ```text
-> gosling-app@1.2.1 test:run /Users/eric/Work/vscode/forked/gosling/ui/desktop
+> gosling-app@1.2.1 test:run <HOME>/Work/vscode/forked/gosling/ui/desktop
 > vitest run src/acp/__tests__/chatSessionLifecycle.test.ts src/acp/__tests__/chatSessionStore.test.ts src/acp/__tests__/chatSessionController.test.ts src/acp/__tests__/sessionNotificationAdapter.test.ts
 
 
- RUN  v4.1.0 /Users/eric/Work/vscode/forked/gosling/ui/desktop
+ RUN  v4.1.0 <HOME>/Work/vscode/forked/gosling/ui/desktop
 
 
  Test Files  4 passed (4)

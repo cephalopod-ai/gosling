@@ -179,7 +179,7 @@ This sandbox has network egress the prior passes' sandbox lacked:
 `cargo check -p gosling-server` and `pnpm install`/`pnpm run typecheck` in
 `ui/desktop` (via `ui/`, pnpm workspace root) both succeed here (pnpm needed
 bumping past the corepack-shimmed 10.6.4 to the `engines`-pinned `>=10.30.0`,
-available at `/Users/eric/.local/node/node-v24.13.0-darwin-arm64/bin/pnpm`).
+available at `<HOME>/.local/node/node-v24.13.0-darwin-arm64/bin/pnpm`).
 This means the `gosling-server` route handlers and the `ui/desktop`/`ui/text`
 TypeScript surface — unverified by build/test in passes 1-3 — can be verified
 here, and the `LLM-002`/`LLM-003`/`DEP-002` deferrals from pass 1-3 (recorded

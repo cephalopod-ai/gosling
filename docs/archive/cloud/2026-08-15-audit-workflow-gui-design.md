@@ -1,7 +1,7 @@
 # Gosling Audit — Workflow / GUI Integrity + Design Webapp + Compliance Posture
 
 **Date:** 2026-08-15  
-**Target:** `/Users/eric/Work/vscode/forked/gosling`  
+**Target:** `<HOME>/Work/vscode/forked/gosling`  
 **HEAD:** `073d19428509ea6eb317924b1856a1fe7e9002c8` (`refine XAI auth settings and OAuth handling`)  
 **Authority:** read-only / audit-only. Source was not modified. This file is the assigned report.  
 **Lenses:** `audit-workflow-gui` (WFG-001..015), `audit-design-webapp` (Gates 1–6), `audit-compliance-posture` (CMP-001..015)  

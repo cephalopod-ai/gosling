@@ -17,7 +17,7 @@ Outcome count: **58 Pass · 5 Fail · 47 Blocked · 0 N/A · 0 Not executed = 11
 
 ## Environment and evidence
 
-- Repository: `/Users/eric/Work/vscode/forked/gosling`
+- Repository: `<HOME>/Work/vscode/forked/gosling`
 - Platform: macOS 26.5.0 (Darwin 25.5.0), arm64
 - Isolated state/evidence root: `/tmp/gosling-playtest-20260815`
 - Raw evidence: `/tmp/gosling-playtest-20260815/evidence` (ledger.json + per-card captures)

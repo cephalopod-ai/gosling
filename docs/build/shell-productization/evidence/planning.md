@@ -2,7 +2,7 @@
 
 Date: 2026-08-12
 Evidence scope: planning artifacts only; no runtime/code/package/release behavior was tested or claimed
-Target baseline: `/Users/eric/Work/vscode/forked/gosling`, `main` at `8627dc31a`
+Target baseline: `<HOME>/Work/vscode/forked/gosling`, `main` at `8627dc31a`
 
 ## EVD-PLAN-001 — Repository baseline and preservation
 
@@ -18,7 +18,7 @@ Observed:
 
 - branch was `main...origin/main`;
 - worktree was clean before plan edits;
-- target root was `/Users/eric/Work/vscode/forked/gosling`;
+- target root was `<HOME>/Work/vscode/forked/gosling`;
 - HEAD/origin main was `8627dc31a`, merge of PR #46.
 
 Supports: plan baseline, Gate 0 resume instructions, preservation of existing user work.
