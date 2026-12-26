@@ -82,6 +82,17 @@ type WorkerRequest =
   | Exclude<EmailRequest, { op: 'send' }>
   | (Extract<EmailRequest, { op: 'send' }> & { draft_digest: string });
 
+interface WorkerResponse {
+  data?: EmailSnapshot;
+  error?: string;
+  exiting?: boolean;
+}
+
+interface WorkerProcess {
+  request(payload: string): Promise<EmailSnapshot>;
+  cancel(): void;
+}
+
 interface Options {
   isPackaged: boolean;
   resourcesPath: string;
@@ -92,7 +103,9 @@ export class DesktopEmailWorker {
   private readonly renderers = new WeakSet<WebContents>();
   private pending: Promise<unknown> = Promise.resolve();
   private timer?: NodeJS.Timeout;
-  private cancelChild?: () => void;
+  private active?: WorkerProcess;
+  // Idle inbox checks share one process instead of starting one every minute.
+  private poller?: WorkerProcess;
   private childOperation?: EmailRequest['op'];
   private stopped = false;
   private activePoll = false;
@@ -140,7 +153,8 @@ export class DesktopEmailWorker {
   async stop(): Promise<void> {
     this.stopped = true;
     clearInterval(this.timer);
-    this.cancelChild?.();
+    this.active?.cancel();
+    this.poller?.cancel();
     await this.pending;
   }
 
@@ -170,7 +184,7 @@ export class DesktopEmailWorker {
     }
     if (['save', 'pause', 'disconnect', 'forget'].includes(request.op)) {
       this.pollGeneration += 1;
-      if (this.childOperation === 'poll') this.cancelChild?.();
+      if (this.childOperation === 'poll') this.active?.cancel();
     }
     return await this.enqueue(request);
   }
@@ -184,6 +198,7 @@ export class DesktopEmailWorker {
       }
       const snapshot = await this.run(request);
       this.enabled = snapshot.account?.enabled ?? false;
+      if (!this.enabled) this.poller?.cancel();
       return snapshot;
     });
     this.pending = result.catch(() => undefined);
@@ -193,87 +208,126 @@ export class DesktopEmailWorker {
   private async run(request: WorkerRequest): Promise<EmailSnapshot> {
     const payload = JSON.stringify(request);
     if (Buffer.byteLength(payload) >= MAX_REQUEST) throw new Error('Email request is too large');
+    const background = request.op === 'poll' || request.op === 'status';
+    const worker = (background && this.poller) || this.spawnWorker(background);
+    this.active = worker;
+    this.childOperation = request.op;
+    const timer = setTimeout(worker.cancel, WORKER_TIMEOUT);
+    try {
+      return await worker.request(payload);
+    } finally {
+      clearTimeout(timer);
+      this.active = undefined;
+      this.childOperation = undefined;
+    }
+  }
+
+  private spawnWorker(background: boolean): WorkerProcess {
     const binary = findGoslingBinaryPath(this.options);
-    return await new Promise((resolve, reject) => {
-      // Node otherwise copies this variable even when spawn receives an explicit environment.
-      const env: NodeJS.ProcessEnv = { NODE_V8_COVERAGE: undefined };
-      for (const key of WORKER_ENV_KEYS) {
-        const value = process.env[key];
-        if (value !== undefined) env[key] = value;
-      }
-      if (this.options.pathRoot) env.GOSLING_PATH_ROOT = this.options.pathRoot;
-      if (request.op === 'poll' || request.op === 'status')
-        env.GOSLING_KEYRING_NONINTERACTIVE = 'true';
-      const child = spawn(binary, ['desktop-email', '--supervised'], {
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'ignore'],
-        env,
-      });
-      const group = process.platform === 'win32' ? undefined : child.pid;
-      let groupReaped = false;
-      const reapGroup = (): boolean => {
-        if (group === undefined) return false;
-        if (!groupReaped) {
-          try {
-            process.kill(-group, 'SIGKILL');
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
-          }
-          groupReaped = true;
-        }
-        return true;
-      };
-      const cancel = () => {
-        if (!reapGroup()) child.kill();
-      };
-      this.cancelChild = cancel;
-      this.childOperation = request.op;
-      const chunks: Buffer[] = [];
-      let size = 0;
-      const timer = setTimeout(cancel, WORKER_TIMEOUT);
-      const release = () => {
-        clearTimeout(timer);
-        if (this.cancelChild === cancel) {
-          this.cancelChild = undefined;
-          this.childOperation = undefined;
-        }
-      };
-      child.stdout.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > MAX_RESPONSE) {
-          cancel();
-          return;
-        }
-        chunks.push(chunk);
-      });
-      child.stdin.on('error', () => {
-        // Child close reports unsupported and prematurely ended requests.
-      });
-      child.once('error', () => {
-        release();
-        reject(new Error('Could not start the local Gosling email worker'));
-      });
-      child.once('exit', reapGroup);
-      child.once('close', (code) => {
-        release();
-        child.stdin.destroy();
-        if (code !== 0 || size > MAX_RESPONSE) {
-          reject(new Error('The local Gosling binary could not complete the email operation'));
-          return;
-        }
-        try {
-          const response = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-            data?: EmailSnapshot;
-            error?: string;
-          };
-          if (response.data) resolve(response.data);
-          else reject(new Error(response.error || 'Invalid response from the email worker'));
-        } catch {
-          reject(new Error('Invalid response from the email worker'));
-        }
-      });
-      child.stdin.write(`${payload}\n`);
+    // Node otherwise copies this variable even when spawn receives an explicit environment.
+    const env: NodeJS.ProcessEnv = { NODE_V8_COVERAGE: undefined };
+    for (const key of WORKER_ENV_KEYS) {
+      const value = process.env[key];
+      if (value !== undefined) env[key] = value;
+    }
+    if (this.options.pathRoot) env.GOSLING_PATH_ROOT = this.options.pathRoot;
+    if (background) env.GOSLING_KEYRING_NONINTERACTIVE = 'true';
+    const args = ['desktop-email', '--supervised'];
+    if (background) args.push('--keep-alive');
+    const child = spawn(binary, args, {
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env,
     });
+    const group = process.platform === 'win32' ? undefined : child.pid;
+    let groupReaped = false;
+    const reapGroup = (): boolean => {
+      if (group === undefined) return false;
+      if (!groupReaped) {
+        try {
+          process.kill(-group, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+        }
+        groupReaped = true;
+      }
+      return true;
+    };
+
+    let waiting:
+      | { resolve: (snapshot: EmailSnapshot) => void; reject: (error: Error) => void }
+      | undefined;
+    let chunks: Buffer[] = [];
+    let size = 0;
+    const fail = (message: string) => {
+      waiting?.reject(new Error(message));
+      waiting = undefined;
+    };
+    const respond = (exited: boolean) => {
+      let response: WorkerResponse;
+      try {
+        response = JSON.parse(Buffer.concat(chunks).toString('utf8')) as WorkerResponse;
+      } catch {
+        fail('Invalid response from the email worker');
+        return;
+      }
+      if (response.exiting && !exited) return;
+      chunks = [];
+      size = 0;
+      if (response.data) {
+        waiting?.resolve(response.data);
+        waiting = undefined;
+      } else {
+        fail(response.error || 'Invalid response from the email worker');
+      }
+    };
+    const forget = () => {
+      if (this.poller === worker) this.poller = undefined;
+    };
+    const worker: WorkerProcess = {
+      request: (payload) =>
+        new Promise((resolve, reject) => {
+          waiting = { resolve, reject };
+          child.stdin.write(`${payload}\n`);
+        }),
+      cancel: () => {
+        forget();
+        if (!reapGroup()) child.kill();
+      },
+    };
+    if (background) this.poller = worker;
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_RESPONSE) {
+        worker.cancel();
+        return;
+      }
+      chunks.push(chunk);
+      // Each response is a single line of JSON.
+      if (background && chunk[chunk.length - 1] === 0x0a) respond(false);
+    });
+    child.stdin.on('error', () => {
+      // Child close reports unsupported and prematurely ended requests.
+    });
+    child.once('error', () => {
+      forget();
+      fail('Could not start the local Gosling email worker');
+    });
+    child.once('exit', () => {
+      forget();
+      reapGroup();
+    });
+    child.once('close', (code) => {
+      forget();
+      child.stdin.destroy();
+      if (code !== 0 || size > MAX_RESPONSE) {
+        fail('The local Gosling binary could not complete the email operation');
+      } else if (waiting) {
+        respond(true);
+      }
+    });
+    return worker;
   }
 }

@@ -232,6 +232,7 @@ impl Connector {
             self.executable.is_absolute(),
             "Email workflow executable must be an absolute path"
         );
+        super::WORKER_SPENT.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut command = tokio::process::Command::new(&self.executable);
         #[cfg(unix)]
         let worker_owns_group = super::SUPERVISED_WORKER_GROUP.get().is_some();

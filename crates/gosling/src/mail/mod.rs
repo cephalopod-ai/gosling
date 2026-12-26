@@ -7,6 +7,7 @@ use crate::config::paths::Paths;
 use crate::conversation::message::{Message, MessageContent};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use store::{Activity, Cursor, Ledger, MailStore};
 
@@ -21,6 +22,7 @@ const TASK_ANSWERED: &str = "Signed task answered";
 
 #[cfg(unix)]
 static SUPERVISED_WORKER_GROUP: std::sync::OnceLock<libc::pid_t> = std::sync::OnceLock::new();
+static WORKER_SPENT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -344,6 +346,7 @@ fn valid_thread_id(value: &str) -> bool {
 async fn mail_provider(
     settings: &Settings,
 ) -> Result<crate::providers::provider_registry::ProviderEntry> {
+    WORKER_SPENT.store(true, Ordering::Relaxed);
     let definition = crate::providers::get_from_registry(&settings.provider)
         .await
         .map_err(|_| anyhow::anyhow!("Unknown mail model provider"))?;
@@ -414,8 +417,10 @@ async fn classify(
     Ok(serde_json::from_str(json).unwrap_or(Proposal::Keep))
 }
 
-pub async fn run(supervised: bool) -> Result<()> {
-    use std::io::{BufRead, Read};
+/// Serves one request, or with `keep_alive` every request until one loads a
+/// model or runs a connector. Those hold settings and child processes that must
+/// not outlive the request, so the worker then exits and the caller starts another.
+pub async fn run(supervised: bool, keep_alive: bool) -> Result<()> {
     #[cfg(unix)]
     if supervised {
         // Electron gives the worker its own group. A standalone invocation may share one.
@@ -424,25 +429,8 @@ pub async fn run(supervised: bool) -> Result<()> {
             let _ = SUPERVISED_WORKER_GROUP.set(group);
         }
     }
-    let (input, received) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
-        let mut bytes = Vec::new();
-        let read = (&mut stdin)
-            .take(MAX_REQUEST + 1)
-            .read_until(b'\n', &mut bytes);
-        if input.send(read.map(|_| bytes)).is_ok() && supervised {
-            let mut unexpected_input = [0];
-            let _ = stdin.read(&mut unexpected_input);
-            #[cfg(unix)]
-            if let Some(&group) = SUPERVISED_WORKER_GROUP.get() {
-                // The parent cannot sweep this group if it just crashed.
-                unsafe { libc::killpg(group, libc::SIGKILL) };
-            }
-            std::process::exit(1);
-        }
-    });
-    let bytes = received.await??;
+    let (input, mut received) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || read_requests(input, supervised));
     #[cfg(all(feature = "system-keyring", target_os = "macos"))]
     let _interaction = if std::env::var_os("GOSLING_KEYRING_NONINTERACTIVE").is_some() {
         Some(
@@ -454,15 +442,53 @@ pub async fn run(supervised: bool) -> Result<()> {
     } else {
         None
     };
-    let response = match serde_json::from_slice::<Request>(&bytes) {
-        Ok(request) if bytes.len() as u64 <= MAX_REQUEST => match dispatch(request).await {
-            Ok(data) => serde_json::json!({ "data": data }),
-            Err(error) => serde_json::json!({ "error": error.to_string() }),
-        },
-        _ => serde_json::json!({ "error": "Invalid mail request" }),
-    };
-    println!("{response}");
+    while let Some(bytes) = received.recv().await {
+        let bytes = bytes?;
+        let valid = bytes.len() as u64 <= MAX_REQUEST;
+        let mut response = match serde_json::from_slice::<Request>(&bytes) {
+            Ok(request) if valid => match dispatch(request).await {
+                Ok(data) => serde_json::json!({ "data": data }),
+                Err(error) => serde_json::json!({ "error": error.to_string() }),
+            },
+            _ => serde_json::json!({ "error": "Invalid mail request" }),
+        };
+        let exiting = !keep_alive || !valid || WORKER_SPENT.load(Ordering::Relaxed);
+        if keep_alive && exiting {
+            response["exiting"] = true.into();
+        }
+        println!("{response}");
+        if exiting {
+            break;
+        }
+    }
     Ok(())
+}
+
+fn read_requests(
+    input: tokio::sync::mpsc::UnboundedSender<std::io::Result<Vec<u8>>>,
+    supervised: bool,
+) {
+    use std::io::{BufRead, Read};
+
+    let mut stdin = std::io::stdin().lock();
+    loop {
+        let mut bytes = Vec::new();
+        let read = (&mut stdin)
+            .take(MAX_REQUEST + 1)
+            .read_until(b'\n', &mut bytes);
+        let open = matches!(read, Ok(length) if length > 0);
+        if !open && supervised {
+            #[cfg(unix)]
+            if let Some(&group) = SUPERVISED_WORKER_GROUP.get() {
+                // The parent cannot sweep this group if it just crashed.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
+            std::process::exit(1);
+        }
+        if input.send(read.map(|_| bytes)).is_err() || !open {
+            return;
+        }
+    }
 }
 
 async fn dispatch(request: Request) -> Result<serde_json::Value> {

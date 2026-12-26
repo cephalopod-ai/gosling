@@ -935,6 +935,9 @@ enum Command {
     DesktopEmail {
         #[arg(long)]
         supervised: bool,
+        /// Serve further requests until one needs a model or connector
+        #[arg(long)]
+        keep_alive: bool,
     },
 
     #[command(name = "session-history-mcp", hide = true)]
@@ -2809,8 +2812,12 @@ pub async fn cli() -> anyhow::Result<()> {
     // never create a log file in the state directory.
     let cli =
         Cli::try_parse().unwrap_or_else(|error| drop_hidden_subcommand_suggestions(error).exit());
-    if let Some(Command::DesktopEmail { supervised }) = cli.command {
-        return gosling::mail::run(supervised).await;
+    if let Some(Command::DesktopEmail {
+        supervised,
+        keep_alive,
+    }) = cli.command
+    {
+        return gosling::mail::run(supervised, keep_alive).await;
     }
     if let Err(e) = crate::logging::setup_logging(None) {
         eprintln!("Warning: Failed to initialize logging: {}", e);

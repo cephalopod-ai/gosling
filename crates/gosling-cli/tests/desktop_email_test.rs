@@ -25,6 +25,31 @@ fn desktop_worker_reports_an_unconfigured_mailbox_without_creating_mail_state() 
     assert!(!root.path().join("data").join("email").exists());
 }
 
+#[test]
+fn desktop_worker_kept_alive_serves_idle_checks_until_its_parent_leaves() {
+    let root = TempDir::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gosling"))
+        .args(["desktop-email", "--supervised", "--keep-alive"])
+        .env("GOSLING_PATH_ROOT", root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for _ in 0..3 {
+        input.write_all(b"{\"op\":\"poll\"}\n").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(response["data"]["account"].is_null());
+        assert!(response.get("exiting").is_none());
+    }
+    assert!(child.try_wait().unwrap().is_none());
+    drop(input);
+    assert!(!child.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn desktop_worker_reaps_its_connector_tree_when_the_parent_pipe_closes() {

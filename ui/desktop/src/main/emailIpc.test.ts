@@ -241,7 +241,7 @@ describe('Desktop email IPC', () => {
       const pause = handle(event, { op: 'pause', revision: 0 });
       expect(spawn).toHaveBeenCalledWith(
         '/test/gosling',
-        ['desktop-email', '--supervised'],
+        ['desktop-email', '--supervised', '--keep-alive'],
         expect.objectContaining({ detached: true })
       );
       expect(kill).toHaveBeenCalledExactlyOnceWith(-child.pid, 'SIGKILL');
@@ -254,5 +254,59 @@ describe('Desktop email IPC', () => {
     } finally {
       kill.mockRestore();
     }
+  });
+
+  it('reuses one process for idle inbox checks and replaces it once it retires', async () => {
+    const enabled = { ...unconfigured, account: { enabled: true } } as EmailSnapshot;
+    const children: Array<EventEmitter & { stdin: PassThrough; stdout: PassThrough }> = [];
+    const kill = vi.fn();
+    let reply: object = { data: enabled };
+    spawn.mockClear();
+    spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        kill,
+      });
+      child.stdin.on('data', () => {
+        child.stdout.write(`${JSON.stringify(reply)}\n`);
+        if ('exiting' in reply) process.nextTick(() => child.emit('close', 0));
+      });
+      children.push(child);
+      return child;
+    });
+
+    type Handle = (event: IpcMainInvokeEvent, request: EmailRequest) => Promise<EmailSnapshot>;
+    const register = vi.fn<(_channel: string, handler: Handle) => void>();
+    const worker = new DesktopEmailWorker({ isPackaged: false, resourcesPath: '' });
+    worker.register({ handle: register } as unknown as IpcMain);
+    const frame = {};
+    const sender = { mainFrame: frame } as unknown as WebContents;
+    worker.trustRenderer(sender);
+    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const poll = () => register.mock.calls[0][1](event, { op: 'poll' });
+
+    await poll();
+    await poll();
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    reply = { data: enabled, exiting: true };
+    await expect(poll()).resolves.toEqual(enabled);
+    reply = { error: 'Inbox check failed' };
+    await expect(poll()).rejects.toThrow('Inbox check failed');
+    expect(spawn).toHaveBeenCalledTimes(2);
+
+    children[1].emit('close', 1);
+    reply = { data: enabled };
+    await poll();
+    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(kill).not.toHaveBeenCalled();
+
+    reply = { data: unconfigured };
+    await poll();
+    expect(kill).toHaveBeenCalledOnce();
+    await poll();
+    expect(spawn).toHaveBeenCalledTimes(4);
+    await worker.stop();
   });
 });
