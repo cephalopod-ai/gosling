@@ -100,8 +100,8 @@ interface MessageQueueProps {
   onClearQueue: () => void;
   onStopAndSend?: (messageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
-  onTriggerQueueProcessing?: () => void;
-  editingMessageIdRef?: React.MutableRefObject<string | null>;
+  editingMessageId: string | null;
+  onEditingMessageChange: (messageId: string | null) => void;
   onReorderMessages?: (reorderedMessages: QueuedMessage[]) => void;
   sendingMessageIds?: ReadonlySet<string>;
   className?: string;
@@ -114,8 +114,8 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
   onClearQueue,
   onStopAndSend,
   onEditMessage,
-  onTriggerQueueProcessing,
-  editingMessageIdRef,
+  editingMessageId,
+  onEditingMessageChange,
   onReorderMessages,
   sendingMessageIds,
   className = '',
@@ -126,7 +126,6 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
   const [draggedItem, setDraggedItem] = useState<string | null>(null);
   const [dragOverItem, setDragOverItem] = useState<string | null>(null);
   const [hoveredMessage, setHoveredMessage] = useState<string | null>(null);
-  const [editingMessage, setEditingMessage] = useState<string | null>(null);
   const [editContent, setEditContent] = useState<string>('');
   const isSendingMessage = (messageId: string) => sendingMessageIds?.has(messageId) ?? false;
 
@@ -198,6 +197,7 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
   const nextMessage = queuedMessages[0];
   const remainingCount = queuedMessages.length - 1;
   const nextMessageIsSending = isSendingMessage(nextMessage.id);
+  const nextMessageIsEditing = editingMessageId === nextMessage.id;
   const hasSendingMessages = queuedMessages.some((message) => isSendingMessage(message.id));
 
   // Compact View
@@ -246,10 +246,10 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
                 size="sm"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (nextMessageIsSending) return;
+                  if (nextMessageIsSending || nextMessageIsEditing) return;
                   onStopAndSend(nextMessage.id);
                 }}
-                disabled={nextMessageIsSending}
+                disabled={nextMessageIsSending || nextMessageIsEditing}
                 className="h-7 px-2 text-xs text-info hover:text-info/80 hover:bg-info/10"
                 title={intl.formatMessage(i18n.sendNow)}
               >
@@ -358,7 +358,7 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
       <div className="p-4 space-y-3 bg-background max-h-80 overflow-y-auto">
         {queuedMessages.map((message, index) => {
           const isSending = isSendingMessage(message.id);
-          const isEditing = editingMessage === message.id;
+          const isEditing = editingMessageId === message.id;
           return (
             <div
               key={message.id}
@@ -430,12 +430,7 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
                             if (onEditMessage) {
                               onEditMessage(message.id, editContent);
                             }
-                            setEditingMessage(null);
-                            if (editingMessageIdRef) editingMessageIdRef.current = null;
-                            // Trigger queue processing if system is ready
-                            if (onTriggerQueueProcessing) {
-                              setTimeout(onTriggerQueueProcessing, 100);
-                            }
+                            onEditingMessageChange(null);
                             setEditContent('');
                           }}
                           className="h-6 px-2 text-xs"
@@ -446,12 +441,7 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
                           variant="ghost"
                           size="sm"
                           onClick={() => {
-                            setEditingMessage(null);
-                            if (editingMessageIdRef) editingMessageIdRef.current = null;
-                            // Trigger queue processing if system is ready
-                            if (onTriggerQueueProcessing) {
-                              setTimeout(onTriggerQueueProcessing, 100);
-                            }
+                            onEditingMessageChange(null);
                             setEditContent('');
                           }}
                           className="h-6 px-2 text-xs"
@@ -468,8 +458,7 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
                       title={intl.formatMessage(i18n.clickToEdit, { content: message.content })}
                       onClick={() => {
                         if (isSending) return;
-                        setEditingMessage(message.id);
-                        if (editingMessageIdRef) editingMessageIdRef.current = message.id;
+                        onEditingMessageChange(message.id);
                         setEditContent(message.content);
                       }}
                     >

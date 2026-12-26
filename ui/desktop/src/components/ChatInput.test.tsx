@@ -604,3 +604,94 @@ describe('ChatInput submit guards', () => {
     }
   );
 });
+
+describe('ChatInput queue editing', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const queueTwoWhileStreaming = ({ pauseQueueOnStop = false } = {}) => {
+    const handleSubmit = vi.fn();
+    const input = (state: ChatState) => (
+      <TooltipProvider>
+        <ChatInput
+          sessionId="queue-edit"
+          handleSubmit={handleSubmit}
+          chatState={state}
+          setView={vi.fn()}
+          onStop={vi.fn()}
+          pauseQueueOnStop={pauseQueueOnStop}
+        />
+      </TooltipProvider>
+    );
+    const { rerender } = render(input(ChatState.Streaming), { wrapper: IntlTestWrapper });
+    const textbox = screen.getByRole('textbox');
+    for (const text of ['alpha draft', 'beta']) {
+      fireEvent.change(textbox, { target: { value: text } });
+      fireEvent.submit(textbox.closest('form')!);
+    }
+    return { handleSubmit, finishTurn: () => rerender(input(ChatState.Idle)) };
+  };
+  const editQueued = (from: string, to: string) => {
+    fireEvent.click(screen.getByTitle(`${from} (Click to edit)`));
+    fireEvent.change(screen.getByDisplayValue(from), { target: { value: to } });
+  };
+  const waitPastResumeDelay = () =>
+    act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+
+  it('holds the queue during an edit and sends the saved text once', async () => {
+    const { handleSubmit, finishTurn } = queueTwoWhileStreaming();
+    editQueued('alpha draft', 'alpha final');
+
+    finishTurn();
+    await act(async () => {});
+    expect(handleSubmit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitPastResumeDelay();
+    expect(handleSubmit).toHaveBeenCalledOnce();
+    expect(handleSubmit).toHaveBeenCalledWith({ msg: 'alpha final', images: [] });
+    expect(screen.getByTitle('beta (Click to edit)')).toBeInTheDocument();
+  });
+
+  it('leaves a paused queue paused when an edit is saved or cancelled', async () => {
+    const { handleSubmit, finishTurn } = queueTwoWhileStreaming({ pauseQueueOnStop: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    finishTurn();
+    await act(async () => {});
+
+    editQueued('alpha draft', 'alpha final');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitPastResumeDelay();
+    editQueued('beta', 'beta changed');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitPastResumeDelay();
+
+    expect(handleSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTitle('alpha final (Click to edit)')).toBeInTheDocument();
+    expect(screen.getByTitle('beta (Click to edit)')).toBeInTheDocument();
+  });
+
+  it('releases the hold when the message being edited is removed', async () => {
+    const { handleSubmit, finishTurn } = queueTwoWhileStreaming();
+    editQueued('alpha draft', 'alpha final');
+    finishTurn();
+    await act(async () => {});
+    expect(handleSubmit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByTitle('Remove this message from queue')[0]);
+    await act(async () => {});
+    expect(handleSubmit).toHaveBeenCalledOnce();
+    expect(handleSubmit).toHaveBeenCalledWith({ msg: 'beta', images: [] });
+  });
+});

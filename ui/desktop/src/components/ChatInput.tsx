@@ -267,7 +267,12 @@ export default function ChatInput({
   // Queue functionality - ephemeral, only exists in memory for this chat instance
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const queuePausedRef = useRef(false);
-  const editingMessageIdRef = useRef<string | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  // An edit also ends when its message leaves the queue, however it left.
+  const editingQueuedMessageId = queuedMessages.some((message) => message.id === editingMessageId)
+    ? editingMessageId
+    : null;
+  const wasEditingRef = useRef(false);
   const sendAfterStopMessageIdRef = useRef<string | null>(null);
   const sendNowInFlightMessageIdsRef = useRef<Set<string>>(new Set());
   const [sendNowInFlightMessageIds, setSendNowInFlightMessageIds] = useState<ReadonlySet<string>>(
@@ -418,72 +423,74 @@ export default function ChatInput({
     };
   }, [lastInterruption]); // Include lastInterruption in dependency array
 
-  // Queue processing
+  // Queue processing. The queue holds while any queued message is being edited;
+  // a turn that ends during the edit is picked up once the edit closes.
   useEffect(() => {
     const becameIdle = wasLoadingRef.current && !isLoading;
     const becameUnblocked = wasQueueProcessingBlockedRef.current && !queueProcessingBlocked;
+    const finishedEditing = wasEditingRef.current && editingQueuedMessageId === null;
     const hasSendNowInFlight = sendNowInFlightMessageIdsRef.current.size > 0;
-
-    if (
-      (becameIdle || (becameUnblocked && !isLoading)) &&
-      !queueProcessingBlocked &&
-      !hasSendNowInFlight &&
-      queuedMessages.length > 0
-    ) {
-      const pendingSendAfterStopId = sendAfterStopMessageIdRef.current;
-      const messageToSend = pendingSendAfterStopId
-        ? queuedMessages.find((message) => message.id === pendingSendAfterStopId)
-        : queuedMessages[0];
-
-      if (pendingSendAfterStopId && !messageToSend) {
-        clearPendingSendAfterStop(pendingSendAfterStopId);
-        wasLoadingRef.current = isLoading;
-        wasQueueProcessingBlockedRef.current = queueProcessingBlocked;
-        return;
-      }
-
-      if (!messageToSend) {
-        wasLoadingRef.current = isLoading;
-        wasQueueProcessingBlockedRef.current = queueProcessingBlocked;
-        return;
-      }
-
-      const shouldSendAfterStop = pendingSendAfterStopId === messageToSend.id;
-      const shouldProcessQueue = !queuePausedRef.current || lastInterruption || shouldSendAfterStop;
-
-      if (shouldProcessQueue) {
-        LocalMessageStorage.addMessage(messageToSend.content);
-        handleSubmit(buildUserInput(messageToSend.content, messageToSend.images));
-        if (shouldSendAfterStop) {
-          clearPendingSendAfterStop(messageToSend.id);
-        }
-        setQueuedMessages((prev) => {
-          const newQueue = shouldSendAfterStop
-            ? removeQueuedMessage(prev, messageToSend.id)
-            : prev.slice(1);
-          // If queue becomes empty after processing, clear the paused state
-          if (newQueue.length === 0) {
-            clearQueueState();
-          } else if (shouldSendAfterStop) {
-            pauseRemainingQueue();
-          }
-          return newQueue;
-        });
-
-        // Clear the interruption flag after processing the interruption message
-        if (lastInterruption) {
-          setLastInterruption(null);
-          // Keep the queue paused after sending the interruption message
-          // User can manually resume if they want to continue with queued messages
-          pauseRemainingQueue();
-        }
-      }
-    }
     wasLoadingRef.current = isLoading;
     wasQueueProcessingBlockedRef.current = queueProcessingBlocked;
+    wasEditingRef.current = editingQueuedMessageId !== null;
+
+    if (
+      !(becameIdle || becameUnblocked || finishedEditing) ||
+      isLoading ||
+      queueProcessingBlocked ||
+      editingQueuedMessageId !== null ||
+      hasSendNowInFlight ||
+      queuedMessages.length === 0
+    ) {
+      return;
+    }
+
+    const pendingSendAfterStopId = sendAfterStopMessageIdRef.current;
+    const messageToSend = pendingSendAfterStopId
+      ? queuedMessages.find((message) => message.id === pendingSendAfterStopId)
+      : queuedMessages[0];
+
+    if (pendingSendAfterStopId && !messageToSend) {
+      clearPendingSendAfterStop(pendingSendAfterStopId);
+      return;
+    }
+
+    if (!messageToSend) {
+      return;
+    }
+
+    const shouldSendAfterStop = pendingSendAfterStopId === messageToSend.id;
+    const shouldProcessQueue = !queuePausedRef.current || lastInterruption || shouldSendAfterStop;
+
+    if (shouldProcessQueue) {
+      LocalMessageStorage.addMessage(messageToSend.content);
+      handleSubmit(buildUserInput(messageToSend.content, messageToSend.images));
+      if (shouldSendAfterStop) {
+        clearPendingSendAfterStop(messageToSend.id);
+      }
+      setQueuedMessages((prev) => {
+        const newQueue = removeQueuedMessage(prev, messageToSend.id);
+        // If queue becomes empty after processing, clear the paused state
+        if (newQueue.length === 0) {
+          clearQueueState();
+        } else if (shouldSendAfterStop) {
+          pauseRemainingQueue();
+        }
+        return newQueue;
+      });
+
+      // Clear the interruption flag after processing the interruption message
+      if (lastInterruption) {
+        setLastInterruption(null);
+        // Keep the queue paused after sending the interruption message
+        // User can manually resume if they want to continue with queued messages
+        pauseRemainingQueue();
+      }
+    }
   }, [
     isLoading,
     queueProcessingBlocked,
+    editingQueuedMessageId,
     queuedMessages,
     handleSubmit,
     lastInterruption,
@@ -1304,6 +1311,7 @@ export default function ChatInput({
   const handleStopAndSend = async (messageId: string) => {
     const messageToSend = queuedMessages.find((msg) => msg.id === messageId);
     if (!messageToSend) return;
+    if (messageId === editingQueuedMessageId) return;
     if (queueProcessingBlocked) return;
 
     if (!isLoading) {
@@ -1373,25 +1381,6 @@ export default function ChatInput({
     if (onStop) onStop();
   };
 
-  const handleResumeQueue = () => {
-    queuePausedRef.current = false;
-    setLastInterruption(null);
-    if (!isLoading && !queueProcessingBlocked && queuedMessages.length > 0) {
-      const nextMessage = queuedMessages[0];
-      LocalMessageStorage.addMessage(nextMessage.content);
-      handleSubmit(buildUserInput(nextMessage.content, nextMessage.images));
-      setQueuedMessages((prev) => {
-        const newQueue = prev.slice(1);
-        // If queue becomes empty after processing, clear the paused state
-        if (newQueue.length === 0) {
-          queuePausedRef.current = false;
-          setLastInterruption(null);
-        }
-        return newQueue;
-      });
-    }
-  };
-
   return (
     <div
       className={`flex flex-col relative h-auto p-4 transition-colors ${
@@ -1422,8 +1411,8 @@ export default function ChatInput({
           onStopAndSend={handleStopAndSend}
           onReorderMessages={handleReorderMessages}
           onEditMessage={handleEditMessage}
-          onTriggerQueueProcessing={handleResumeQueue}
-          editingMessageIdRef={editingMessageIdRef}
+          editingMessageId={editingQueuedMessageId}
+          onEditingMessageChange={setEditingMessageId}
           sendingMessageIds={sendNowInFlightMessageIds}
           isPaused={queuePausedRef.current}
           className="border-b border-border-primary"

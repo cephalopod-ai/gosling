@@ -12,7 +12,7 @@ The statuses below come from reading current source and Git history. Apart from 
 
 ## WFG-GOS-003
 
-- **Still present.** The queue effect in `ui/desktop/src/components/ChatInput.tsx` sends the head of the queue when the chat becomes idle, without reading `editingMessageIdRef`. Save and Cancel in `MessageQueue.tsx` call `setTimeout(onTriggerQueueProcessing, 100)`. That callback is the `handleResumeQueue` from the render before the edit: it unpauses the queue, submits the head as it was before the edit, then removes the current head with `slice(1)`.
+- **Still present at `397d469c8`; repaired later the same day**, see [Queued message edits](#queued-message-edits-wfg-gos-003). The queue effect in `ui/desktop/src/components/ChatInput.tsx` sends the head of the queue when the chat becomes idle, without reading `editingMessageIdRef`. Save and Cancel in `MessageQueue.tsx` call `setTimeout(onTriggerQueueProcessing, 100)`. That callback is the `handleResumeQueue` from the render before the edit: it unpauses the queue, submits the head as it was before the edit, then removes the current head with `slice(1)`.
 - **Tests.** None cover editing while the queue drains.
 
 ## DAT-GOS-004
@@ -40,12 +40,24 @@ The statuses below come from reading current source and Git history. Apart from 
 - **Tests.** In `document.rs`: for each of the three formats, a package that does not read back leaves the previous document byte-identical and no staged file behind; a failed rename leaves no staged file; on Unix a replaced document keeps `0600` and a new one matches a newly created file; a successful replacement leaves only the target.
 - **Limits.** Not run on Windows or Linux. The directory is not synced after the rename, so a crash just after it can leave the old document in place; either version is complete. A crash before the rename can leave a staged file beside the target.
 
+## Queued message edits (WFG-GOS-003)
+
+- **Defect.** The desktop queue sent its next message when a turn ended, even while that message was open for editing, so the old text went out and the edit was lost. Save and Cancel also scheduled a resume 100 ms later from the render before the edit: it unpaused the queue, sent the pre-edit text and dropped the current head with `slice(1)`.
+- **Repair.** `ChatInput.tsx` owns the edit state, passed to `MessageQueue.tsx` as `editingMessageId` and `onEditingMessageChange`. The queue holds while any queued message is being edited; a turn that ended during the edit is picked up when the edit closes, with the saved text, and only if the queue is not paused. Save and Cancel no longer schedule anything, and the unused `handleResumeQueue` is gone. An edit also ends when its message leaves the queue. Send now refuses the message being edited, including from the collapsed queue. A sent message is removed by its ID, not by position.
+- **Tests.** In `ChatInput.test.tsx`, `ChatInput queue editing`: a turn ending during an edit sends nothing, then Save sends the edited text exactly once and keeps the next message; Save and Cancel leave a paused queue paused and unsent; removing the message being edited releases the hold. All three fail on the code before the repair.
+- **Limits.** The queue holds for the whole edit, even when the message being edited is not next. Reordering during an edit is not covered by a test, and the change has not been checked in the packaged app.
+
 ## Validation
 
-Run on macOS (arm64) on 2026-12-26:
+Run on macOS (arm64) on 2026-12-26. For DAT-GOS-006:
 
 - `cargo test -p gosling --lib -- platform_extensions::developer`: 64 passed, including the 7 document-writer tests.
 - `cargo clippy -p gosling --all-targets -- -D warnings`: clean.
 - `cargo fmt --check` and `git diff --check`: clean.
 
-Not run: the rest of the `gosling` suite, other crates, and Windows or Linux builds. The change is confined to `document.rs` and alters no public API.
+For WFG-GOS-003, in `ui/desktop`:
+
+- `pnpm exec vitest run`: 233 files, 1,931 tests passed.
+- `pnpm run lint:check` (typecheck, ESLint with no warnings, i18n checks) and Prettier on the changed files: clean.
+
+Not run: the rest of the `gosling` suite, other crates, and Windows or Linux builds. The DAT-GOS-006 change is confined to `document.rs` and alters no public API.

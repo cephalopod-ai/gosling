@@ -1,0 +1,23 @@
+[
+  {"id": "anthropic/claude-fable-5.2", "name": "claude-fable-5.2", "limit": {"context": 1000000, "output": 128000}, "cost": {"input": 8.0, "output": 40.0, "cache_read": null}},
+  {"id": "anthropic/claude-opus-5.5", "name": "claude-opus-5.5", "limit": {"context": 1000000, "output": 128000}, "cost": {"input": 4.0, "output": 20.0, "cache_read": 0.2}},
+  {"id": "anthropic/claude-sonnet-5.5", "name": "claude-sonnet-5.5", "limit": {"context": 1000000, "output": 128000}, "cost": {"input": 2.0, "output": 10.0, "cache_read": 0.2}},
+  {"id": "anthropic/claude-haiku-5.5", "name": "claude-haiku-5.5", "limit": {"context": 1000000, "output": 128000}, "cost": {"input": 0.1, "output": 0.5, "cache_read": null}},
+  {"id": "anthropic/claude-opus-5.6", "name": "claude-opus-5.6", "limit": {"context": 1000000, "output": 128000}, "cost": {"input": 4.0, "output": 20.0, "cache_read": 0.2}},
+  {"id": "anthropic/claude-sonnet-5.6", "name": "claude-sonnet-5.6", "limit": {"context": 1000000, "output": 128000}, "cost": {"input": 2.0, "output": 10.0, "cache_read": 0.1}},
+  {"id": "openai/gpt-6-sol", "name": "gpt-6-sol", "limit": {"context": 1050000, "output": 128000}, "cost": {"input": 2.0, "output": 10.0, "cache_read": 0.2}},
+  {"id": "openai/gpt-6.1-sol", "name": "gpt-6.1-sol", "limit": {"context": 1050000, "output": 128000}, "cost": {"input": 2.0, "output": 10.0, "cache_read": 0.1}},
+  {"id": "openai/gpt-6-astra", "name": "gpt-6-astra", "limit": {"context": 1050000, "output": 128000}},
+  {"id": "google/gemini-4-neon", "name": "gemini-4-neon", "limit": {"context": 1048576, "output": 65536}},
+  {"id": "google/gemini-helium", "name": "gemini-helium", "limit": {"context": 1048576, "output": 65536}},
+  {"id": "google/gemini-4-hydrogen", "name": "gemini-4-hydrogen", "limit": {"context": 1048576, "output": 65536}},
+  {"id": "google/gemini-4-carbon", "name": "gemini-4-carbon", "limit": {"context": 1048576, "output": 65536}},
+  {"id": "x-ai/grok-4.7", "name": "grok-4.7", "limit": {"context": 500000, "output": null}, "cost": {"input": 2.0, "output": 6.0, "cache_read": 0.5}},
+  {"id": "x-ai/grok-4.6", "name": "grok-4.6", "limit": {"context": 500000, "output": null}},
+  {"id": "x-ai/grok-4.5", "name": "grok-4.5", "limit": {"context": 500000, "output": null}, "cost": {"input": 2.0, "output": 6.0, "cache_read": null}},
+  {"id": "openai/gpt-6-luna", "name": "gpt-6-luna", "limit": {"context": 1050000, "output": 128000}},
+  {"id": "openai/gpt-6.1-terra", "name": "gpt-6.1-terra", "limit": {"context": 1050000, "output": 128000}},
+  {"id": "openai/gpt-6.2-astra", "name": "gpt-6.2-astra", "limit": {"context": 1050000, "output": 128000}},
+  {"id": "openai/gpt-6.2-sol", "name": "gpt-6.2-sol", "limit": {"context": 1050000, "output": 128000}},
+  {"id": "openai/gpt-6.3-astra", "name": "gpt-6.3-astra", "limit": {"context": 1050000, "output": 128000}}
+]

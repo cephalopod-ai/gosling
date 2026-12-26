@@ -26,6 +26,9 @@ static BUNDLED_REGISTRY: Lazy<Result<Arc<CanonicalModelRegistry>>> = Lazy::new(|
         }
     }
 
+    // Fill gaps offline. Keep provider metadata and curated overrides authoritative.
+    registry.add_shared_defaults(include_str!("data/control_hooks.json"))?;
+
     // The 1.5 catalog still resolves these older session IDs. Keep them
     // addressable without recommending them as current provider inventory.
     let compatibility: Vec<CanonicalModel> =
@@ -57,6 +60,19 @@ impl CanonicalModelRegistry {
             models: HashMap::new(),
             compatibility_models: HashMap::new(),
         }
+    }
+
+    fn add_shared_defaults(&mut self, data: &str) -> Result<()> {
+        for model in serde_json::from_str::<Vec<CanonicalModel>>(data)? {
+            let (provider, name) = model
+                .id
+                .split_once('/')
+                .context("Invalid shared model ID")?;
+            self.models
+                .entry((provider.to_owned(), name.to_owned()))
+                .or_insert(model);
+        }
+        Ok(())
     }
 
     pub fn bundled() -> Result<&'static Self> {
@@ -161,6 +177,20 @@ impl Default for CanonicalModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_models_fill_gaps_without_overwriting_native_limits() {
+        let mut registry = CanonicalModelRegistry::new();
+        let native = r#"[{"id":"test/one","name":"Native","limit":{"context":10}}]"#;
+        let shared = r#"[{"id":"test/one","name":"Shared"},{"id":"test/two","name":"Other"}]"#;
+        registry.add_shared_defaults(native).unwrap();
+        registry.add_shared_defaults(shared).unwrap();
+        assert_eq!(
+            registry.get_active("test", "one").unwrap().limit.context,
+            10
+        );
+        assert_eq!(registry.get_active("test", "two").unwrap().name, "Other");
+    }
 
     #[test]
     fn serialized_registry_ends_with_newline() {
