@@ -8,17 +8,19 @@ Recorded from the [archived audit](archive/cloud/2026-12-13-aggregated-code-audi
 Critical/High/Medium/Low scheme. These are candidate work items recorded from the audit;
 they are **not independently re-verified against current source**, and the audit's own
 "Reconciliation of historical evidence" section maps several of them to existing rows below.
-Reconcile against those rows before starting new work.
+Reconcile against those rows before starting new work. The High rows were rechecked
+against source on 2026-12-26; each row gives its result, and the [recheck log](logs/session/2026-12-26-high-findings-recheck.md)
+gives the evidence.
 
 - [x] **Critical · NEG-GOS-001** — Cache lookup failure can redirect Clear to the system temporary root (`crates/gosling-mcp`). Fixed 2026-12-26: the fallback is a private child of the temporary root, and Clear refuses any directory that is or contains the temporary root or home. See the [session log](logs/session/2026-12-26-computer-controller-cache-clear.md).
-- [ ] **High · STT-GOS-002** — Managed child failure or interruption can become success (Orchestrator).
-- [ ] **High · WFG-GOS-003** — Desktop can send an old message while its replacement is being edited (MessageQueue/ChatInput).
-- [ ] **High · DAT-GOS-004** — An ordinary external revert can block every later restore (output revisions).
-- [ ] **High · DAT-GOS-005** — Spreadsheet export changes identifiers into numbers (document writer).
-- [ ] **High · DAT-GOS-006** — A failed Office overwrite can destroy the previous document.
+- [~] **High · STT-GOS-002** — Managed child failure or interruption can become success (Orchestrator). Mostly repaired 2026-12-20 (`ef693f80e`, `b53e6fd94`): a child's terminal error, timeout, interrupt or lost lease now fails the call and keeps any partial text. Open: an interrupt that lands during the child's last step can still end as success, because nothing rechecks the child's cancellation after its reply ends. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#stt-gos-002).
+- [ ] **High · WFG-GOS-003** — Desktop can send an old message while its replacement is being edited (MessageQueue/ChatInput). Still present on 2026-12-26 by source reading. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#wfg-gos-003).
+- [~] **High · DAT-GOS-004** — An ordinary external revert can block every later restore (output revisions). Mitigated 2026-12-20 (`b53e6fd94`): restoring the latest revision now clears the refusal. Open: a deliberate external revert is still reported as a possible interrupted save and needs that extra restore first, because the check still infers write history from matching content. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#dat-gos-004).
+- [ ] **High · DAT-GOS-005** — Spreadsheet export changes identifiers into numbers (document writer). Still present on 2026-12-26: `office_oxide` 0.1.8 stores any cell that parses as `f64` as a number. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#dat-gos-005).
+- [x] **High · DAT-GOS-006** — A failed Office overwrite can destroy the previous document. Fixed 2026-12-26: the document is built in memory, staged beside the target, read back and only then renamed into place. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#office-document-replacement-dat-gos-006).
 - [x] **High · CON-GOS-007** — Separate controller instances can overwrite each other's cached output. Fixed 2026-12-26: cache files get random names and are created exclusively, and screenshots get their own new folders. See the [session log](logs/session/2026-12-26-computer-controller-cache-clear.md#cache-file-names-con-gos-007).
-- [ ] **High · CON-GOS-008** — Linux multi-command automation shares one script file.
-- [ ] **High · DAT-GOS-009** — Acknowledged steering has no durable receipt across a crash.
+- [x] **High · CON-GOS-008** — Linux multi-command automation shares one script file. Fixed 2026-12-20 (`b53e6fd94`): the generated script reaches `python3` on standard input, so there is no shared file. Its regression test runs only on Linux and was not run on 2026-12-26. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#con-gos-008).
+- [ ] **High · DAT-GOS-009** — Acknowledged steering has no durable receipt across a crash. Still present on 2026-12-26 by source reading. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#dat-gos-009).
 - [ ] **Medium · STT-GOS-010** — A managed child can ask a question nobody can answer.
 - [ ] **Medium · REL-GOS-011** — Dropped provider questions leave global pending entries.
 - [ ] **Medium · TMP-GOS-012** — Timed-out status checks can block later checks on a new connection.
