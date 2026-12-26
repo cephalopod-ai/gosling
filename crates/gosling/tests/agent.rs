@@ -356,7 +356,6 @@ mod tests {
         use super::*;
         use async_trait::async_trait;
         use gosling::agents::SessionConfig;
-        use gosling::config::base::Config;
         use gosling::config::GoslingMode;
         use gosling::conversation::message::Message;
         use gosling::providers::base::{
@@ -454,12 +453,25 @@ mod tests {
         async fn test_batch_summarization_preserves_all_summaries() -> Result<()> {
             // Set a low cutoff so we don't need hundreds of tool pairs.
             // cutoff=2 means we need >2+10=12 visible tool pairs to trigger.
-            Config::global()
-                .set_param("GOSLING_TOOL_CALL_CUTOFF", 2)
-                .unwrap();
-
-            let agent = Agent::new();
-            let session_manager = agent.config.session_manager.clone();
+            // Set through the environment and a private store so the test never
+            // writes to the developer's own config or sessions.
+            let _env = env_lock::lock_env([
+                ("GOSLING_TOOL_CALL_CUTOFF", Some("2")),
+                ("GOSLING_TOOL_PAIR_SUMMARIZATION", Some("true")),
+            ]);
+            let data = tempfile::tempdir()?;
+            let session_manager = Arc::new(gosling::session::SessionManager::new(
+                data.path().to_path_buf(),
+            ));
+            let agent = Agent::with_config(gosling::agents::AgentConfig::new(
+                session_manager.clone(),
+                Arc::new(gosling::config::PermissionManager::new(
+                    data.path().to_path_buf(),
+                )),
+                GoslingMode::Auto,
+                true,
+                GoslingPlatform::GoslingCli,
+            ));
             let provider = Arc::new(SummarizationTestProvider::new());
 
             let session = session_manager
@@ -599,9 +611,6 @@ mod tests {
                 last_summary_pos,
                 agent_reply_pos,
             );
-
-            // Clean up the config override
-            Config::global().delete("GOSLING_TOOL_CALL_CUTOFF").unwrap();
 
             Ok(())
         }

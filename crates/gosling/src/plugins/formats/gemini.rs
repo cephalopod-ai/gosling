@@ -236,7 +236,14 @@ mod tests {
         .unwrap_err();
 
         fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(fs::read_dir(install_root.path()).unwrap().count(), 0);
+        // The shared publication lock file stays; only directories are residue.
+        assert_eq!(
+            fs::read_dir(install_root.path())
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+                .count(),
+            0
+        );
     }
 
     #[test]

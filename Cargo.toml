@@ -111,6 +111,10 @@ incremental = false
 # full debug info and stay fully debuggable; release builds are unaffected.
 [profile.dev.package."*"]
 debug = false
+# Cargo strips crates built without debug info, and Apple's `strip` can leave a
+# proc-macro dylib with a misaligned string table that macOS refuses to load
+# ("mis-aligned LINKEDIT string pool").
+strip = "none"
 
 # Release builds shipped to users: strip symbols, enable thin LTO, and use a
 # single codegen unit so LLVM can eliminate cross-crate dead code and
@@ -119,3 +123,8 @@ debug = false
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# Same proc-macro problem as above. Shipped binaries are workspace members, so
+# they are still stripped.
+[profile.release.package."*"]
+strip = "none"

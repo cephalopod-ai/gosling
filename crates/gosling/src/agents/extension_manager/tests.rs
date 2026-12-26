@@ -625,6 +625,22 @@ fn platform_extension_config(name: &str) -> ExtensionConfig {
     }
 }
 
+/// Dispatch reads the session's saved policy, so the session must exist.
+async fn saved_session_id(manager: &ExtensionManager, working_dir: &std::path::Path) -> String {
+    manager
+        .get_context()
+        .session_manager
+        .create_session(
+            working_dir.to_path_buf(),
+            "dispatch".to_string(),
+            crate::session::SessionType::Hidden,
+            crate::config::GoslingMode::Auto,
+        )
+        .await
+        .unwrap()
+        .id
+}
+
 #[tokio::test]
 async fn test_dispatch_tool_call() {
     use super::super::tool_execution::ToolCallContext;
@@ -646,7 +662,7 @@ async fn test_dispatch_tool_call() {
         .await;
 
     let ctx = ToolCallContext::new(
-        "test-session-id".to_string(),
+        saved_session_id(&extension_manager, temp_dir.path()).await,
         None,
         Some("test-req-id".to_string()),
     );
@@ -881,7 +897,7 @@ async fn test_dispatch_unavailable_tool_returns_error() {
         .await;
 
     let ctx = ToolCallContext::new(
-        "test-session-id".to_string(),
+        saved_session_id(&extension_manager, temp_dir.path()).await,
         None,
         Some("test-req-id".to_string()),
     );

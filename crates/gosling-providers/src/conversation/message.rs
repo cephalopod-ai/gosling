@@ -728,6 +728,11 @@ pub struct MessageMetadata {
     /// Surfaced as `_meta.gosling.incomplete`; never sent to providers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
+    /// The message this one stands in for in the agent's context. A tool-call
+    /// summary is saved after later messages, so loading uses this to put it
+    /// back where the summarized call was. Never sent to providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summarizes_message_id: Option<String>,
 }
 
 impl Default for MessageMetadata {
@@ -742,6 +747,7 @@ impl Default for MessageMetadata {
             turn_limit: None,
             output_token_limit_reached: false,
             incomplete: false,
+            summarizes_message_id: None,
         }
     }
 }

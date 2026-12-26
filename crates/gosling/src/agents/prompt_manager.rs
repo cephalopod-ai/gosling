@@ -433,8 +433,18 @@ mod tests {
         assert!(result.contains("hidden instructions"));
     }
 
+    /// Keeps the developer's own prompt overrides and mode out of the snapshots.
+    fn isolated_prompt_env(root: &Path) -> env_lock::EnvGuard<'static> {
+        env_lock::lock_env([
+            ("GOSLING_PATH_ROOT", root.to_str()),
+            ("GOSLING_MODE", Some("auto")),
+        ])
+    }
+
     #[test]
     fn test_basic() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = isolated_prompt_env(root.path());
         let manager = PromptManager::new();
 
         let system_prompt = manager.builder().build();
@@ -444,6 +454,8 @@ mod tests {
 
     #[test]
     fn test_one_extension() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = isolated_prompt_env(root.path());
         let manager = PromptManager::new();
 
         let system_prompt = manager
@@ -460,6 +472,8 @@ mod tests {
 
     #[test]
     fn test_typical_setup() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = isolated_prompt_env(root.path());
         let manager = PromptManager::new();
 
         let system_prompt = manager

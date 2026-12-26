@@ -22,7 +22,7 @@ use anyhow::Result;
 use gosling_providers::conversation::token_usage::Usage;
 use rmcp::model::Role;
 use sqlx::Sqlite;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const SEARCH_SNIPPET_CHARS: usize = 500;
 const SEARCH_SNIPPET_LEADING_CONTEXT_CHARS: usize = 160;
@@ -48,6 +48,35 @@ fn relevant_search_snippet(text: &str, query: &str) -> String {
         .skip(match_char.saturating_sub(SEARCH_SNIPPET_LEADING_CONTEXT_CHARS))
         .take(SEARCH_SNIPPET_CHARS)
         .collect()
+}
+
+/// Moves each tool-call summary to just after the message it stands in for.
+/// Summaries finish after the turn's reply is saved, so ledger order alone
+/// would show the model old tool results as if they followed that reply.
+fn place_tool_summaries(messages: Vec<Message>) -> Vec<Message> {
+    let known: HashSet<String> = messages.iter().filter_map(|m| m.id.clone()).collect();
+    let mut summaries: HashMap<String, Vec<Message>> = HashMap::new();
+    let mut ordered = Vec::with_capacity(messages.len());
+    for message in messages {
+        match message.metadata.summarizes_message_id.clone() {
+            Some(anchor) if known.contains(&anchor) && message.id.as_ref() != Some(&anchor) => {
+                summaries.entry(anchor).or_default().push(message);
+            }
+            _ => ordered.push(message),
+        }
+    }
+    if summaries.is_empty() {
+        return ordered;
+    }
+    let mut placed = Vec::with_capacity(known.len());
+    for message in ordered {
+        let own = message.id.as_ref().and_then(|id| summaries.remove(id));
+        placed.push(message);
+        placed.extend(own.into_iter().flatten());
+    }
+    // Only an anchor that is itself a moved summary is left; never drop it.
+    placed.extend(summaries.into_values().flatten());
+    placed
 }
 
 impl SessionStorage {
@@ -179,7 +208,9 @@ impl SessionStorage {
             messages.push(message);
         }
 
-        Ok(Conversation::new_unvalidated(messages))
+        Ok(Conversation::new_unvalidated(place_tool_summaries(
+            messages,
+        )))
     }
 
     pub(super) async fn get_conversation_in_tx(
@@ -199,8 +230,11 @@ impl SessionStorage {
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
-            .flatten();
-        Ok(Conversation::new_unvalidated(messages))
+            .flatten()
+            .collect();
+        Ok(Conversation::new_unvalidated(place_tool_summaries(
+            messages,
+        )))
     }
 
     pub(super) fn row_to_message(

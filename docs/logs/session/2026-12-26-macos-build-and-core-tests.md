@@ -1,0 +1,8 @@
+# macOS debug build and failing core tests, 2026-12-26
+
+- **Build.** Apple's `strip` left the `sqlx` proc-macro dylib with a misaligned string table that macOS 27 refuses to load. `Cargo.toml` now sets `strip = "none"` for dependencies in the dev and release profiles. Workspace binaries are still stripped in release.
+- **Shell approval.** The `LLM-GROK-001` gate applied to every workspace session, although the finding and its regression test cover restricted sessions. It is now scoped as [ADR 0017](../../adr/0017-session-private-directory-grants.md) describes. This closes the follow-up in the [2026-11-27 log](2026-11-27-security-scan-remediation.md).
+- **Tool-call summaries.** Since `3d16f70ba` loads conversations in ledger order, summaries appeared after the reply that preceded their save. New summaries record the message they stand in for and load in its place. Summaries saved earlier have no such record and keep their position. The replaced calls are now hidden in the agent's own session store; that write always went to the default store.
+- **Saved models.** `832ba8bb5` removed older models from pickers and from the lists that also drove requests. Saved Codex GPT-5.6 sessions keep `max` reasoning again, and saved Bedrock GPT-5.5 and 5.4 sessions reach the right endpoint again.
+- **Desktop packages.** Removed 22 unreferenced packages from `ui/desktop`. The lockfile lost 61 packages and gained none.
+- **Tests only.** Session fixtures now exist in the store, prompt snapshots and tool-summary tests ignore the developer's own configuration, and expectations match the current session metadata, hint delivery and staging lock file.

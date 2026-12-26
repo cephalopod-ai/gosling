@@ -167,7 +167,13 @@ pub fn reasoning_levels_for_model(model_name: &str) -> &'static [&'static str] {
         .iter()
         .find(|m| m.name == model_name)
         .map(|m| m.reasoning_levels)
-        .unwrap_or(DEFAULT_REASONING_LEVELS)
+        .unwrap_or(match model_name {
+            // No longer offered in pickers, but saved sessions still use them.
+            "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" => {
+                &["low", "medium", "high", "xhigh", "max"]
+            }
+            _ => DEFAULT_REASONING_LEVELS,
+        })
 }
 
 fn known_model_names() -> Vec<&'static str> {

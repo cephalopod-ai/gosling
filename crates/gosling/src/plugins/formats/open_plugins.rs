@@ -647,8 +647,15 @@ mod tests {
         };
 
         install().unwrap_err();
+        // The shared publication lock file stays; only directories are residue.
+        let directory_count = || {
+            fs::read_dir(install_root.path())
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+                .count()
+        };
         assert_eq!(
-            fs::read_dir(install_root.path()).unwrap().count(),
+            directory_count(),
             0,
             "a failed install must not leave a plugin or staging directory"
         );
@@ -664,7 +671,7 @@ mod tests {
             .join(crate::plugins::INSTALL_METADATA)
             .is_file());
         assert_eq!(
-            fs::read_dir(install_root.path()).unwrap().count(),
+            directory_count(),
             1,
             "a successful install leaves only the plugin directory"
         );

@@ -1887,7 +1887,10 @@ pub async fn summarize_tool_call(
     keep_summary_text(&mut response)?;
     response.role = Role::User;
     response.created = matching_messages.last().unwrap().created;
-    response.metadata = MessageMetadata::agent_only();
+    response.metadata = MessageMetadata {
+        summarizes_message_id: matching_messages.last().unwrap().id.clone(),
+        ..MessageMetadata::agent_only()
+    };
 
     if let Some(id) = matching_messages
         .iter()

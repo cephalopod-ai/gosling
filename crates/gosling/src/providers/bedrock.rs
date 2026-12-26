@@ -47,6 +47,10 @@ pub const BEDROCK_KNOWN_MODELS: &[&str] = &[
     "us.anthropic.claude-sonnet-5-5",
 ];
 
+/// Served by the OpenAI-compatible "mantle" endpoint rather than Converse. No
+/// longer offered in pickers, but saved sessions still use them.
+const BEDROCK_MANTLE_MODELS: &[&str] = &["openai.gpt-5.5", "openai.gpt-5.4"];
+
 pub const BEDROCK_DEFAULT_MAX_RETRIES: usize = 6;
 pub const BEDROCK_DEFAULT_INITIAL_RETRY_INTERVAL_MS: u64 = 2000;
 pub const BEDROCK_DEFAULT_BACKOFF_MULTIPLIER: f64 = 2.0;
@@ -747,7 +751,7 @@ impl Provider for BedrockProvider {
         let (base_name, effort) = extract_reasoning_effort(without_prefix);
         let bedrock_model_id = format!("openai.{}", base_name);
 
-        let is_mantle_model = BEDROCK_KNOWN_MODELS.contains(&bedrock_model_id.as_str());
+        let is_mantle_model = BEDROCK_MANTLE_MODELS.contains(&bedrock_model_id.as_str());
 
         if is_mantle_model {
             let mut normalized_config = ModelConfig {

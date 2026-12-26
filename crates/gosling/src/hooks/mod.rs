@@ -1139,46 +1139,25 @@ mod tests {
         let login_bin = tmp.path().join("login-bin");
         std::fs::create_dir(&login_bin).unwrap();
 
-        let fake_shell = tmp.path().join("fake-login-shell");
-        std::fs::write(
-            &fake_shell,
-            "#!/bin/sh\nprintf '%s\\n' \"$FAKE_LOGIN_PATH\"\n",
-        )
-        .unwrap();
         let helper = login_bin.join("hook-visible-tool");
         std::fs::write(&helper, "#!/bin/sh\nprintf 'hook-visible-tool-ran'\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for path in [&fake_shell, &helper] {
-                let mut perms = std::fs::metadata(path).unwrap().permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(path, perms).unwrap();
-            }
+            let mut perms = std::fs::metadata(&helper).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&helper, perms).unwrap();
         }
 
-        let fake_shell = fake_shell.to_string_lossy().into_owned();
-        let fake_login_path = format!("{}:/usr/bin:/bin", login_bin.display());
-        let _guard = env_lock::lock_env([
-            ("GOSLING_SHELL", Some(fake_shell.as_str())),
-            ("FAKE_LOGIN_PATH", Some(fake_login_path.as_str())),
-            (
-                "PATH",
-                Some(
-                    "/Applications/Gosling.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                ),
-            ),
-        ]);
-
-        let output = run_command_hook(
-            "hook-visible-tool",
-            tmp.path(),
-            "{}",
-            Duration::from_secs(5),
-            true,
-        )
-        .await
-        .unwrap();
+        // The login PATH is probed once per process, so another test may already
+        // have cached the real one; supply it here instead of faking the shell.
+        let path = merge_paths(
+            &format!("{}:/usr/bin:/bin", login_bin.display()),
+            "/Applications/Gosling.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        );
+        let output = run_command_hook_inner("hook-visible-tool", tmp.path(), "{}", Some(&path))
+            .await
+            .unwrap();
 
         assert!(output.status.success());
         assert_eq!(

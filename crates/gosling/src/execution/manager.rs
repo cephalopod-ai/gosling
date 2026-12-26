@@ -655,6 +655,29 @@ mod tests {
         AgentManager::new(agent_config, Some(100)).await.unwrap()
     }
 
+    /// An agent is only built for a saved session.
+    async fn saved_session(manager: &AgentManager) -> String {
+        manager
+            .session_manager()
+            .create_session(
+                std::env::temp_dir(),
+                "agent manager test".into(),
+                crate::session::SessionType::Hidden,
+                GoslingMode::default(),
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn saved_sessions(manager: &AgentManager, count: usize) -> Vec<String> {
+        let mut ids = Vec::with_capacity(count);
+        for _ in 0..count {
+            ids.push(saved_session(manager).await);
+        }
+        ids
+    }
+
     #[test]
     fn test_execution_mode_constructors() {
         assert_eq!(
@@ -772,8 +795,8 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
 
-        let session1 = uuid::Uuid::new_v4().to_string();
-        let session2 = uuid::Uuid::new_v4().to_string();
+        let session1 = saved_session(&manager).await;
+        let session2 = saved_session(&manager).await;
 
         let agent1 = manager.get_or_create_agent(session1.clone()).await.unwrap();
 
@@ -793,14 +816,14 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
 
-        let sessions: Vec<_> = (0..100).map(|i| format!("session-{}", i)).collect();
+        let sessions = saved_sessions(&manager, 100).await;
 
         for session in &sessions {
             manager.get_or_create_agent(session.clone()).await.unwrap();
         }
 
         // Create a new session after cleanup
-        let new_session = "new-session".to_string();
+        let new_session = saved_session(&manager).await;
         let _new_agent = manager.get_or_create_agent(new_session).await.unwrap();
 
         assert_eq!(manager.session_count().await, 100);
@@ -810,7 +833,7 @@ mod tests {
     async fn test_remove_session() {
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
-        let session = String::from("remove-test");
+        let session = saved_session(&manager).await;
 
         manager.get_or_create_agent(session.clone()).await.unwrap();
         assert!(manager.has_session(&session).await);
@@ -825,7 +848,7 @@ mod tests {
     async fn test_remove_session_if_loaded() {
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
-        let session = String::from("remove-if-loaded-test");
+        let session = saved_session(&manager).await;
 
         manager.remove_session_if_loaded(&session).await.unwrap();
 
@@ -839,7 +862,7 @@ mod tests {
     async fn test_shutdown_cancels_work_and_drains_agents() {
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
-        let session = String::from("shutdown-test");
+        let session = saved_session(&manager).await;
         let token = CancellationToken::new();
 
         manager.get_or_create_agent(session.clone()).await.unwrap();
@@ -864,7 +887,7 @@ mod tests {
     async fn test_concurrent_access() {
         let temp_dir = TempDir::new().unwrap();
         let manager = Arc::new(create_test_manager(&temp_dir).await);
-        let session = String::from("concurrent-test");
+        let session = saved_session(&manager).await;
 
         let mut handles = vec![];
         for _ in 0..10 {
@@ -894,7 +917,7 @@ mod tests {
         // result in only one agent being created (tests double-check pattern)
         let temp_dir = TempDir::new().unwrap();
         let manager = Arc::new(create_test_manager(&temp_dir).await);
-        let session_id = String::from("race-condition-test");
+        let session_id = saved_session(&manager).await;
 
         // Spawn multiple tasks trying to create the same NEW session simultaneously
         let mut handles = vec![];
@@ -929,7 +952,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
 
-        let sessions: Vec<_> = (0..100).map(|i| format!("session-{}", i)).collect();
+        let sessions = saved_sessions(&manager, 100).await;
 
         for session in &sessions {
             manager.get_or_create_agent(session.clone()).await.unwrap();
@@ -945,7 +968,7 @@ mod tests {
             .unwrap();
 
         // Now create a 101st session - should evict session2 (least recently used)
-        let session101 = String::from("session-101");
+        let session101 = saved_session(&manager).await;
         manager
             .get_or_create_agent(session101.clone())
             .await
@@ -974,7 +997,7 @@ mod tests {
         // HashMap doesn't grow unboundedly.
         let temp_dir = TempDir::new().unwrap();
         let manager = create_test_manager(&temp_dir).await;
-        let session = String::from("to-be-removed");
+        let session = saved_session(&manager).await;
 
         manager.get_or_create_agent(session.clone()).await.unwrap();
         assert_eq!(manager.creation_locks.lock().await.len(), 1);
@@ -1041,7 +1064,7 @@ mod tests {
             .set_default_provider(Arc::new(FailingProvider))
             .await;
 
-        let session_id = String::from("failed-creation-test");
+        let session_id = saved_session(&manager).await;
         let result = manager.get_or_create_agent(session_id.clone()).await;
 
         assert!(
@@ -1075,13 +1098,14 @@ mod tests {
             GoslingPlatform::GoslingDesktop,
         );
         let manager = AgentManager::new(agent_config, Some(2)).await.unwrap();
+        let [a, b, c]: [String; 3] = saved_sessions(&manager, 3).await.try_into().unwrap();
 
-        manager.get_or_create_agent("a".into()).await.unwrap();
-        manager.get_or_create_agent("b".into()).await.unwrap();
+        manager.get_or_create_agent(a.clone()).await.unwrap();
+        manager.get_or_create_agent(b.clone()).await.unwrap();
         assert_eq!(manager.creation_locks.lock().await.len(), 2);
 
         // Inserting a third session evicts the LRU entry ("a").
-        manager.get_or_create_agent("c".into()).await.unwrap();
+        manager.get_or_create_agent(c.clone()).await.unwrap();
 
         let locks = manager.creation_locks.lock().await;
         assert_eq!(
@@ -1090,11 +1114,11 @@ mod tests {
             "creation_locks must stay bounded by max_sessions after LRU eviction"
         );
         assert!(
-            !locks.contains_key("a"),
+            !locks.contains_key(&a),
             "LRU-evicted session's creation lock should be pruned"
         );
-        assert!(locks.contains_key("b"));
-        assert!(locks.contains_key("c"));
+        assert!(locks.contains_key(&b));
+        assert!(locks.contains_key(&c));
     }
 
     #[tokio::test]
@@ -1116,25 +1140,26 @@ mod tests {
             GoslingPlatform::GoslingDesktop,
         );
         let manager = AgentManager::new(agent_config, Some(2)).await.unwrap();
+        let [a, b, c]: [String; 3] = saved_sessions(&manager, 3).await.try_into().unwrap();
 
-        manager.get_or_create_agent("a".into()).await.unwrap();
-        manager.get_or_create_agent("b".into()).await.unwrap();
+        manager.get_or_create_agent(a.clone()).await.unwrap();
+        manager.get_or_create_agent(b.clone()).await.unwrap();
         manager
-            .try_register_cancel_token("a", CancellationToken::new())
+            .try_register_cancel_token(&a, CancellationToken::new())
             .await
             .unwrap();
 
-        manager.get_or_create_agent("c".into()).await.unwrap();
+        manager.get_or_create_agent(c.clone()).await.unwrap();
 
         assert!(
-            manager.has_session("a").await,
+            manager.has_session(&a).await,
             "busy session 'a' must not be evicted while its turn is in flight"
         );
         assert!(
-            !manager.has_session("b").await,
+            !manager.has_session(&b).await,
             "idle session 'b' should be evicted instead of the busy one"
         );
-        assert!(manager.has_session("c").await);
+        assert!(manager.has_session(&c).await);
     }
 
     #[test_case(GoslingMode::Approve ; "approve")]

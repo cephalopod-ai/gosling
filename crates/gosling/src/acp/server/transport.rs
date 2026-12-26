@@ -206,8 +206,24 @@ mod tests {
     use super::*;
     use crate::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
 
-    #[tokio::test]
-    async fn http_connection_uses_server_paths_and_limits_config_reads() {
+    #[test]
+    fn http_connection_uses_server_paths_and_limits_config_reads() {
+        // Debug builds need the same 8 MiB stack the CLI gives its ACP workers.
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(check_server_paths_and_config_reads())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn check_server_paths_and_config_reads() {
         let root = tempfile::tempdir().unwrap();
         let config_dir = root.path().join("config");
         std::fs::create_dir_all(&config_dir).unwrap();

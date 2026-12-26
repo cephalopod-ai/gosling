@@ -143,28 +143,6 @@ impl ToolInspector for WorkingDirScopeInspector {
                 });
                 continue;
             }
-            if is_shell_tool(tool_call)
-                && tool_call
-                    .arguments
-                    .as_ref()
-                    .and_then(|args| args.get("command"))
-                    .and_then(|value| value.as_str())
-                    .is_some_and(|command| {
-                        has_unscoped_shell_mutation(command, &session.working_dir)
-                    })
-            {
-                let reason = "This shell command has filesystem effects that cannot be scoped to the session's folders. Use explicit paths or approve this call once.".to_string();
-                results.push(InspectionResult {
-                    tool_request_id: request.id.clone(),
-                    action: InspectionAction::RequireApproval(Some(reason.clone())),
-                    reason,
-                    confidence: 1.0,
-                    inspector_name: self.name().to_string(),
-                    finding_id: Some("LLM-GROK-001".to_string()),
-                    metadata: None,
-                });
-                continue;
-            }
             let candidates = if session.restrict_tools_to_working_dirs {
                 ScopedPaths {
                     targets: referenced_paths(tool_call, &session.working_dir),
@@ -184,6 +162,31 @@ impl ToolInspector for WorkingDirScopeInspector {
                     )?,
                 };
             let Some(path) = out_of_scope else {
+                if is_shell_tool(tool_call)
+                    && tool_call
+                        .arguments
+                        .as_ref()
+                        .and_then(|args| args.get("command"))
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|command| {
+                            has_unscoped_shell_mutation(
+                                command,
+                                &session.working_dir,
+                                session.restrict_tools_to_working_dirs,
+                            )
+                        })
+                {
+                    let reason = "This shell command has filesystem effects that cannot be scoped to the session's folders. Use explicit paths or approve this call once.".to_string();
+                    results.push(InspectionResult {
+                        tool_request_id: request.id.clone(),
+                        action: InspectionAction::RequireApproval(Some(reason.clone())),
+                        reason,
+                        confidence: 1.0,
+                        inspector_name: self.name().to_string(),
+                        finding_id: Some("LLM-GROK-001".to_string()),
+                        metadata: None,
+                    });
+                }
                 continue;
             };
 
@@ -536,6 +539,13 @@ struct ShellSegment {
     /// A word depends on an expansion the analysis could not resolve, so
     /// the segment may reach paths its words do not show.
     opaque: bool,
+}
+
+impl ShellSegment {
+    /// Redirects are recorded as their own segment with an empty executable.
+    fn is_redirect(&self) -> bool {
+        self.words.first().is_some_and(String::is_empty)
+    }
 }
 
 /// What a script's own variables can hold when they are expanded, as far as
@@ -1072,14 +1082,48 @@ fn cd_target(segment: &[String]) -> Option<&str> {
     }
 }
 
-fn collect_shell_segment_paths(segment: &[String], working_dir: &Path, paths: &mut Vec<PathBuf>) {
-    for token in segment.iter().skip(1) {
+fn collect_shell_segment_paths(
+    segment: &ShellSegment,
+    working_dir: &Path,
+    paths: &mut Vec<PathBuf>,
+) {
+    // A redirect operand is a file even when it is a bare name such as `out.txt`.
+    if segment.is_redirect() && !segment.opaque {
+        paths.extend(redirect_operand(&segment.words).map(|path| resolve(path, working_dir)));
+        return;
+    }
+    for token in segment.words.iter().skip(1) {
         if let Some(path) = path_from_shell_token(token) {
             paths.push(resolve(path, working_dir));
         } else if let Some(path) = embedded_redirect_target(token) {
             paths.push(resolve(path, working_dir));
         }
     }
+}
+
+/// The file a redirect opens, or `None` for descriptor duplication such as
+/// `2>&1` and for device streams.
+fn redirect_operand(words: &[String]) -> Option<&str> {
+    let (index, (_, operand)) = words
+        .iter()
+        .enumerate()
+        .find_map(|(index, word)| Some((index, word.split_once(['<', '>'])?)))?;
+    let glued = operand.trim_start_matches(['<', '>', '|']);
+    let target = if glued.is_empty() {
+        words.get(index + 1)?
+    } else {
+        glued
+    };
+    let target = match target.strip_prefix('&') {
+        Some(descriptor)
+            if descriptor == "-" || descriptor.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            return None;
+        }
+        Some(file) => file,
+        None => target,
+    };
+    (!is_device_stream(Path::new(target))).then_some(target)
 }
 
 /// A redirection target quoted inside a program argument, such as
@@ -1112,7 +1156,7 @@ fn referenced_paths(tool_call: &CallToolRequestParams, working_dir: &Path) -> Ve
                     current_dir = normalize_resolved_path(resolve(target, &current_dir));
                     paths.push(current_dir.clone());
                 }
-                None => collect_shell_segment_paths(&segment.words, &current_dir, &mut paths),
+                None => collect_shell_segment_paths(&segment, &current_dir, &mut paths),
             }
         }
     }
@@ -1141,15 +1185,40 @@ struct ScopedPaths {
     navigation: Vec<PathBuf>,
 }
 
-fn has_unscoped_shell_mutation(command: &str, working_dir: &Path) -> bool {
+/// Whether a command may write somewhere its words do not show. A restricted
+/// session cannot tell what a path-free program such as `python3 -c` touches,
+/// so any of them counts. Other workspace sessions prompt only for known
+/// out-of-scope writes, so there it takes a write whose target is unresolved.
+fn has_unscoped_shell_mutation(command: &str, working_dir: &Path, restricted: bool) -> bool {
     analyze_shell(command).segments.iter().any(|segment| {
-        if segment.read_only {
+        if segment.read_only || !(restricted || writes_to_unresolved_target(segment)) {
             return false;
         }
         let mut paths = Vec::new();
-        collect_shell_segment_paths(&segment.words, working_dir, &mut paths);
+        collect_shell_segment_paths(segment, working_dir, &mut paths);
         paths.is_empty()
     })
+}
+
+fn writes_to_unresolved_target(segment: &ShellSegment) -> bool {
+    segment.opaque
+        && (segment.is_redirect()
+            || matches!(
+                executable_name(unwrap_command_words(&segment.words)),
+                "rm" | "rmdir"
+                    | "mv"
+                    | "cp"
+                    | "ln"
+                    | "tee"
+                    | "touch"
+                    | "mkdir"
+                    | "truncate"
+                    | "dd"
+                    | "install"
+                    | "rsync"
+                    | "chmod"
+                    | "chown"
+            ))
 }
 
 fn scoped_mutation_paths(tool_call: &CallToolRequestParams, working_dir: &Path) -> ScopedPaths {
@@ -1176,7 +1245,7 @@ fn scoped_mutation_paths(tool_call: &CallToolRequestParams, working_dir: &Path) 
     let has_mutations = analysis.segments.iter().any(|segment| !segment.read_only);
     for segment in analysis.segments {
         if !segment.read_only {
-            collect_shell_segment_paths(&segment.words, &current_dir, &mut paths.targets);
+            collect_shell_segment_paths(&segment, &current_dir, &mut paths.targets);
         }
         if let Some(target) = cd_target(&segment.words) {
             current_dir = normalize_resolved_path(resolve(target, &current_dir));
@@ -2990,6 +3059,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn redirect_operands_are_files_even_as_bare_names() {
+        let work = Path::new("/work");
+        for (command, expected) in [
+            ("echo hi>out.txt", vec!["/work/out.txt"]),
+            ("echo hi >> logs/out.txt", vec!["/work/logs/out.txt"]),
+            ("echo hi >|2024.txt", vec!["/work/2024.txt"]),
+            ("make 2>err.log", vec!["/work/err.log"]),
+            ("make &>all.log", vec!["/work/all.log"]),
+            ("echo hi >/outside/x", vec!["/outside/x"]),
+            ("echo hi >/dev/null 2>&1", vec![]),
+        ] {
+            let call = tool_call("shell", json_args(&[("command", command)]));
+            assert_eq!(
+                mutation_paths(&call, work),
+                expected.into_iter().map(PathBuf::from).collect::<Vec<_>>(),
+                "{command}"
+            );
+        }
+    }
+
+    /// LLM-GROK-001 applies in full to restricted sessions. Elsewhere only a
+    /// file write whose destination cannot be resolved still needs approval.
+    #[test]
+    fn unscoped_mutations_depend_on_the_restriction() {
+        let work = Path::new("/work");
+        for (command, restricted, unrestricted) in [
+            ("python3 -c 'pass'", true, false),
+            ("curl -fsS http://127.0.0.1:1/", true, false),
+            ("echo hi > \"$TARGET\"", true, true),
+            ("rm -rf \"$TARGET\"", true, true),
+            ("cat \"$TARGET\"", false, false),
+            ("echo hi > out.txt", false, false),
+        ] {
+            assert_eq!(
+                has_unscoped_shell_mutation(command, work, true),
+                restricted,
+                "restricted: {command}"
+            );
+            assert_eq!(
+                has_unscoped_shell_mutation(command, work, false),
+                unrestricted,
+                "unrestricted: {command}"
+            );
+        }
+    }
+
     /// The false positives fixed on 2026-09-06 and 2026-09-09 (device-stream
     /// redirects, glued separators, `cd` tracked across segments, read-only
     /// git queries) must stay quiet now that `cd` operands are checked.
@@ -3168,7 +3284,7 @@ mod tests {
         ] {
             assert!(!is_confidently_read_only_shell(command), "{command}");
             assert!(
-                has_unscoped_shell_mutation(command, working_dir.path()),
+                has_unscoped_shell_mutation(command, working_dir.path(), true),
                 "{command}"
             );
         }

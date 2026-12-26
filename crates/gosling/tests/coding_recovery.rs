@@ -393,7 +393,14 @@ async fn exercise_recovery(
     {
         let calls = source.calls.lock().unwrap();
         let before = calls.last().unwrap();
-        assert!(before.iter().any(|msg| msg.as_concat_text().contains(HINT)));
+        // Hints for a newly touched folder arrive with the tool result that touched it.
+        assert!(before
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter_map(MessageContent::as_tool_response)
+            .filter_map(|response| response.tool_result.as_ref().ok())
+            .flat_map(|result| &result.content)
+            .any(|item| item.as_text().is_some_and(|text| text.text.contains(HINT))));
         for id in ["missing", "limited", "check", "once"] {
             assert!(before
                 .iter()

@@ -58,6 +58,11 @@ ACP operation, whose server-owned session ID is the persistence and enforcement 
   scratch write cannot conceal another out-of-scope write. Explicit directory restriction and
   read-only workspace policy still take precedence. This allowance does not persist a folder
   grant, change workspace definitions, or authorize renderer file access.
+- Clarified 2026-12-26: shell commands with filesystem effects that show no path (`python3 -c`,
+  `curl`) prompt only when "restrict tools to working directories" is on (`LLM-GROK-001`). Without
+  it, a workspace session prompts for a path-free command only when it writes to a destination that
+  cannot be resolved, such as `rm "$TARGET"`. A bare redirect target such as `out.txt` is
+  checked as a file in the current directory in both cases.
 - Existing workspace folder permissions remain pinned. Removing or replacing workspace roots still
   requires starting a new session from an updated workspace.
 - This is an application capability boundary, not an operating-system ACL. Separate local programs
