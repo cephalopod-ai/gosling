@@ -483,9 +483,10 @@ impl ComputerControllerServer {
     pub fn new() -> Self {
         // - macOS/Linux: ~/.cache/gosling/computer_controller/
         // - Windows:     ~\AppData\Local\Block\gosling\cache\computer_controller\
-        // keep previous behavior of defaulting to /tmp/
-        let cache_dir = crate::gosling_cache_dir("computer_controller")
-            .unwrap_or_else(|| create_system_automation().get_temp_path());
+        let cache_dir = select_cache_dir(
+            crate::gosling_cache_dir("computer_controller"),
+            &create_system_automation().get_temp_path(),
+        );
 
         fs::create_dir_all(&cache_dir).unwrap_or_else(|_| {
             // This server is driven over stdio as a JSON-RPC transport
@@ -1603,23 +1604,33 @@ impl ComputerControllerServer {
                 ))]))
             }
             CacheCommand::Clear => {
-                fs::remove_dir_all(&self.cache_dir).map_err(|e| {
+                let protected: Vec<PathBuf> =
+                    [Some(std::env::temp_dir()), etcetera::home_dir().ok()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                let detached = detach_cache_dir(&self.cache_dir, &protected).map_err(|e| {
                     ErrorData::new(
                         ErrorCode::INTERNAL_ERROR,
                         format!("Failed to clear cache directory: {}", e),
                         None,
                     )
                 })?;
-                fs::create_dir_all(&self.cache_dir).map_err(|e| {
-                    ErrorData::new(
-                        ErrorCode::INTERNAL_ERROR,
-                        format!("Failed to recreate cache directory: {}", e),
-                        None,
-                    )
-                })?;
-
-                // Clear active resources
                 self.active_resources.lock().unwrap().clear();
+
+                if let Some(detached) = detached {
+                    fs::remove_dir_all(&detached).map_err(|e| {
+                        ErrorData::new(
+                            ErrorCode::INTERNAL_ERROR,
+                            format!(
+                                "The cache is empty, but its old files at {} could not all be removed: {}",
+                                detached.display(),
+                                e
+                            ),
+                            None,
+                        )
+                    })?;
+                }
 
                 Ok(CallToolResult::success(vec![Content::text(
                     "Cache cleared successfully.",
@@ -1627,6 +1638,70 @@ impl ComputerControllerServer {
             }
         }
     }
+}
+
+/// The cache always gets a directory of its own. When the platform cache
+/// location is unknown, a private directory is made under `temp_root` rather
+/// than using the root itself, because `clear` removes everything in the cache.
+fn select_cache_dir(resolved: Option<PathBuf>, temp_root: &Path) -> PathBuf {
+    resolved.unwrap_or_else(|| {
+        tempfile::Builder::new()
+            .prefix("gosling-computer-controller-")
+            .tempdir_in(temp_root)
+            .map(tempfile::TempDir::keep)
+            .unwrap_or_else(|_| {
+                temp_root.join(format!(
+                    "gosling-computer-controller-{}",
+                    std::process::id()
+                ))
+            })
+    })
+}
+
+/// Swaps the cache for an empty directory and returns the old one, now
+/// outside the cache, for the caller to remove. Moving it aside first means a
+/// failed removal can never leave a half-deleted cache in use. A directory that
+/// is, or contains, one of the `protected` paths is refused however it was
+/// selected.
+fn detach_cache_dir(dir: &Path, protected: &[PathBuf]) -> std::io::Result<Option<PathBuf>> {
+    use std::io::{Error, ErrorKind};
+
+    let Some(name) = dir.file_name() else {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "the cache path does not name a directory of its own",
+        ));
+    };
+    let canonical = match fs::canonicalize(dir) {
+        Ok(canonical) => canonical,
+        Err(e) if e.kind() == ErrorKind::NotFound => return fs::create_dir_all(dir).map(|()| None),
+        Err(e) => return Err(e),
+    };
+    if protected
+        .iter()
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .any(|path| path.starts_with(&canonical))
+    {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a dedicated cache directory, so nothing was removed",
+                dir.display()
+            ),
+        ));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let detached = dir.with_file_name(format!(
+        ".{}-cleared-{}-{stamp}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    fs::rename(dir, &detached)?;
+    fs::create_dir_all(dir)?;
+    Ok(Some(detached))
 }
 
 fn required_xlsx_coordinate(coordinate: Option<u32>, name: &str) -> Result<u32, ErrorData> {
@@ -2004,6 +2079,103 @@ mod cache_path_tests {
             first, second,
             "two calls in the same wall-clock second must not produce the same cache path"
         );
+    }
+}
+
+#[cfg(test)]
+mod cache_dir_tests {
+    use super::{detach_cache_dir, select_cache_dir};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A stand-in temporary root holding another program's file.
+    fn fake_temp_root() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("other-program.txt");
+        fs::write(&marker, "keep").unwrap();
+        (root, marker)
+    }
+
+    fn clear(dir: &Path, protected: &[PathBuf]) -> std::io::Result<()> {
+        if let Some(detached) = detach_cache_dir(dir, protected)? {
+            fs::remove_dir_all(detached)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_cache_lookup_never_selects_the_temporary_root() {
+        let (root, marker) = fake_temp_root();
+        let cache = select_cache_dir(None, root.path());
+        assert_ne!(cache, root.path());
+        assert_eq!(cache.parent(), Some(root.path()));
+        fs::write(cache.join("page.html"), "cached").unwrap();
+
+        clear(&cache, &[root.path().to_path_buf()]).unwrap();
+
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
+        assert!(fs::read_dir(&cache).unwrap().next().is_none());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn clearing_the_resolved_cache_leaves_its_neighbours() {
+        let (root, _) = fake_temp_root();
+        let app = root.path().join("gosling");
+        let sibling = app.join("other_extension").join("data.json");
+        fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+        fs::write(&sibling, "{}").unwrap();
+        let resolved = app.join("computer_controller");
+        let cache = select_cache_dir(Some(resolved.clone()), root.path());
+        assert_eq!(cache, resolved);
+        fs::create_dir_all(cache.join("nested")).unwrap();
+        fs::write(cache.join("nested").join("shot.png"), "png").unwrap();
+
+        clear(&cache, &[root.path().to_path_buf()]).unwrap();
+
+        assert!(fs::read_dir(&cache).unwrap().next().is_none());
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "{}");
+        assert_eq!(fs::read_dir(&app).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_cache_that_could_not_be_created_is_kept_and_clear_removes_nothing() {
+        let (root, marker) = fake_temp_root();
+        let resolved = marker.join("computer_controller");
+        assert_eq!(
+            select_cache_dir(Some(resolved.clone()), root.path()),
+            resolved
+        );
+        assert!(fs::create_dir_all(&resolved).is_err());
+
+        assert!(clear(&resolved, &[root.path().to_path_buf()]).is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
+    }
+
+    #[test]
+    fn clear_refuses_a_directory_that_holds_protected_paths() {
+        let (root, marker) = fake_temp_root();
+        let home = root.path().join("home");
+        fs::create_dir(&home).unwrap();
+
+        for dir in [root.path(), home.as_path()] {
+            let error = clear(dir, std::slice::from_ref(&home)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
+        assert!(home.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_follows_no_link_to_a_protected_directory() {
+        let (root, marker) = fake_temp_root();
+        let cache = root.path().join("app").join("computer_controller");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.path(), &cache).unwrap();
+
+        assert!(clear(&cache, &[root.path().to_path_buf()]).is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
     }
 }
 

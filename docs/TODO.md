@@ -10,7 +10,7 @@ they are **not independently re-verified against current source**, and the audit
 "Reconciliation of historical evidence" section maps several of them to existing rows below.
 Reconcile against those rows before starting new work.
 
-- [ ] **Critical · NEG-GOS-001** — Cache lookup failure can redirect Clear to the system temporary root (`crates/gosling-mcp`). Contain the fallback cleanup target; make directory ownership a precondition of Clear.
+- [x] **Critical · NEG-GOS-001** — Cache lookup failure can redirect Clear to the system temporary root (`crates/gosling-mcp`). Fixed 2026-12-26: the fallback is a private child of the temporary root, and Clear refuses any directory that is or contains the temporary root or home. See the [session log](logs/session/2026-12-26-computer-controller-cache-clear.md).
 - [ ] **High · STT-GOS-002** — Managed child failure or interruption can become success (Orchestrator).
 - [ ] **High · WFG-GOS-003** — Desktop can send an old message while its replacement is being edited (MessageQueue/ChatInput).
 - [ ] **High · DAT-GOS-004** — An ordinary external revert can block every later restore (output revisions).
