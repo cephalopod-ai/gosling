@@ -16,14 +16,14 @@ function extensionConfig(extension: FixedExtensionEntry): ExtensionConfig {
   return config as ExtensionConfig;
 }
 
-export function requiredResearchExtensionNames(mode: ResearchTeamMode): string[] {
+function requiredResearchExtensionNames(mode: ResearchTeamMode): string[] {
   return mode === 'solo' ? [] : ['summon'];
 }
 
 // Auto-selected for research when configured, never a precondition: the
 // scientific-method prompt already degrades without equation routing, so a
 // missing Math MCP must not stop a research session from starting.
-export const PREFERRED_RESEARCH_EXTENSION_NAMES = ['math_mcp'];
+const PREFERRED_RESEARCH_EXTENSION_NAMES = ['math_mcp'];
 
 export function createNextChatExtensionDraft(
   allExtensions: FixedExtensionEntry[] = []

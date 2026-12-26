@@ -16,7 +16,7 @@ export { defineMessages, useIntl } from 'react-intl';
 
 /** The set of locales that have translation catalogs. */
 // prettier-ignore
-export const SUPPORTED_LOCALES = [
+const SUPPORTED_LOCALES = [
   'en', 'es', 'fr', 'de', 'it', 'pt', 'id', 'ms', 'vi', 'hi', 'ja', 'ko', 'ru', 'tr', 'zh-CN', 'zh-TW',
 ] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];

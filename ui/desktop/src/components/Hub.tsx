@@ -110,7 +110,7 @@ function sameResearchModel(
   return left.provider === right.provider && left.model === right.model;
 }
 
-export function replaceResearchLead(
+function replaceResearchLead(
   configuration: ResearchTeamConfiguration,
   nextLead: ResearchTeamConfiguration['models'][number]
 ): ResearchTeamConfiguration {

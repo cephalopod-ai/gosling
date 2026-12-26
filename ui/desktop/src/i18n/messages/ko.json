@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "설정"
   },
-  "sheet.close": {
-    "defaultMessage": "닫기"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "취소"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "{name} 제공업체가 구성되었습니다."
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "Ollama 앱"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "사용하려면"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "을(를) 컴퓨터에 설치하고 열어야 합니다. 또는 OLLAMA_HOST 값을 입력해야 합니다."
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "모델 목록으로 돌아가기"

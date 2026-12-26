@@ -5,7 +5,6 @@ import type {
   Workspace,
   WorkspaceMutation,
   WorkspaceValidationReport,
-  WorkspaceWithValidation,
 } from '@repo-makeover/gosling-sdk';
 import { getAcpClient } from './acpConnection';
 
@@ -129,8 +128,4 @@ export function workspaceToMutation(workspace: Workspace): WorkspaceMutation {
     defaultExtensions: workspace.defaultExtensions,
     authentication: workspace.authentication,
   };
-}
-
-export function workspaceHasWarnings(item: WorkspaceWithValidation): boolean {
-  return (item.validation.issues ?? []).some((issue) => issue.severity !== undefined);
 }

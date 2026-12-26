@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "Tetapan"
   },
-  "sheet.close": {
-    "defaultMessage": "Tutup"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "Batal"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "Penyedia {name} telah dikonfigurasikan"
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "Aplikasi Ollama"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "Untuk menggunakannya, sama ada"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "mesti dipasang pada mesin anda dan dibuka, atau anda mesti memasukkan nilai untuk OLLAMA_HOST."
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "Kembali ke senarai model"

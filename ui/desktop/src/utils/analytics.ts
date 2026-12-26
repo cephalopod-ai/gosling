@@ -5,10 +5,7 @@
  * send frontend telemetry, so events are intentionally not sent.
  */
 
-function sendEvent(
-  _eventName: string,
-  _properties: Record<string, unknown> = {}
-): void {
+function sendEvent(_eventName: string, _properties: Record<string, unknown> = {}): void {
   // Frontend telemetry is disabled.
 }
 
@@ -162,7 +159,7 @@ export function trackPageView(page: string, referrer?: string): void {
   });
 }
 
-export function trackError(
+function trackError(
   errorType: string,
   options: {
     component?: string;
@@ -229,16 +226,6 @@ export function trackOnboardingCompleted(provider: string, model?: string): void
   onboardingStartTime = null;
 }
 
-export function trackOnboardingSetupFailed(
-  provider: 'local',
-  errorMessage?: string
-): void {
-  trackEvent({
-    name: 'onboarding_setup_failed',
-    properties: { provider, error_message: errorMessage },
-  });
-}
-
 export function trackModelChanged(provider: string, model: string): void {
   trackEvent({
     name: 'model_changed',
@@ -269,7 +256,7 @@ export function getErrorType(error: unknown): string {
   return String(error).slice(0, 200);
 }
 
-export function getStackSummary(error: unknown): string | undefined {
+function getStackSummary(error: unknown): string | undefined {
   if (!(error instanceof Error) || !error.stack) {
     return undefined;
   }
@@ -389,13 +376,6 @@ export function trackVoiceDictation(
   trackEvent({
     name: 'input_voice_dictation',
     properties: { action, duration_seconds: durationSeconds, error_type: errorType },
-  });
-}
-
-export function trackModeChanged(fromMode: string, toMode: string): void {
-  trackEvent({
-    name: 'input_mode_changed',
-    properties: { from_mode: fromMode, to_mode: toMode },
   });
 }
 

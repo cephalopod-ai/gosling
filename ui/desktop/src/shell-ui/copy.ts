@@ -1,5 +1,4 @@
 import type { ShellLifecycleStateName } from '../shell/lifecycle';
-import type { ShellSettingsRecovery } from '../shell/localSettings';
 import type { ShellCredentialSnapshot } from '../shell/credentialController';
 import type { ShellDirectorySnapshot } from '../shell/directoryController';
 
@@ -107,19 +106,6 @@ export function credentialCopy(credentials: ShellCredentialSnapshot, name: strin
     heading: 'Choose an account',
     detail: 'These are the accounts this shell is allowed to use. Secrets stay in Gosling.',
   };
-}
-
-export function settingsRecoveryCopy(recovery: ShellSettingsRecovery, name: string): string | null {
-  switch (recovery.status) {
-    case 'unsupported_schema':
-      return `These settings were written by a newer version of ${name}, so changes won't be saved. This folder won't be remembered until settings are reset.`;
-    case 'malformed':
-      return `${name}'s local settings can't be read, so changes won't be saved. This folder won't be remembered until settings are reset.`;
-    case 'unreadable':
-      return `${name} doesn't have permission to read its own settings, so changes won't be saved. This folder won't be remembered until settings are reset.`;
-    default:
-      return null;
-  }
 }
 
 export const COPY = {

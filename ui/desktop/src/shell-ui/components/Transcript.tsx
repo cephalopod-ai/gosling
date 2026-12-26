@@ -8,7 +8,7 @@ const OUTCOME_LABELS = {
   failed: 'Task failed',
 } as const;
 
-export const UsageMeter = ({ used, size }: { used: number; size: number }) => {
+const UsageMeter = ({ used, size }: { used: number; size: number }) => {
   const percent = size > 0 ? Math.min(100, Math.round((used / size) * 100)) : 0;
   return (
     <div className="gsh-usage">
@@ -24,7 +24,7 @@ export const UsageMeter = ({ used, size }: { used: number; size: number }) => {
   );
 };
 
-export const TranscriptGapNotice = ({
+const TranscriptGapNotice = ({
   transcript,
   onRepair,
   canRepair,

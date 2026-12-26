@@ -65,7 +65,7 @@ function sameModels(left: ResearchModelSelection[], right: ResearchModelSelectio
   );
 }
 
-export function fillResearchModelSeats(
+function fillResearchModelSeats(
   mode: ResearchTeamMode,
   selected: ResearchModelSelection[],
   options: ResearchModelOption[],

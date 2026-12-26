@@ -329,7 +329,7 @@ export interface LocalServeUrls {
 /// Subprotocol prefix carrying the shared secret on the ACP WebSocket upgrade.
 /// Must match `ACP_TOKEN_SUBPROTOCOL_PREFIX` in
 /// `crates/gosling/src/acp/transport/auth.rs`.
-export const ACP_TOKEN_SUBPROTOCOL_PREFIX = 'gosling.token.';
+const ACP_TOKEN_SUBPROTOCOL_PREFIX = 'gosling.token.';
 
 export const acpTokenSubprotocol = (token: string): string =>
   `${ACP_TOKEN_SUBPROTOCOL_PREFIX}${token}`;

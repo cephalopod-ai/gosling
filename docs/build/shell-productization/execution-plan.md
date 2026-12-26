@@ -88,7 +88,7 @@ The implementation begins from these existing surfaces and must extend rather th
 - `crates/gosling-cli/tests/shell_runtime_e2e_test.rs`: spawned authenticated runtime, isolation, restart, skill/extension/tool/policy coverage.
 - `ui/desktop/src/goslingServe.ts`: managed child process, TLS/readiness, startup diagnostics, packaged binary lookup, and cleanup.
 - `ui/desktop/src/shellHost.ts`: `createMinimalShellHost` and secure baseline `BrowserWindow` options.
-- `ui/desktop/src/components/shell/{ShellFrame,ShellStatus}.tsx`: initial common presentation primitives.
+- `ui/desktop/src/components/shell/{ShellFrame,ShellStatus}.tsx`: initial common presentation primitives. Removed unused on 2026-12-26; shared components live in `ui/desktop/src/shell-ui/components`.
 - `ui/desktop/forge.config.ts`: current environment-based product/executable/protocol/package identity composition.
 - `scripts/with-rusty-v8-cache.sh`: verified V8 archive acquisition/cache wrapper with target/profile detection, trusted checksums, locking, and archive validation.
 

@@ -138,14 +138,6 @@ export function getAcpClientSync(): GoslingClient | null {
   return resolvedClient?.client ?? null;
 }
 
-export async function getAcpInitializeResponse(): Promise<InitializeResponse> {
-  return (await getInitializedAcpClient()).initializeResponse;
-}
-
-export function isAcpClientReady(): boolean {
-  return resolvedClient !== null;
-}
-
 export function getAcpConnectionGeneration(): number | null {
   return resolvedClient?.generation ?? null;
 }

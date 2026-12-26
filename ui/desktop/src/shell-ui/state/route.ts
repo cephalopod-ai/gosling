@@ -89,10 +89,3 @@ export function canHandOff(state: ShellUiState): boolean {
     (snapshot.session?.sessionId ?? '').length > 0
   );
 }
-
-export function lifecycleAllows(
-  state: ShellUiState,
-  action: 'retry' | 'stop' | 'diagnostics' | 'handoff'
-): boolean {
-  return state.snapshot?.allowedActions.includes(action) ?? false;
-}

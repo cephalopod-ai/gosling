@@ -48,7 +48,7 @@ interface GoslingSessionInfoMeta {
 
 export type AcpResumeIntegrity = 'clean' | 'uncertain' | 'unknown';
 
-export const COMPACTED_SESSION_TAIL_LIMIT = 50;
+const COMPACTED_SESSION_TAIL_LIMIT = 50;
 const ARTIFACT_PAGE_LIMIT = 200;
 
 /// Ceiling on artifacts accumulated in the renderer for one session. The loop
@@ -152,7 +152,7 @@ function isHistoryLoadMeta(value: unknown): value is HistoryLoadMeta {
   return typeof value === 'object' && value !== null;
 }
 
-export function parseLoadMeta(response: LoadSessionResponse): LoadSessionMeta {
+function parseLoadMeta(response: LoadSessionResponse): LoadSessionMeta {
   return parseSessionResponseMeta(response._meta);
 }
 
@@ -392,20 +392,6 @@ export interface SessionMessageSearchMatch {
   beforeCursor?: string | null;
 }
 
-export async function acpSearchSessionMessages(
-  sessionId: string,
-  query: string,
-  limit = 20
-): Promise<SessionMessageSearchMatch[]> {
-  const client = await getAcpClient();
-  const response = await client.gosling.sessionMessagesSearch_unstable({
-    sessionId,
-    query,
-    limit,
-  });
-  return response.matches;
-}
-
 export interface AcpNewSessionResult {
   sessionId: string;
   sessionInfo: SessionInfo;
@@ -468,11 +454,6 @@ export async function acpNewSession(
 export async function acpDeleteSession(sessionId: string): Promise<void> {
   const client = await getAcpClient();
   await client.gosling.sessionDelete({ sessionId });
-}
-
-export async function acpCloseSession(sessionId: string): Promise<void> {
-  const client = await getAcpClient();
-  await client.unstable_closeSession({ sessionId });
 }
 
 export async function acpRenameSession(sessionId: string, title: string): Promise<void> {

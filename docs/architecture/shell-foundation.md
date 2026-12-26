@@ -69,9 +69,9 @@ foundation does not silently widen a domain session.
 
 `createMinimalShellHost` reuses the authenticated `gosling serve` lifecycle
 without copying the general Desktop main process. It returns secure baseline
-`BrowserWindow` options and the managed backend lifecycle. `ShellFrame` and
-`ShellStatus` are the initial shared presentation primitives. No domain shell
-or domain-specific workflow is created by this foundation.
+`BrowserWindow` options and the managed backend lifecycle. Shared presentation
+components live in `ui/desktop/src/shell-ui/components`. No domain shell or
+domain-specific workflow is created by this foundation.
 
 A spawned-process regression test exercises authenticated ACP initialization,
 provisioning read/validation, session creation, extension and skill filtering,

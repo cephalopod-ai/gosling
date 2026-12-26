@@ -4,10 +4,10 @@ import { COPY } from '../copy';
 import { ShellButton } from './primitives';
 
 /** Matches `MAX_PROMPT_BYTES` in `src/shell/sessionController.ts`. */
-export const MAX_PROMPT_BYTES = 64 * 1024;
+const MAX_PROMPT_BYTES = 64 * 1024;
 const COUNTER_THRESHOLD = Math.floor(MAX_PROMPT_BYTES * 0.8);
 
-export function promptByteLength(text: string): number {
+function promptByteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 

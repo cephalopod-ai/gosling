@@ -24,7 +24,7 @@ export type BackendStatus = { ready: true } | { ready: false; detail: string };
 const UNREACHABLE_DETAIL =
   'The backend did not respond. Check that it is running and that the URL and port are correct.';
 
-export const isFatalError = (line: string): boolean => {
+const isFatalError = (line: string): boolean => {
   const fatalPatterns = [/panicked at/, /RUST_BACKTRACE/, /fatal error/i];
   return fatalPatterns.some((pattern) => pattern.test(line));
 };

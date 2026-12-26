@@ -30,7 +30,7 @@ const ARTIFACT_PRODUCT_TYPES = new Set([
   'video',
 ]);
 
-export function resolveRendererPath(filePath: string): string {
+function resolveRendererPath(filePath: string): string {
   return path.resolve(expandTilde(filePath));
 }
 

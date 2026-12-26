@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "设置"
   },
-  "sheet.close": {
-    "defaultMessage": "关闭"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "取消"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "{name} 提供商已配置"
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "Ollama 应用"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "要使用，必须"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "在你的机器上已安装并打开，或者你必须为 OLLAMA_HOST 设置一个值。"
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "返回模型列表"

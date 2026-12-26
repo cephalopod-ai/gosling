@@ -9,10 +9,10 @@ export const SHELL_SETTINGS_SCHEMA_VERSION = 1;
 
 export type ShellTheme = 'system' | 'light' | 'dark';
 
-export const SHELL_THEME_VALUES: readonly ShellTheme[] = ['system', 'light', 'dark'];
+const SHELL_THEME_VALUES: readonly ShellTheme[] = ['system', 'light', 'dark'];
 
-export const MIN_SHELL_TEXT_SCALE = 0.8;
-export const MAX_SHELL_TEXT_SCALE = 2;
+const MIN_SHELL_TEXT_SCALE = 0.8;
+const MAX_SHELL_TEXT_SCALE = 2;
 
 export function isValidShellTheme(value: unknown): value is ShellTheme {
   return typeof value === 'string' && (SHELL_THEME_VALUES as readonly string[]).includes(value);

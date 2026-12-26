@@ -52,15 +52,3 @@ export function getCachedTools(
   evictOldestEntries();
   return promise;
 }
-
-export function clearToolsCache(sessionId?: string): void {
-  if (!sessionId) {
-    cache.clear();
-    return;
-  }
-  for (const key of cache.keys()) {
-    if (key.startsWith(`${sessionId}:`)) {
-      cache.delete(key);
-    }
-  }
-}

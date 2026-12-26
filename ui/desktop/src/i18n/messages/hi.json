@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "Settings"
   },
-  "sheet.close": {
-    "defaultMessage": "बंद करें"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "रद्द करें"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "{name} प्रदाता कॉन्फ़िगर किया गया है"
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "Ollama ऐप"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "उपयोग करने के लिए, या तो"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "आपकी मशीन पर स्थापित और खुला होना चाहिए, या आपको OLLAMA_HOST के लिए एक मान दर्ज करना होगा।"
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "मॉडल सूची पर वापस जाएँ"

@@ -96,17 +96,3 @@ export function identifyCollapsibleToolActivityGroups(messages: Message[]): numb
   finishGroup();
   return groups;
 }
-
-export function shouldHideTimestamp(messageIndex: number, chains: number[][]): boolean {
-  for (const chain of chains) {
-    if (chain.includes(messageIndex)) {
-      // Hide timestamp for all but the last message in the chain
-      return chain[chain.length - 1] !== messageIndex;
-    }
-  }
-  return false;
-}
-
-export function isInChain(messageIndex: number, chains: number[][]): boolean {
-  return chains.some((chain) => chain.includes(messageIndex));
-}

@@ -5,14 +5,7 @@ const MAX_SETTINGS_BYTES = 16 * 1024;
 const MAX_PATH_LENGTH = 4096;
 const MAX_REFERENCE_LENGTH = 128;
 
-export {
-  SHELL_SETTINGS_SCHEMA_VERSION,
-  SHELL_THEME_VALUES,
-  MIN_SHELL_TEXT_SCALE,
-  MAX_SHELL_TEXT_SCALE,
-  isValidShellTheme,
-  isValidShellTextScale,
-} from './settingsSchema';
+export { isValidShellTheme, isValidShellTextScale } from './settingsSchema';
 export type { ShellTheme } from './settingsSchema';
 
 import {

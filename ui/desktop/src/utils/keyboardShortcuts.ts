@@ -23,8 +23,8 @@ export function getChatSubmitShortcutText(): string {
 }
 
 /// Enter writes a newline, so a quick run of them is the second way to send.
-export const CHAT_SUBMIT_ENTER_RUN = 3;
-export const CHAT_SUBMIT_ENTER_WINDOW_MS = 1000;
+const CHAT_SUBMIT_ENTER_RUN = 3;
+const CHAT_SUBMIT_ENTER_WINDOW_MS = 1000;
 
 /// `startedAt` anchors the window to the first Enter of the run, so "three within
 /// a second" means exactly that rather than three gaps of up to a second each.

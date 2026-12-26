@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "Ayarlar"
   },
-  "sheet.close": {
-    "defaultMessage": "Kapat"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "İptal"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "{name} sağlayıcısı yapılandırıldı"
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "Ollama uygulaması"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "Kullanmak için ya"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "makinenizde kurulu ve açık olmalı veya OLLAMA_HOST için bir değer girmelisiniz."
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "Model listesine geri dön"

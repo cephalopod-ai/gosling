@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 export const RESEARCH_LIBRARY_FOLDER_NAME = 'Gosling Research Library';
-export const RESEARCH_LIBRARY_FILE_LIMIT = 500;
+const RESEARCH_LIBRARY_FILE_LIMIT = 500;
 const RESEARCH_LIBRARY_MAX_DEPTH = 6;
 const RESEARCH_LIBRARY_IMPORT_NAME_ATTEMPTS = 100;
 

@@ -21,7 +21,7 @@ interface ApproveAndImplementResult {
 const refreshBySessionId = new Map<string, RefreshState>();
 const approvalImplementationByRevision = new Map<string, Promise<ApproveAndImplementResult>>();
 
-export async function acpGetSessionPlan(sessionId: string): Promise<SessionPlanResponse_unstable> {
+async function acpGetSessionPlan(sessionId: string): Promise<SessionPlanResponse_unstable> {
   const client = await getAcpClient();
   return client.gosling.sessionPlanGet_unstable({ sessionId });
 }

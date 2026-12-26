@@ -6,7 +6,7 @@ import { writeFileAtomic } from './atomicFile';
 import path from 'node:path';
 import type { ArtifactSaveRequest, ArtifactSaveResponse } from '../types/artifactRouter';
 
-export const MAX_ARTIFACT_CONTENT_LENGTH = 256 * 1024 * 1024;
+const MAX_ARTIFACT_CONTENT_LENGTH = 256 * 1024 * 1024;
 
 interface ArtifactSaveDependencies {
   maxContentLength?: number;

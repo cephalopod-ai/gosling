@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "Impostazioni"
   },
-  "sheet.close": {
-    "defaultMessage": "Chiudi"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "Annulla"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "Il provider {name} è configurato"
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "App Ollama"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "Per usarlo, l'"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "deve essere installata sul tuo computer e aperta, oppure devi inserire un valore per OLLAMA_HOST."
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "Torna all'elenco dei modelli"

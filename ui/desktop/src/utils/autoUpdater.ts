@@ -66,10 +66,6 @@ export function setAutoDownloadDisabled(disabled: boolean) {
   log.info(`Auto-download ${disabled ? 'disabled' : 'enabled'}`);
 }
 
-export function getAutoDownloadDisabled(): boolean {
-  return autoDownloadDisabled;
-}
-
 // Register IPC handlers (only once)
 export function registerUpdateIpcHandlers(targetIpcMain: Pick<IpcMain, 'handle'> = ipcMain) {
   if (ipcUpdateHandlersRegistered) {
@@ -812,7 +808,7 @@ function openUpdateSettings() {
 }
 
 // Export function to update tray menu
-export function updateTrayMenu(hasUpdate: boolean) {
+function updateTrayMenu(hasUpdate: boolean) {
   if (!trayRef) return;
 
   const menuItems: MenuItemConstructorOptions[] = [];
@@ -843,8 +839,4 @@ export function setTrayRef(next: TrayRef | null) {
   trayRef = next;
   // Update icon based on current update status
   updateTrayIcon(updateAvailable);
-}
-
-export function getUpdateAvailable(): boolean {
-  return updateAvailable;
 }

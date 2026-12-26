@@ -3,7 +3,7 @@ import type { ShellRuntimeSnapshot } from '../../shell/runtimeSnapshot';
 import { COPY, lifecycleCopy } from '../copy';
 import { ShellButton, ShellButtonRow, ShellCentered } from './primitives';
 
-export const ProvisioningIssueList = ({
+const ProvisioningIssueList = ({
   issues,
 }: {
   issues: ShellRuntimeSnapshot['provisioningIssues'];

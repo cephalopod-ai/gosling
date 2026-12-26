@@ -52,7 +52,7 @@ let providerDetailsInFlight: ReturnType<typeof fetchProviderDetails> | undefined
 let providerDetailsGeneration = 0;
 let providerDetailsMutationDepth = 0;
 
-export function invalidateProviderDetailsCache(): void {
+function invalidateProviderDetailsCache(): void {
   providerDetailsGeneration += 1;
   providerDetailsCache = undefined;
   providerDetailsInFlight = undefined;

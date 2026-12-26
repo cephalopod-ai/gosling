@@ -2297,9 +2297,6 @@
   "settingsView.title": {
     "defaultMessage": "Настройки"
   },
-  "sheet.close": {
-    "defaultMessage": "Закрыть"
-  },
   "shortcutRecorder.cancel": {
     "defaultMessage": "Отмена"
   },
@@ -2356,15 +2353,6 @@
   },
   "stringUtils.configuredProvider": {
     "defaultMessage": "Провайдер {name} настроен"
-  },
-  "stringUtils.ollamaApp": {
-    "defaultMessage": "Приложение Ollama"
-  },
-  "stringUtils.ollamaNotConfiguredPrefix": {
-    "defaultMessage": "Для использования либо"
-  },
-  "stringUtils.ollamaNotConfiguredSuffix": {
-    "defaultMessage": "должно быть установлено на вашем компьютере и открыто, либо нужно ввести значение для OLLAMA_HOST."
   },
   "switchModelModal.backToModelList": {
     "defaultMessage": "Назад к списку моделей"
