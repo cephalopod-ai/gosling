@@ -16,7 +16,7 @@ Reconcile against those rows before starting new work.
 - [ ] **High · DAT-GOS-004** — An ordinary external revert can block every later restore (output revisions).
 - [ ] **High · DAT-GOS-005** — Spreadsheet export changes identifiers into numbers (document writer).
 - [ ] **High · DAT-GOS-006** — A failed Office overwrite can destroy the previous document.
-- [ ] **High · CON-GOS-007** — Separate controller instances can overwrite each other's cached output.
+- [x] **High · CON-GOS-007** — Separate controller instances can overwrite each other's cached output. Fixed 2026-12-26: cache files get random names and are created exclusively, and screenshots get their own new folders. See the [session log](logs/session/2026-12-26-computer-controller-cache-clear.md#cache-file-names-con-gos-007).
 - [ ] **High · CON-GOS-008** — Linux multi-command automation shares one script file.
 - [ ] **High · DAT-GOS-009** — Acknowledged steering has no durable receipt across a crash.
 - [ ] **Medium · STT-GOS-010** — A managed child can ask a question nobody can answer.

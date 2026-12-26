@@ -466,10 +466,6 @@ pub struct ComputerControllerServer {
     system_automation: Arc<PlatformAutomation>,
     #[cfg(target_os = "macos")]
     peekaboo_installed: Arc<AtomicBool>,
-    // Disambiguates cache filenames for calls that land within the same
-    // second-granularity timestamp, so a second write never silently
-    // overwrites the first (see get_cache_path).
-    cache_call_counter: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for ComputerControllerServer {
@@ -700,40 +696,22 @@ impl ComputerControllerServer {
             system_automation,
             #[cfg(target_os = "macos")]
             peekaboo_installed: Arc::new(AtomicBool::new(crate::peekaboo::is_peekaboo_installed())),
-            cache_call_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
-    // Helper function to generate a cache file path. Includes a monotonic
-    // counter so two calls within the same wall-clock second never collide
-    // and silently overwrite each other's cached output.
-    fn get_cache_path(&self, prefix: &str, extension: &str) -> PathBuf {
-        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        let call_id = self
-            .cache_call_counter
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.cache_dir.join(format!(
-            "{}_{}_{}.{}",
-            prefix, timestamp, call_id, extension
-        ))
-    }
-
-    // Helper function to save content to cache
     async fn save_to_cache(
         &self,
         content: &[u8],
         prefix: &str,
         extension: &str,
     ) -> Result<PathBuf, ErrorData> {
-        let cache_path = self.get_cache_path(prefix, extension);
-        fs::write(&cache_path, content).map_err(|e| {
+        create_cache_file(&self.cache_dir, prefix, extension, content).map_err(|e| {
             ErrorData::new(
                 ErrorCode::INTERNAL_ERROR,
                 format!("Failed to write to cache: {}", e),
                 None,
             )
-        })?;
-        Ok(cache_path)
+        })
     }
 
     // Helper function to register a file as a resource
@@ -1137,7 +1115,15 @@ impl ComputerControllerServer {
         let is_see = args[0] == "see";
         let is_image = args[0] == "image";
         let screenshot_path = if is_see || is_image {
-            Some(self.get_cache_path(&args[0], "png"))
+            Some(
+                create_capture_path(&self.cache_dir, &args[0], "png").map_err(|e| {
+                    ErrorData::new(
+                        ErrorCode::INTERNAL_ERROR,
+                        format!("Failed to prepare a screenshot path: {}", e),
+                        None,
+                    )
+                })?,
+            )
         } else {
             None
         };
@@ -1186,17 +1172,18 @@ impl ComputerControllerServer {
         }
 
         if params.capture_screenshot && screenshot_path.is_none() {
-            let cap_path = self.get_cache_path("peekaboo_capture", "png");
-            let cap_path_str = cap_path.to_string_lossy().to_string();
-            if self
-                .run_peekaboo_cmd(&["image", "--mode", "frontmost", "--path", &cap_path_str])
-                .await
-                .is_ok()
-                && cap_path.exists()
-            {
-                if let Ok(bytes) = fs::read(&cap_path) {
-                    let data = base64::prelude::BASE64_STANDARD.encode(&bytes);
-                    contents.push(Content::image(data, "image/png").with_priority(0.0));
+            if let Ok(cap_path) = create_capture_path(&self.cache_dir, "peekaboo_capture", "png") {
+                let cap_path_str = cap_path.to_string_lossy().to_string();
+                if self
+                    .run_peekaboo_cmd(&["image", "--mode", "frontmost", "--path", &cap_path_str])
+                    .await
+                    .is_ok()
+                    && cap_path.exists()
+                {
+                    if let Ok(bytes) = fs::read(&cap_path) {
+                        let data = base64::prelude::BASE64_STANDARD.encode(&bytes);
+                        contents.push(Content::image(data, "image/png").with_priority(0.0));
+                    }
                 }
             }
         }
@@ -1640,6 +1627,43 @@ impl ComputerControllerServer {
     }
 }
 
+/// Several servers can share one cache directory, so names carry a random part
+/// and are created exclusively; `tempfile` retries if a name is already taken.
+fn create_cache_file(
+    cache_dir: &Path,
+    prefix: &str,
+    extension: &str,
+    content: &[u8],
+) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+
+    let stem = format!("{prefix}_{}_", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let mut file = tempfile::Builder::new()
+        .prefix(&stem)
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(cache_dir)?;
+    file.write_all(content)?;
+    let (_, path) = file.keep().map_err(|e| e.error)?;
+    Ok(path)
+}
+
+/// A path for a file another program writes, such as a screenshot. It sits
+/// in a new directory of its own, so neither that file nor anything the program
+/// writes beside it can replace another capture.
+#[cfg(target_os = "macos")]
+fn create_capture_path(
+    cache_dir: &Path,
+    prefix: &str,
+    extension: &str,
+) -> std::io::Result<PathBuf> {
+    let stem = format!("{prefix}_{}_", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let dir = tempfile::Builder::new()
+        .prefix(&stem)
+        .tempdir_in(cache_dir)?
+        .keep();
+    Ok(dir.join(format!("{prefix}.{extension}")))
+}
+
 /// The cache always gets a directory of its own. When the platform cache
 /// location is unknown, a private directory is made under `temp_root` rather
 /// than using the root itself, because `clear` removes everything in the cache.
@@ -2068,17 +2092,53 @@ mod ssrf_tests {
 
 #[cfg(test)]
 mod cache_path_tests {
-    use super::ComputerControllerServer;
+    use super::create_cache_file;
+    use std::fs;
+    use std::path::PathBuf;
 
+    // Every call stands for a separate server: names no longer depend on
+    // per-server state, only on the shared directory.
     #[test]
-    fn get_cache_path_does_not_collide_within_the_same_second() {
-        let server = ComputerControllerServer::new();
-        let first = server.get_cache_path("web", "html");
-        let second = server.get_cache_path("web", "html");
-        assert_ne!(
-            first, second,
-            "two calls in the same wall-clock second must not produce the same cache path"
-        );
+    fn servers_sharing_a_cache_never_overwrite_each_other() {
+        let cache = tempfile::tempdir().unwrap();
+        let payloads: Vec<String> = (0..16).map(|i| format!("payload {i}")).collect();
+        let paths: Vec<PathBuf> = std::thread::scope(|scope| {
+            let writers: Vec<_> = payloads
+                .iter()
+                .map(|payload| {
+                    scope.spawn(|| {
+                        create_cache_file(cache.path(), "web", "html", payload.as_bytes()).unwrap()
+                    })
+                })
+                .collect();
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+
+        for (path, payload) in paths.iter().zip(&payloads) {
+            assert_eq!(path.parent(), Some(cache.path()));
+            assert_eq!(fs::read_to_string(path).unwrap(), *payload);
+        }
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), payloads.len());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn each_capture_gets_its_own_empty_directory() {
+        use super::create_capture_path;
+
+        let cache = tempfile::tempdir().unwrap();
+        let first = create_capture_path(cache.path(), "see", "png").unwrap();
+        let second = create_capture_path(cache.path(), "see", "png").unwrap();
+
+        assert_ne!(first.parent(), second.parent());
+        for path in [&first, &second] {
+            let dir = path.parent().unwrap();
+            assert_eq!(dir.parent(), Some(cache.path()));
+            assert!(fs::read_dir(dir).unwrap().next().is_none());
+        }
+        fs::write(&first, "first").unwrap();
+        fs::write(&second, "second").unwrap();
+        assert_eq!(fs::read_to_string(&first).unwrap(), "first");
     }
 }
 
