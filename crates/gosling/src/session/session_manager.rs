@@ -520,11 +520,6 @@ impl<'a> SessionUpdateBuilder<'a> {
         self
     }
 
-    pub fn clear_model_config(mut self) -> Self {
-        self.model_config = Some(None);
-        self
-    }
-
     pub fn gosling_mode(mut self, mode: GoslingMode) -> Self {
         self.gosling_mode = Some(mode);
         self
@@ -1690,12 +1685,7 @@ impl SessionManager {
             .await
     }
 
-    pub async fn update_message_metadata<F>(
-        &self,
-        id: &str,
-        message_id: &str,
-        f: F,
-    ) -> Result<()>
+    pub async fn update_message_metadata<F>(&self, id: &str, message_id: &str, f: F) -> Result<()>
     where
         F: FnOnce(
             crate::conversation::message::MessageMetadata,

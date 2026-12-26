@@ -28,7 +28,6 @@ pub const PLAN_HISTORY_MAX_EVENT_DETAIL_BYTES: usize = 64 * 1024;
 /// and provenance fields are excluded; collection counts separately bound
 /// their fixed JSON/row overhead.
 pub const PLAN_HISTORY_MAX_AGGREGATE_BYTES: usize = 8 * 1024 * 1024;
-pub const PLAN_CONTENT_HASH_VERSION: &str = "sha256";
 // Schema 35 and the v1 source/scope hashes are still unshipped. The accepted
 // canonical contract therefore corrects their missing collection counts in
 // place instead of preserving an unpublished encoding under a misleading v1
@@ -203,16 +202,6 @@ pub struct PlanExpectation {
 }
 
 impl PlanExpectation {
-    pub fn for_plan(plan: &SessionPlan) -> Self {
-        Self {
-            generation: plan.generation,
-            revision_id: None,
-            revision_sha256: None,
-            source_hash: plan.source_hash.clone(),
-            scope_hash: plan.scope_hash.clone(),
-        }
-    }
-
     pub fn for_snapshot(snapshot: &PlanSnapshot) -> Self {
         let revision = snapshot.active_revision.as_ref();
         Self {
@@ -458,37 +447,6 @@ impl PlanService {
                 planner_model,
                 expected_generation,
                 None,
-            )
-            .await?;
-        self.session_manager
-            .storage()
-            .publish_plan_update(&snapshot);
-        Ok(snapshot)
-    }
-
-    pub async fn start_new(
-        &self,
-        session_id: &str,
-        provider: &dyn Provider,
-        planner_model: Option<String>,
-        expected_generation: Option<u64>,
-        replace_open: OpenPlanDisposition,
-    ) -> PlanResult<PlanSnapshot> {
-        if provider.executes_tools_outside_gosling() {
-            return Err(PlanError::ProviderUnsupported(
-                "the selected provider executes tools outside gosling and cannot provide host-enforced planning"
-                    .to_string(),
-            ));
-        }
-        let snapshot = self
-            .session_manager
-            .storage()
-            .start_or_resume_plan(
-                session_id,
-                Some(provider.get_name().to_string()),
-                planner_model,
-                expected_generation,
-                Some(replace_open),
             )
             .await?;
         self.session_manager

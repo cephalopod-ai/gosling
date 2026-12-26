@@ -37,8 +37,6 @@ use tokio::sync::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub type BoxError = Box<dyn std::error::Error + Sync + Send>;
-
 pub type Error = rmcp::ServiceError;
 
 const MCP_APPS_UI_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";

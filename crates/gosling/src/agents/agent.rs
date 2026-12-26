@@ -378,21 +378,8 @@ impl AgentConfig {
         }
     }
 
-    pub fn with_mcp_host_info(mut self, mcp_host_info: Option<GoslingMcpHostInfo>) -> Self {
-        self.mcp_host_info = mcp_host_info;
-        self
-    }
-
     pub fn with_code_execution_runtime(mut self, runtime: CodeExecutionRuntime) -> Self {
         self.code_execution_runtime = runtime;
-        self
-    }
-
-    pub fn with_session_name_update_tx(
-        mut self,
-        tx: Option<mpsc::UnboundedSender<SessionNameUpdate>>,
-    ) -> Self {
-        self.session_name_update_tx = tx;
         self
     }
 

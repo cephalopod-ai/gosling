@@ -38,11 +38,6 @@ impl ProviderUsage {
         }
     }
 
-    pub fn with_stats(mut self, stats: ProviderStats) -> Self {
-        self.stats = Some(stats);
-        self
-    }
-
     /// Combine this ProviderUsage with another, adding their token counts
     /// Uses the model from this ProviderUsage
     pub fn combine_with(&self, other: &ProviderUsage) -> ProviderUsage {

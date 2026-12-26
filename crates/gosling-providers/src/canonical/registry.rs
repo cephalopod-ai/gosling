@@ -80,25 +80,6 @@ impl CanonicalModelRegistry {
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
-        let content = std::fs::read_to_string(path.as_ref())
-            .context("Failed to read canonical models file")?;
-
-        let models: Vec<CanonicalModel> =
-            serde_json::from_str(&content).context("Failed to parse canonical models JSON")?;
-
-        let mut registry = Self::new();
-        for model in models {
-            if let Some((provider, model_name)) = model.id.split_once('/') {
-                let provider = provider.to_string();
-                let model_name = model_name.to_string();
-                registry.register(&provider, &model_name, model);
-            }
-        }
-
-        Ok(registry)
-    }
-
     pub fn to_file(&self, path: impl AsRef<Path>) -> Result<()> {
         let mut models: Vec<&CanonicalModel> = self.models.values().collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));

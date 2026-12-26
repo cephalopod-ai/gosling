@@ -733,11 +733,6 @@ impl ToolInfo {
             input_schema: None,
         }
     }
-
-    pub fn with_input_schema(mut self, schema: serde_json::Value) -> Self {
-        self.input_schema = Some(schema);
-        self
-    }
 }
 
 #[cfg(test)]

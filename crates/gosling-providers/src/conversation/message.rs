@@ -1044,41 +1044,6 @@ impl Message {
             .collect()
     }
 
-    /// Retrieves all tool `id` from ToolRequest messages
-    pub fn get_tool_request_ids(&self) -> HashSet<&str> {
-        self.content
-            .iter()
-            .filter_map(|content| {
-                if let MessageContent::ToolRequest(req) = content {
-                    Some(req.id.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    /// Retrieves all tool `id` from ToolResponse messages
-    pub fn get_tool_response_ids(&self) -> HashSet<&str> {
-        self.content
-            .iter()
-            .filter_map(|content| {
-                if let MessageContent::ToolResponse(res) = content {
-                    Some(res.id.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    /// Check if the message has only TextContent
-    pub fn has_only_text_content(&self) -> bool {
-        self.content
-            .iter()
-            .all(|c| matches!(c, MessageContent::Text(_)))
-    }
-
     pub fn with_system_notification<S: Into<String>>(
         self,
         notification_type: SystemNotificationType,
