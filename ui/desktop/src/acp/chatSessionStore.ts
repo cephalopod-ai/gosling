@@ -1058,18 +1058,20 @@ function confirmedLocalSteerTextByMessageId(entry: StoreEntry): Map<string, stri
   return textByMessageId;
 }
 
+// Fields the store only ever replaces are shared by reference: a fresh copy per
+// streamed chunk would defeat every memo keyed on them.
 function snapshotFromEntry(entry: StoreEntry): AcpChatSessionSnapshot {
   return {
     session: entry.session,
     connectionGeneration: entry.connectionGeneration,
     messages: entry.messages,
-    artifacts: [...entry.artifacts],
+    artifacts: entry.artifacts,
     historyCursor: entry.historyCursor,
     historyHasMore: entry.historyHasMore,
     historyLoading: entry.historyLoading,
     historyTotalCount: entry.historyTotalCount,
-    tokenState: { ...entry.tokenState },
-    notifications: [...entry.notifications],
+    tokenState: entry.tokenState,
+    notifications: entry.notifications,
     chatState: entry.chatState,
     sessionLoadError: entry.sessionLoadError,
     promptError: entry.promptError,
@@ -1082,29 +1084,7 @@ function snapshotFromEntry(entry: StoreEntry): AcpChatSessionSnapshot {
     backgroundTasks: entry.backgroundTasks,
     pendingCancelPromptAttemptId: entry.pendingCancelPromptAttemptId,
     pendingLocalSteerMessageIds: new Set(entry.pendingLocalSteerMessageIds),
-    plan: {
-      ...entry.plan,
-      snapshot: entry.plan.snapshot ? clonePlanSnapshot(entry.plan.snapshot) : null,
-      permittedCapabilities: [...entry.plan.permittedCapabilities],
-      latestUpdate: entry.plan.latestUpdate
-        ? {
-            ...entry.plan.latestUpdate,
-            activeRevision: entry.plan.latestUpdate.activeRevision
-              ? { ...entry.plan.latestUpdate.activeRevision }
-              : entry.plan.latestUpdate.activeRevision,
-          }
-        : null,
-      feedbackDraft: { ...entry.plan.feedbackDraft },
-    },
-  };
-}
-
-function clonePlanSnapshot(snapshot: PlanSnapshotDto): PlanSnapshotDto {
-  return {
-    plan: { ...snapshot.plan },
-    activeRevision: snapshot.activeRevision ? { ...snapshot.activeRevision } : null,
-    feedback: snapshot.feedback?.map((feedback) => ({ ...feedback })) ?? [],
-    recentEvents: snapshot.recentEvents?.map((event) => ({ ...event })) ?? [],
+    plan: entry.plan,
   };
 }
 

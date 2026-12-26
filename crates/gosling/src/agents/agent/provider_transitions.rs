@@ -512,31 +512,6 @@ impl Agent {
         .map(|_| ())
     }
 
-    pub async fn update_thinking_effort(
-        &self,
-        session_id: &str,
-        effort: ThinkingEffort,
-    ) -> Result<()> {
-        let current_provider = self.provider().await?;
-        let provider_name = current_provider.get_name().to_string();
-        let model_config = self
-            .model_config_for_session(session_id)
-            .await?
-            .with_thinking_effort(effort);
-
-        self.transition_provider(
-            session_id,
-            &provider_name,
-            model_config,
-            gosling_sdk_types::session_handoff::SessionHandoffTriggerDto::ThinkingEffortChangeRequiresRecreation,
-            None,
-            None,
-            false,
-        )
-        .await
-        .map(|_| ())
-    }
-
     /// Restore the provider from session data or fall back to global config
     /// This is used when resuming a session to restore the provider state
     /// Returns true if the session's provider was replaced with a fallback.

@@ -954,6 +954,7 @@ impl Config {
         self.save_values_locked(&values)
     }
 
+    #[cfg(test)]
     fn save_values(&self, values: &Mapping) -> Result<(), ConfigError> {
         let _lock = self.acquire_config_write_lock()?;
         self.save_values_locked(values)
@@ -968,15 +969,6 @@ impl Config {
         let result = write_secrets_file(&target_path, &yaml_value);
         *lock_ignoring_poison(&self.param_cache) = None;
         Ok(result?)
-    }
-
-    pub fn initialize_if_empty(&self, values: Mapping) -> Result<(), ConfigError> {
-        let _guard = lock_ignoring_poison(&self.guard);
-        if !self.exists() {
-            self.save_values(&values)
-        } else {
-            Ok(())
-        }
     }
 
     fn require_keyring() -> bool {
@@ -1806,10 +1798,6 @@ impl Config {
             .ok()
             .and_then(|e| e.parse().ok())
             .or_else(|| self.legacy_thinking_effort())
-    }
-
-    pub fn set_gosling_thinking_effort(&self, v: ThinkingEffort) -> Result<(), ConfigError> {
-        self.set_param("GOSLING_THINKING_EFFORT", v)
     }
 
     pub fn get_openai_store(&self) -> Option<bool> {

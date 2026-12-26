@@ -66,7 +66,7 @@ impl LangfuseBatchManager {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(BATCH_INTERVAL).await;
-                if let Err(e) = manager.lock().await.send() {
+                if let Err(e) = Self::flush(&manager).await {
                     tracing::error!(
                         error.msg = %e,
                         error.type = %std::any::type_name_of_val(&e),
@@ -75,6 +75,34 @@ impl LangfuseBatchManager {
                 }
             }
         });
+    }
+
+    /// Posts the pending batch without holding the lock across the request, so
+    /// spans recorded during a slow upload are buffered rather than stalled.
+    async fn flush(manager: &Mutex<Self>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mut outgoing = {
+            let mut live = manager.lock().await;
+            let batch = std::mem::take(&mut live.batch);
+            if batch.is_empty() {
+                return Ok(());
+            }
+            Self {
+                batch,
+                ..live.clone()
+            }
+        };
+
+        let result = outgoing.send_async().await;
+
+        // `send_async` keeps the batch only when a retry could succeed.
+        if !outgoing.batch.is_empty() {
+            let mut live = manager.lock().await;
+            outgoing.batch.append(&mut live.batch);
+            let excess = outgoing.batch.len().saturating_sub(MAX_BATCH_EVENTS);
+            outgoing.batch.drain(..excess);
+            live.batch = outgoing.batch;
+        }
+        result
     }
 
     pub async fn send_async(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -154,12 +182,6 @@ impl BatchManager for LangfuseBatchManager {
             "type": event_type,
             "body": body
         }));
-    }
-
-    fn send(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.send_async())
-        })
     }
 
     fn is_empty(&self) -> bool {
@@ -532,7 +554,7 @@ mod tests {
         assert!(batch_manager.lock().await.is_empty());
     }
     #[tokio::test]
-    async fn test_batch_manager_spawn_sender() {
+    async fn test_flush_sends_pending_batch() {
         let fixture = TestFixture::new().await.with_mock_server().await;
 
         fixture
@@ -556,10 +578,49 @@ mod tests {
             .await
             .add_event("test-event", create_test_event());
 
-        // Instead of spawning the sender which uses blocking operations,
-        // test the async send directly
-        let result = manager.lock().await.send_async().await;
+        let result = LangfuseBatchManager::flush(&manager).await;
         assert!(result.is_ok());
         assert!(manager.lock().await.batch.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_flush_buffers_during_upload_and_restores_in_order_on_failure() {
+        let fixture = TestFixture::new().await.with_mock_server().await;
+        Mock::given(method("POST"))
+            .and(path("/api/public/ingestion"))
+            .respond_with(
+                ResponseTemplate::new(503).set_delay(std::time::Duration::from_millis(500)),
+            )
+            .mount(fixture.mock_server.as_ref().unwrap())
+            .await;
+
+        let manager = Arc::new(Mutex::new(LangfuseBatchManager::new(
+            "test-public".to_string(),
+            "test-secret".to_string(),
+            fixture.mock_server_uri(),
+        )));
+        manager.lock().await.add_event("first", json!({}));
+
+        let flushing = manager.clone();
+        let flush = tokio::spawn(async move {
+            LangfuseBatchManager::flush(&flushing)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        manager
+            .try_lock()
+            .expect("the lock must be free while the upload is in flight")
+            .add_event("second", json!({}));
+
+        assert!(flush.await.unwrap().is_err());
+        let types: Vec<_> = manager
+            .lock()
+            .await
+            .batch
+            .iter()
+            .map(|event| event["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(types, ["first", "second"]);
     }
 }

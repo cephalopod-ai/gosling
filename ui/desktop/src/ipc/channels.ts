@@ -73,7 +73,6 @@ export const desktopCommandChannels = {
   setArtifactRoutingConfig: 'set-artifact-routing-config',
   openInChrome: 'open-in-chrome',
   reloadApp: 'reload-app',
-  checkForOllama: 'check-ollama',
   selectFileOrDirectory: 'select-file-or-directory',
   selectArtifactFile: 'select-artifact-file',
   selectImportSessionFile: 'select-import-session-file',
@@ -170,7 +169,6 @@ export const desktopInvokeChannels = [
   desktopCommandChannels.showMessageBox,
   desktopCommandChannels.saveArtifact,
   desktopCommandChannels.setArtifactRoutingConfig,
-  desktopCommandChannels.checkForOllama,
   desktopCommandChannels.selectFileOrDirectory,
   desktopCommandChannels.selectArtifactFile,
   desktopCommandChannels.selectImportSessionFile,
@@ -254,7 +252,6 @@ export interface DesktopCommandPayloads {
   [desktopCommandChannels.setArtifactRoutingConfig]: [config: ArtifactRoutingConfig | null];
   [desktopCommandChannels.openInChrome]: [url: string];
   [desktopCommandChannels.reloadApp]: [];
-  [desktopCommandChannels.checkForOllama]: [];
   [desktopCommandChannels.selectFileOrDirectory]: [defaultPath?: string];
   [desktopCommandChannels.selectArtifactFile]: [defaultPath?: string];
   [desktopCommandChannels.selectImportSessionFile]: [];

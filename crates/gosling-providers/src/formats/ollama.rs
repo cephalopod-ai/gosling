@@ -21,11 +21,24 @@ use regex::Regex;
 use rmcp::model::{object, CallToolRequestParams, ErrorCode, ErrorData, Role};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 pub use crate::formats::openai::{
     create_request, format_messages, format_tools, get_usage, validate_tool_schemas,
 };
+
+const FUNCTION_TAG: &str = "<function=";
+
+/// Whether text appended after `scanned_len` completes a function tag. Only the
+/// new text plus a possible split tag before it is searched, so a long reply is
+/// not rescanned from the start on every chunk.
+fn completes_function_tag(text: &str, scanned_len: usize) -> bool {
+    let start = scanned_len.saturating_sub(FUNCTION_TAG.len() - 1);
+    text.as_bytes()[start..]
+        .windows(FUNCTION_TAG.len())
+        .any(|window| window == FUNCTION_TAG.as_bytes())
+}
 
 /// Parse XML-style tool calls from content (Ollama/Qwen3-coder fallback format).
 ///
@@ -35,8 +48,10 @@ pub use crate::formats::openai::{
 pub fn parse_xml_tool_calls(content: &str) -> (Option<String>, Vec<MessageContent>) {
     let mut tool_calls = Vec::new();
 
-    let function_re = Regex::new(r"<function=([^>]+)>([\s\S]*?)</function>").unwrap();
-    let param_re = Regex::new(r"<parameter=([^>]+)>([\s\S]*?)</parameter>").unwrap();
+    static FUNCTION_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<function=([^>]+)>([\s\S]*?)</function>").unwrap());
+    static PARAM_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<parameter=([^>]+)>([\s\S]*?)</parameter>").unwrap());
 
     let prefix = content
         .find("<function=")
@@ -45,11 +60,11 @@ pub fn parse_xml_tool_calls(content: &str) -> (Option<String>, Vec<MessageConten
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
 
-    for func_cap in function_re.captures_iter(content) {
+    for func_cap in FUNCTION_RE.captures_iter(content) {
         let function_name = func_cap[1].trim().to_string();
         let function_body = &func_cap[2];
         let mut arguments = serde_json::Map::new();
-        for param_cap in param_re.captures_iter(function_body) {
+        for param_cap in PARAM_RE.captures_iter(function_body) {
             let param_name = param_cap[1].trim().to_string();
             let param_value = param_cap[2].trim().to_string();
             arguments.insert(param_name, serde_json::Value::String(param_value));
@@ -182,9 +197,10 @@ where
             if let Some(message) = message_opt {
                 if is_text_only_message(&message) {
                     let text = extract_text_from_message(&message);
+                    let scanned_len = accumulated_text.len();
                     accumulated_text.push_str(&text);
 
-                    if !xml_detected && accumulated_text.contains("<function=") {
+                    if !xml_detected && completes_function_tag(&accumulated_text, scanned_len) {
                         xml_detected = true;
                     }
 
@@ -233,6 +249,24 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn function_tag_is_found_when_split_across_chunks() {
+        for (seen, chunk, expected) in [
+            ("", "<function=shell>", true),
+            ("naïve é<func", "tion=shell>", true),
+            ("é<function", "=", true),
+            ("plain é", " text", false),
+            ("", "", false),
+        ] {
+            let text = format!("{seen}{chunk}");
+            assert_eq!(
+                completes_function_tag(&text, seen.len()),
+                expected,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn test_parse_xml_tool_calls_single() {

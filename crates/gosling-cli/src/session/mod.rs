@@ -408,14 +408,6 @@ impl CliSession {
         self.add_and_persist_extensions(vec![config]).await
     }
 
-    pub async fn add_streamable_http_extension(&mut self, extension_url: String) -> Result<()> {
-        let config = Self::parse_streamable_http_extension(
-            &extension_url,
-            gosling::config::DEFAULT_EXTENSION_TIMEOUT,
-        );
-        self.add_and_persist_extensions(vec![config]).await
-    }
-
     pub async fn add_builtin(&mut self, builtin_name: String) -> Result<()> {
         let configs = Self::parse_builtin_extensions(&builtin_name);
         self.add_and_persist_extensions(configs).await
@@ -2062,11 +2054,6 @@ impl CliSession {
             .session_manager
             .get_session(&self.session_id, false)
             .await
-    }
-
-    pub async fn get_total_token_usage(&self) -> Result<Option<i32>> {
-        let metadata = self.get_session().await?;
-        Ok(metadata.accumulated_usage.total_tokens)
     }
 
     /// Display enhanced context usage with session totals

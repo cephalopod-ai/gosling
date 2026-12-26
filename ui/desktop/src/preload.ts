@@ -133,7 +133,6 @@ type ElectronAPI = {
   setArtifactRoutingConfig: (config: ArtifactRoutingConfig | null) => Promise<boolean>;
   openInChrome: (url: string) => void;
   reloadApp: () => void;
-  checkForOllama: () => Promise<boolean>;
   selectFileOrDirectory: (defaultPath?: string) => Promise<string | null>;
   selectArtifactFile: (defaultPath?: string) => Promise<string | null>;
   selectImportSessionFile: () => Promise<{
@@ -266,7 +265,6 @@ const electronAPI: ElectronAPI = {
     invokeMain(desktopCommandChannels.setArtifactRoutingConfig, routingConfig),
   openInChrome: (url: string) => sendToMain(desktopCommandChannels.openInChrome, url),
   reloadApp: () => sendToMain(desktopCommandChannels.reloadApp),
-  checkForOllama: () => invokeMain(desktopCommandChannels.checkForOllama),
 
   selectFileOrDirectory: (defaultPath?: string) =>
     invokeMain(desktopCommandChannels.selectFileOrDirectory, defaultPath),

@@ -76,12 +76,6 @@ impl Agent {
         }
     }
 
-    pub async fn supports_action_required_permissions(&self) -> bool {
-        self.providers.current().await.is_some_and(|provider| {
-            provider.permission_routing() == PermissionRouting::ActionRequired
-        })
-    }
-
     /// Pre-flight for paths that reach the provider. Must run before the user
     /// message is persisted: bailing after `add_message` leaves a stray copy in
     /// the conversation that gets replayed to the provider once a later submit

@@ -7,7 +7,6 @@ pub mod security_inspector;
 
 use crate::config::Config;
 use crate::conversation::message::{Message, ToolRequest};
-use crate::permission::permission_judge::PermissionCheckResult;
 use anyhow::Result;
 use scanner::PromptInjectionScanner;
 use std::env;
@@ -236,22 +235,6 @@ impl SecurityManager {
             "Prompt injection detection: Security analysis complete"
         );
         Ok(results)
-    }
-
-    pub async fn filter_malicious_tool_calls(
-        &self,
-        messages: &[Message],
-        permission_check_result: &PermissionCheckResult,
-        _system_prompt: Option<&str>,
-    ) -> Result<Vec<SecurityResult>> {
-        let tool_requests: Vec<_> = permission_check_result
-            .approved
-            .iter()
-            .chain(permission_check_result.needs_approval.iter())
-            .cloned()
-            .collect();
-
-        self.analyze_tool_requests(&tool_requests, messages).await
     }
 }
 

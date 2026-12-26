@@ -130,8 +130,10 @@ pub(super) fn extract_tool_locations(
 }
 
 fn extract_view_line_range(text: &str) -> Option<(usize, usize)> {
-    let re = regex::Regex::new(r"\(lines (\d+)-(\d+|end)\)").ok()?;
-    if let Some(caps) = re.captures(text) {
+    static LINE_RANGE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\(lines (\d+)-(\d+|end)\)").expect("line range pattern is valid")
+    });
+    if let Some(caps) = LINE_RANGE_RE.captures(text) {
         let start = caps.get(1)?.as_str().parse::<usize>().ok()?;
         let end = if caps.get(2)?.as_str() == "end" {
             start
@@ -144,8 +146,10 @@ fn extract_view_line_range(text: &str) -> Option<(usize, usize)> {
 }
 
 fn extract_first_line_number(text: &str) -> Option<usize> {
-    let re = regex::Regex::new(r"```[^\n]*\n(\d+):").ok()?;
-    if let Some(caps) = re.captures(text) {
+    static FIRST_LINE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"```[^\n]*\n(\d+):").expect("first line pattern is valid")
+    });
+    if let Some(caps) = FIRST_LINE_RE.captures(text) {
         return caps.get(1)?.as_str().parse::<usize>().ok();
     }
     None

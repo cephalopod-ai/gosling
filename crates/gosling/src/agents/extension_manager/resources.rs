@@ -64,40 +64,6 @@ impl ExtensionManager {
             })
     }
 
-    pub async fn get_ui_resources(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<(String, Resource)>, ErrorData> {
-        let mut ui_resources = Vec::new();
-
-        let extensions_to_check: Vec<(String, McpClientBox)> = {
-            let extensions = self.extensions.lock().await;
-            extensions
-                .iter()
-                .map(|(name, ext)| (name.clone(), ext.get_client()))
-                .collect()
-        };
-
-        for (extension_name, client) in extensions_to_check {
-            match collect_paginated_resources(&client, session_id, CancellationToken::default())
-                .await
-            {
-                Ok(resources) => {
-                    for resource in resources {
-                        if resource.uri.starts_with("ui://") {
-                            ui_resources.push((extension_name.clone(), resource));
-                        }
-                    }
-                }
-                Err(e) => {
-                    warn!("Failed to list resources for {}: {:?}", extension_name, e);
-                }
-            }
-        }
-
-        Ok(ui_resources)
-    }
-
     async fn list_resources_from_extension(
         &self,
         session_id: &str,

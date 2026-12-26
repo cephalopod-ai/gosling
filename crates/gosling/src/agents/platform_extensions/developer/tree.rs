@@ -41,10 +41,6 @@ impl TreeTool {
         self.tree_at(root, params.depth, &CancellationToken::new())
     }
 
-    pub fn tree_with_cwd(&self, params: TreeParams, working_dir: Option<&Path>) -> CallToolResult {
-        self.tree_with_cancellation(params, working_dir, &CancellationToken::new())
-    }
-
     pub(super) fn tree_with_cancellation(
         &self,
         params: TreeParams,

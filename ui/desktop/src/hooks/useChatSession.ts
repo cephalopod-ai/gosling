@@ -7,12 +7,7 @@ import { ChatState } from '../types/chatState';
 import type { TokenState } from '../types/chat';
 import type { Session } from '../types/session';
 
-import {
-  createUserMessage,
-  type Message,
-  type NotificationEvent,
-  type UserInput,
-} from '../types/message';
+import { createUserMessage, type Message, type UserInput } from '../types/message';
 import { errorMessage } from '../utils/conversionUtils';
 import type { UseChatSessionParams, UseChatSessionResult } from './useChatSessionTypes';
 import { resolveAcpElicitationRequest } from '../acp/elicitationRequests';
@@ -26,6 +21,10 @@ import { acpSteerSession } from '../acp/prompt';
 import { acpListSessionMessages } from '../acp/sessions';
 import { resolveSessionLibraryInputs } from '../acp/sessionLibraryInputs';
 import { clearSelectedSessionInputs, getSelectedSessionInputs } from '../acp/sessionInputSelection';
+import {
+  groupNotificationsByRequest,
+  type NotificationsByRequest,
+} from '../utils/groupNotifications';
 import { canSafelyAutoResume } from '../utils/crashRecovery';
 import { defaultSettings } from '../utils/settings';
 
@@ -499,15 +498,13 @@ export function useChatSession({
     },
     [getCurrentSnapshot, sessionId]
   );
+  const notificationsMapRef = useRef<NotificationsByRequest>(new Map());
   const notificationsMap = useMemo(() => {
-    return (acpSnapshot?.notifications ?? []).reduce((map, notification) => {
-      const key = notification.request_id;
-      if (!map.has(key)) {
-        map.set(key, []);
-      }
-      map.get(key)!.push(notification);
-      return map;
-    }, new Map<string, NotificationEvent[]>());
+    notificationsMapRef.current = groupNotificationsByRequest(
+      acpSnapshot?.notifications ?? [],
+      notificationsMapRef.current
+    );
+    return notificationsMapRef.current;
   }, [acpSnapshot?.notifications]);
 
   return {

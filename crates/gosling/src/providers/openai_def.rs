@@ -150,53 +150,6 @@ pub async fn from_env(
     Ok(provider)
 }
 
-/// Resolve the API key from a declarative provider config.
-///
-/// Returns `Some(key)` if a key is found, `None` if the key is optional/missing,
-/// or an error if the key is required but missing/unreadable.
-///
-/// The `get_secret` closure is used to look up the secret by key name. This allows
-/// testing without depending on `Config::global()`.
-pub fn resolve_api_key(
-    config: &DeclarativeProviderConfig,
-    get_secret: &dyn Fn(&str) -> Result<String, crate::config::ConfigError>,
-) -> Result<Option<String>> {
-    if config.api_key_env.is_empty() {
-        return Ok(None);
-    }
-
-    match get_secret(&config.api_key_env) {
-        Ok(key) => Ok(Some(key)),
-        Err(e) => {
-            use crate::config::ConfigError;
-            match e {
-                ConfigError::NotFound(_) => {
-                    if config.requires_auth {
-                        anyhow::bail!(
-                            "Required API key {} is not set. Configure it via `gosling configure` or set the {} environment variable.",
-                            config.api_key_env,
-                            config.api_key_env
-                        );
-                    }
-                    Ok(None)
-                }
-                other => {
-                    if config.requires_auth {
-                        anyhow::bail!("Failed to read {}: {}", config.api_key_env, other);
-                    } else {
-                        tracing::warn!(
-                            "Failed to read optional API key {}: {}. Proceeding without authentication.",
-                            config.api_key_env,
-                            other
-                        );
-                        Ok(None)
-                    }
-                }
-            }
-        }
-    }
-}
-
 pub fn from_custom_config(
     config: DeclarativeProviderConfig,
     tls_config: Option<gosling_providers::api_client::TlsConfig>,

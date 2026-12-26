@@ -20,11 +20,6 @@ impl Agent {
         self.frontend_tools.lock().await.contains_key(name)
     }
 
-    /// Get a reference to a frontend tool
-    pub async fn get_frontend_tool(&self, name: &str) -> Option<FrontendTool> {
-        self.frontend_tools.lock().await.get(name).cloned()
-    }
-
     pub(super) async fn frontend_extension_configs(&self) -> Vec<ExtensionConfig> {
         let mut configs = self
             .frontend_extensions

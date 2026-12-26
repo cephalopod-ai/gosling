@@ -262,30 +262,6 @@ fn truncate_chars(value: &str, max_chars: usize, report: &mut HandoffRedactionRe
     truncated
 }
 
-fn support_to_dto(value: CapabilitySupport) -> CapabilitySupportDto {
-    match value {
-        CapabilitySupport::Unsupported => CapabilitySupportDto::Unsupported,
-        CapabilitySupport::Supported => CapabilitySupportDto::Supported,
-        CapabilitySupport::Required => CapabilitySupportDto::Required,
-    }
-}
-
-pub fn capabilities_to_dto(capabilities: ProviderCapabilities) -> ProviderCapabilitiesDto {
-    ProviderCapabilitiesDto {
-        context_ownership: match capabilities.context_ownership {
-            ContextOwnership::Gosling => ContextOwnershipDto::Gosling,
-            ContextOwnership::Provider => ContextOwnershipDto::Provider,
-            ContextOwnership::Hybrid => ContextOwnershipDto::Hybrid,
-        },
-        native_resume: support_to_dto(capabilities.native_resume),
-        history_import: support_to_dto(capabilities.history_import),
-        in_place_model_change: support_to_dto(capabilities.in_place_model_change),
-        session_fork: support_to_dto(capabilities.session_fork),
-        bootstrap_handoff: support_to_dto(capabilities.bootstrap_handoff),
-        bootstrap_acknowledgement: support_to_dto(capabilities.bootstrap_acknowledgement),
-    }
-}
-
 pub fn delivery_plan(
     capabilities: ProviderCapabilities,
 ) -> (SessionContinuityClassDto, HandoffDeliveryStrategyDto) {

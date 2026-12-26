@@ -61,23 +61,6 @@ impl ProjectTracker {
         result
     }
 
-    /// Update project information for the current directory
-    ///
-    /// # Arguments
-    /// * `project_dir` - The project directory to update
-    /// * `instruction` - Optional instruction that was sent to gosling
-    /// * `session_id` - Optional session ID associated with this project
-    pub fn update_project(
-        &mut self,
-        project_dir: &Path,
-        instruction: Option<&str>,
-        session_id: Option<&str>,
-    ) -> Result<()> {
-        let projects_file = Self::get_projects_file()?;
-        *self = Self::update_path(&projects_file, project_dir, instruction, session_id)?;
-        Ok(())
-    }
-
     /// List all tracked projects
     ///
     /// Returns a vector of ProjectInfoDisplay objects

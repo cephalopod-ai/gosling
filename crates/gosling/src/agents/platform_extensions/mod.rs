@@ -220,36 +220,6 @@ impl PlatformExtensionContext {
         crate::model_config::model_config_from_user_config(&provider_name, &model_name)
             .map_err(|e| format!("Could not resolve model config: {e}"))
     }
-
-    pub fn result_with_platform_notification(
-        &self,
-        mut result: rmcp::model::CallToolResult,
-        extension_name: impl Into<String>,
-        event_type: impl Into<String>,
-        mut additional_params: serde_json::Map<String, serde_json::Value>,
-    ) -> rmcp::model::CallToolResult {
-        additional_params.insert("extension".to_string(), extension_name.into().into());
-        additional_params.insert("event_type".to_string(), event_type.into().into());
-
-        let meta_value = serde_json::json!({
-            "platform_notification": {
-                "method": "platform_event",
-                "params": additional_params
-            }
-        });
-
-        if let Some(ref mut meta) = result.meta {
-            if let Some(obj) = meta_value.as_object() {
-                for (k, v) in obj {
-                    meta.0.insert(k.clone(), v.clone());
-                }
-            }
-        } else {
-            result.meta = Some(rmcp::model::Meta(meta_value.as_object().unwrap().clone()));
-        }
-
-        result
-    }
 }
 
 /// Definition for a platform extension that runs in-process with direct agent access.

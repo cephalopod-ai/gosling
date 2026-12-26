@@ -1,4 +1,4 @@
-// Owns native file, artifact, clipboard, process-probe, and allowlist IPC handlers.
+// Owns native file, artifact, clipboard, and allowlist IPC handlers.
 // Extracted from ui/desktop/src/main.ts in a behavior-preserving modularization.
 // The compatibility facade imports registerFileIpcHandlers; it re-exports none.
 
@@ -9,7 +9,6 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'child_process';
 import { desktopCommandChannels } from '../ipc/channels';
 import type { ArtifactRoutingConfig, ArtifactSaveRequest } from '../types/artifactRouter';
 import { canOpenArtifact } from '../utils/artifactFileAccess';
@@ -51,9 +50,6 @@ export interface FileIpcDependencies {
   getAllowList: () => Promise<string[]>;
 }
 
-/// Bounds the `ps`/`grep` probe below. (RES-GSL-001)
-const CHECK_OLLAMA_TIMEOUT_MS = 5000;
-
 /// Upper bound on a single `read-file` IPC response. Matches the text
 /// preview limit used by `read-artifact-file`. (MEM-GSL-008)
 const READ_FILE_MAX_BYTES = 2 * 1024 * 1024;
@@ -79,7 +75,6 @@ export const FILE_IPC_CHANNELS = [
   desktopCommandChannels.selectFileOrDirectory,
   desktopCommandChannels.selectArtifactFile,
   desktopCommandChannels.selectImportSessionFile,
-  desktopCommandChannels.checkForOllama,
   desktopCommandChannels.readFile,
   desktopCommandChannels.readArtifactFile,
   desktopCommandChannels.copyArtifactContents,
@@ -215,62 +210,6 @@ export function registerFileIpcHandlers(
       return { filePath, contents };
     } catch (err) {
       return { filePath, contents: '', error: errorMessage(err) };
-    }
-  });
-
-  targetIpcMain.handle(desktopCommandChannels.checkForOllama, async () => {
-    try {
-      return new Promise((resolve) => {
-        // Run `ps` and filter for "ollama"
-        const ps = spawn('ps', ['aux']);
-        const grep = spawn('grep', ['-iw', '[o]llama']);
-        let output = '';
-        let errorOutput = '';
-        // Pipe ps output to grep
-        ps.stdout.pipe(grep.stdin);
-        grep.stdout.on('data', (data) => {
-          output += data.toString();
-        });
-        grep.stderr.on('data', (data) => {
-          errorOutput += data.toString();
-        });
-        grep.on('close', (code) => {
-          if (code !== null && code !== 0 && code !== 1) {
-            // grep returns 1 when no matches found
-            console.error('Error executing grep command:', errorOutput);
-            return resolve(false);
-          }
-          resolve(output.trim().length > 0);
-        });
-        ps.on('error', (error) => {
-          console.error('Error executing ps command:', error);
-          grep.kill();
-          resolve(false);
-        });
-        grep.on('error', (error) => {
-          console.error('Error executing grep command:', error);
-          ps.kill();
-          resolve(false);
-        });
-        // Close ps stdin when done
-        ps.stdout.on('end', () => {
-          grep.stdin.end();
-        });
-        // Neither child was bounded: if `ps` hung (a wedged filesystem is
-        // enough), both processes and this promise stayed alive for the life of
-        // the app, and each check leaked another pair (RES-GSL-001).
-        const timeout = setTimeout(() => {
-          ps.kill('SIGKILL');
-          grep.kill('SIGKILL');
-          console.warn('check-ollama timed out; assuming Ollama is not running');
-          resolve(false);
-        }, CHECK_OLLAMA_TIMEOUT_MS);
-        timeout.unref?.();
-        grep.on('close', () => clearTimeout(timeout));
-      });
-    } catch (err) {
-      console.error('Error checking for Ollama:', err);
-      return false;
     }
   });
 

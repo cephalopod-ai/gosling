@@ -1585,14 +1585,6 @@ pub fn configure_summarizer_dialog() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "telemetry")]
-pub fn configure_telemetry_dialog() -> anyhow::Result<()> {
-    let config = Config::global();
-    config.set_param(TELEMETRY_ENABLED_KEY, false)?;
-    cliclack::outro("Telemetry is disabled in gosling.")?;
-    Ok(())
-}
-
 pub fn configure_tool_output_dialog() -> anyhow::Result<()> {
     let config = Config::global();
 

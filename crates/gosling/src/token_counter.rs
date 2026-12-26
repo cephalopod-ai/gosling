@@ -10,7 +10,10 @@ use crate::conversation::message::{Message, MessageContent};
 static TOKENIZER: OnceCell<Arc<CoreBPE>> = OnceCell::const_new();
 static SHARED_COUNTER: OnceCell<Arc<TokenCounter>> = OnceCell::const_new();
 
-const MAX_TOKEN_CACHE_SIZE: usize = 1_024;
+// Every turn walks the whole conversation in order, so once it holds more
+// content blocks than this the LRU evicts each entry just before its next use
+// and every block is re-encoded. Entries are ~100 bytes, so size for long sessions.
+const MAX_TOKEN_CACHE_SIZE: usize = 16_384;
 pub(crate) const TOKENS_PER_MESSAGE: usize = 4;
 pub(crate) const REPLY_PRIMER_TOKENS: usize = 3;
 
@@ -193,23 +196,6 @@ impl TokenCounter {
 
         num_tokens += REPLY_PRIMER_TOKENS;
 
-        num_tokens
-    }
-
-    pub fn count_everything(
-        &self,
-        system_prompt: &str,
-        messages: &[Message],
-        tools: &[Tool],
-        resources: &[String],
-    ) -> usize {
-        let mut num_tokens = self.count_chat_tokens(system_prompt, messages, tools);
-
-        if !resources.is_empty() {
-            for resource in resources {
-                num_tokens += self.count_tokens(resource);
-            }
-        }
         num_tokens
     }
 

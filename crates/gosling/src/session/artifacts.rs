@@ -5,6 +5,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult, RawContent, ResourceCon
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -379,11 +380,13 @@ pub fn discover_from_assistant_markdown(
     source_id: Option<&str>,
     provenance: SessionArtifactProvenance,
 ) -> Vec<DiscoveredArtifact> {
+    static PATH_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"\]\(\s*(?:<([^>\n]+)>|([^\n)]+))\s*\)|`([^`\n]+)`"#)
+            .expect("artifact markdown regex")
+    });
+
     let mut candidates = Vec::new();
-    for capture in regex::Regex::new(r#"\]\(\s*(?:<([^>\n]+)>|([^\n)]+))\s*\)|`([^`\n]+)`"#)
-        .expect("artifact markdown regex")
-        .captures_iter(markdown)
-    {
+    for capture in PATH_RE.captures_iter(markdown) {
         if let Some(value) = capture
             .get(1)
             .or_else(|| capture.get(2))

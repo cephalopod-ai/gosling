@@ -428,6 +428,23 @@ describe('acpChatSessionStore', () => {
     expect(acpChatSessionStore.getSnapshot(secondSessionId)?.messages[0].id).toBe('message-2');
   });
 
+  it('shares state a streamed chunk did not change', () => {
+    const currentSessionId = sessionId('session-1');
+    acpChatSessionActions.setMessages(currentSessionId, [
+      { ...message('message-1', 'One'), role: 'assistant' },
+    ]);
+    const before = acpChatSessionStore.getSnapshot(currentSessionId)!;
+
+    const after = acpChatSessionActions.applyAcpSessionNotification(
+      agentMessageChunkNotification(currentSessionId, 'message-1', ' plus')
+    );
+
+    expect(after.notifications).toBe(before.notifications);
+    expect(after.artifacts).toBe(before.artifacts);
+    expect(after.tokenState).toBe(before.tokenState);
+    expect(after.plan).toBe(before.plan);
+  });
+
   it('preserves unchanged message identity for incremental message updates', () => {
     const currentSessionId = sessionId('session-1');
     acpChatSessionActions.setMessages(currentSessionId, [

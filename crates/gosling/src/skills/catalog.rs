@@ -129,13 +129,6 @@ fn configured_catalog_problems_with_config(config: &Config) -> Vec<String> {
         .collect()
 }
 
-pub fn load_configured_catalogs() -> Vec<SourceEntry> {
-    load_configured_catalog_skills()
-        .into_iter()
-        .map(|(entry, _)| entry)
-        .collect()
-}
-
 pub(crate) fn load_configured_catalog_skills() -> Vec<(SourceEntry, CatalogDescriptorFacts)> {
     configured_catalog_paths()
         .into_iter()

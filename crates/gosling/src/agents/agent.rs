@@ -70,7 +70,6 @@ use crate::workspace::WorkspaceService;
 use gosling_providers::errors::ProviderError;
 use gosling_providers::model::ModelConfig;
 use gosling_providers::retry::{should_failover, should_retry, RetryConfig};
-use gosling_providers::thinking::ThinkingEffort;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, Content, ElicitationAction, ErrorCode, ErrorData,
     GetPromptResult, Prompt, ServerNotification, Tool,

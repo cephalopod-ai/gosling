@@ -57,7 +57,6 @@ pub fn flatten_metadata(
 
 pub trait BatchManager: Send + Sync + 'static {
     fn add_event(&mut self, event_type: &str, body: Value);
-    fn send(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
     fn is_empty(&self) -> bool;
 }
 
@@ -449,10 +448,6 @@ mod tests {
             self.sender
                 .send((event_type.to_string(), body))
                 .expect("Failed to send event");
-        }
-
-        fn send(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            Ok(())
         }
 
         fn is_empty(&self) -> bool {

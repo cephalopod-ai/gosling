@@ -386,13 +386,6 @@ impl PatternMatcher {
     pub fn get_max_risk_level(&self, matches: &[PatternMatch]) -> Option<RiskLevel> {
         matches.iter().map(|m| m.threat.risk_level).max()
     }
-
-    /// Check if any critical or high-risk patterns are detected
-    pub fn has_critical_threats(&self, matches: &[PatternMatch]) -> bool {
-        matches
-            .iter()
-            .any(|m| matches!(m.threat.risk_level, RiskLevel::Critical | RiskLevel::High))
-    }
 }
 
 #[derive(Debug, Clone)]

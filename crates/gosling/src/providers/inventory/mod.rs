@@ -560,18 +560,6 @@ impl ProviderInventoryService {
         Ok(())
     }
 
-    pub async fn store_refresh_error(
-        &self,
-        provider_id: &str,
-        error: impl Into<String>,
-    ) -> Result<()> {
-        let descriptor = self.require_provider(provider_id).await?;
-        self.store_refresh_error_for_identity(&descriptor.identity, error)
-            .await?;
-        self.clear_refreshing_many(std::slice::from_ref(&descriptor.identity));
-        Ok(())
-    }
-
     pub(crate) async fn store_refresh_error_for_identity(
         &self,
         identity: &InventoryIdentity,
