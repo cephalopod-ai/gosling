@@ -29,5 +29,6 @@ cargo run -p gosling --features rustls-tls --bin build_canonical_models
 ```
 
 Pass `-- --do-check` to also query configured providers and write
-`canonical_mapping_report.json`. Normal builds and runtime refreshes leave the
+`canonical_mapping_report.json`. A provider that cannot be queried keeps its
+previous entries and is listed under `unchecked_providers`. Normal builds and runtime refreshes leave the
 source files untouched.

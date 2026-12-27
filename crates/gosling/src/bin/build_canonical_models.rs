@@ -73,6 +73,9 @@ struct MappingReport {
     mapped_models: Vec<MappingEntry>,
     model_counts: BTreeMap<String, usize>,
     canonical_models_used: BTreeSet<String>,
+    /// Providers that could not be queried; their entries are from an earlier run.
+    #[serde(default)]
+    unchecked_providers: BTreeSet<String>,
 }
 
 impl MappingReport {
@@ -84,6 +87,32 @@ impl MappingReport {
             mapped_models: Vec::new(),
             model_counts: BTreeMap::new(),
             canonical_models_used: BTreeSet::new(),
+            unchecked_providers: BTreeSet::new(),
+        }
+    }
+
+    /// A failed query says nothing about the provider's models, so the last
+    /// known results stand instead of becoming an empty baseline.
+    fn keep_previous_results(&mut self, provider_name: &str, previous: Option<&MappingReport>) {
+        self.unchecked_providers.insert(provider_name.to_string());
+        let Some(previous) = previous else {
+            return;
+        };
+        let unmapped = previous.unmapped_models.iter();
+        self.unmapped_models
+            .extend(unmapped.filter(|m| m.provider == provider_name).cloned());
+        for entry in &previous.mapped_models {
+            if entry.provider == provider_name {
+                self.canonical_models_used.insert(entry.canonical.clone());
+                self.mapped_models.push(entry.clone());
+            }
+        }
+        if let Some(mappings) = previous.all_mappings.get(provider_name) {
+            self.all_mappings
+                .insert(provider_name.to_string(), mappings.clone());
+        }
+        if let Some(count) = previous.model_counts.get(provider_name) {
+            self.model_counts.insert(provider_name.to_string(), *count);
         }
     }
 
@@ -133,6 +162,16 @@ impl MappingReport {
         println!("CANONICAL MODEL MAPPING REPORT");
         println!("{SEPARATOR}");
         println!("\nGenerated: {}\n", self.timestamp);
+
+        if !self.unchecked_providers.is_empty() {
+            let names: Vec<_> = self
+                .unchecked_providers
+                .iter()
+                .map(String::as_str)
+                .collect();
+            println!("⚠ Partial report. Not checked: {}", names.join(", "));
+            println!("  Any figures shown for these come from an earlier run.\n");
+        }
 
         println!("Models Checked Per Provider:");
         println!("{SUBSEPARATOR}");
@@ -597,7 +636,7 @@ async fn build_canonical_models() -> Result<()> {
 async fn check_provider(
     provider_name: &str,
     _model_for_init: &str,
-) -> Result<(Vec<String>, Vec<ModelMapping>, Vec<String>)> {
+) -> Result<Option<(Vec<String>, Vec<ModelMapping>, Vec<String>)>> {
     println!("Checking provider: {}", provider_name);
 
     let provider = match create_with_named_model(provider_name, Vec::new()).await {
@@ -605,7 +644,7 @@ async fn check_provider(
         Err(e) => {
             println!("  ⚠ Failed to create provider: {}", e);
             println!("  This is expected if credentials are not configured.");
-            return Ok((Vec::new(), Vec::new(), Vec::new()));
+            return Ok(None);
         }
     };
 
@@ -617,7 +656,7 @@ async fn check_provider(
         Err(e) => {
             println!("  ⚠ Failed to fetch models: {}", e);
             println!("  This is expected if credentials are not configured.");
-            Vec::new()
+            return Ok(None);
         }
     };
 
@@ -628,7 +667,7 @@ async fn check_provider(
         }
         Err(e) => {
             println!("  ⚠ Failed to fetch recommended models: {}", e);
-            Vec::new()
+            return Ok(None);
         }
     };
 
@@ -648,7 +687,7 @@ async fn check_provider(
     }
     println!("  ✓ Found {} mappings", mappings.len());
 
-    Ok((fetched_models, mappings, recommended_models))
+    Ok(Some((fetched_models, mappings, recommended_models)))
 }
 
 async fn check_canonical_mappings() -> Result<()> {
@@ -670,22 +709,28 @@ async fn check_canonical_mappings() -> Result<()> {
         ("gcp_vertex_ai", "gemini-1.5-pro-002"),
     ];
 
+    let output_path = data_file_path("canonical_mapping_report.json");
+    let previous = if output_path.exists() {
+        Some(MappingReport::load_from_file(&output_path)?)
+    } else {
+        None
+    };
     let mut report = MappingReport::new();
 
     for (provider_name, default_model) in providers {
-        let (fetched, mappings, recommended) = check_provider(provider_name, default_model).await?;
-        report.add_provider_results(provider_name, fetched, mappings, recommended);
+        match check_provider(provider_name, default_model).await? {
+            Some((fetched, mappings, recommended)) => {
+                report.add_provider_results(provider_name, fetched, mappings, recommended)
+            }
+            None => report.keep_previous_results(provider_name, previous.as_ref()),
+        }
         println!();
     }
 
     report.print_summary();
 
-    let output_path = data_file_path("canonical_mapping_report.json");
-
-    if output_path.exists() {
-        if let Ok(previous) = MappingReport::load_from_file(&output_path) {
-            report.compare_with_previous(&previous);
-        }
+    if let Some(previous) = &previous {
+        report.compare_with_previous(previous);
     }
 
     report.save_to_file(&output_path)?;
@@ -710,6 +755,37 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreachable_provider_keeps_its_last_known_mappings() {
+        let mapping = || ModelMapping::new("live-1".to_string(), "openai/one".to_string());
+        let mut previous = MappingReport::new();
+        for provider in ["openai", "google"] {
+            previous.add_provider_results(
+                provider,
+                vec!["live-1".to_string(), "odd".to_string()],
+                vec![mapping()],
+                vec!["live-1".to_string()],
+            );
+        }
+
+        let mut report = MappingReport::new();
+        report.add_provider_results("openai", vec![], vec![], vec![]);
+        report.keep_previous_results("google", Some(&previous));
+
+        let providers = |entries: &[MappingEntry]| {
+            entries
+                .iter()
+                .map(|entry| entry.provider.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(providers(&report.mapped_models), ["google"]);
+        assert_eq!(report.unmapped_models.len(), 1);
+        assert_eq!(report.model_counts["google"], 2);
+        assert_eq!(report.model_counts["openai"], 0);
+        assert!(report.unchecked_providers.contains("google"));
+        assert!(!report.unchecked_providers.contains("openai"));
+    }
 
     fn variant(id: &str, release: Option<&str>, updated: Option<&str>) -> (String, CanonicalModel) {
         (

@@ -1,4 +1,5 @@
 //! Local model identifiers and limits. Never accept endpoints, prices or capabilities.
+use super::name_builder::strip_version_suffix;
 use super::{CanonicalModel, CanonicalModelRegistry};
 use anyhow::{ensure, Result};
 use serde::Deserialize;
@@ -45,20 +46,12 @@ fn additions(bytes: &[u8]) -> Result<Vec<CanonicalModel>> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-')));
         ensure!(row.context <= 100_000_000 && (1..=row.context).contains(&row.window));
         ensure!(row.output.is_none_or(|n| (1..=row.context).contains(&n)));
-        let mut name = row.id;
-        if let Some((base, suffix)) = name.rsplit_once('-') {
-            if provider == "anthropic"
-                && suffix.parse::<u32>().is_ok()
-                && base
-                    .rsplit('-')
-                    .next()
-                    .is_some_and(|v| v.parse::<u32>().is_ok())
-            {
-                name = format!("{base}.{suffix}");
-            } else if provider == "google" && matches!(suffix, "low" | "medium" | "high" | "xhigh")
-            {
-                name = base.to_string();
-            }
+        // Register under the name a lookup reduces the ID to.
+        let mut name = strip_version_suffix(&row.id);
+        if let Some((base, "low" | "medium" | "high" | "xhigh")) =
+            name.rsplit_once('-').filter(|_| provider == "google")
+        {
+            name = base.to_string();
         }
         result.push(serde_json::from_value(serde_json::json!({
             "id": format!("{provider}/{name}"), "name": name,
@@ -129,6 +122,32 @@ pub(super) fn supplement(base: Snapshot) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listed_ids_resolve_to_their_own_entry() {
+        for (adapter, provider, id) in [
+            ("claude", "anthropic", "claude-novel-9-1-20270101"),
+            ("claude", "anthropic", "claude-novel-9-20270101"),
+            ("claude", "anthropic", "claude-novel-9-1"),
+            ("codex", "openai", "gpt-9.9-codex"),
+            ("grok", "xai", "grok-9.9"),
+            ("agy", "google", "gemini-9.9-pro"),
+        ] {
+            let data = serde_json::json!({"schema": 1, "models": [
+                {"id": id, "adapter": adapter, "context": 800, "window": 400, "output": 80}
+            ]});
+            let mut registry = CanonicalModelRegistry::new();
+            for model in additions(data.to_string().as_bytes()).unwrap() {
+                let (owner, name) = model.id.split_once('/').unwrap();
+                let (owner, name) = (owner.to_owned(), name.to_owned());
+                registry.register(&owner, &name, model);
+            }
+            assert!(
+                crate::canonical::map_to_canonical_model(provider, id, &registry).is_some(),
+                "{id} is listed but cannot be looked up"
+            );
+        }
+    }
+
     #[test]
     fn reload_preserves_the_native_snapshot() {
         let file = tempfile::NamedTempFile::new().unwrap();

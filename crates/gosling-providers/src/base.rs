@@ -478,6 +478,13 @@ fn filter_recommended_models(
                 return None;
             };
 
+            // A local catalog entry carries limits only, so judge the model by
+            // name, as if it were uncatalogued.
+            if canonical_model.modalities.input.is_empty() {
+                return is_likely_text_generation_model(provider_name, model)
+                    .then(|| (model.clone(), None, true));
+            }
+
             if !canonical_model
                 .modalities
                 .input
@@ -1132,6 +1139,27 @@ mod tests {
         assert_eq!(recommended.first().map(String::as_str), Some("gpt-5.5"));
         assert!(recommended.contains(&"gpt-4o".to_string()));
         assert!(!recommended.contains(&"text-embedding-3-large".to_string()));
+    }
+
+    #[test]
+    fn recommended_filter_keeps_models_known_only_by_their_limits() {
+        let mut registry = CanonicalModelRegistry::new();
+        for name in ["claude-novel-9", "claude-novel-9-embedding"] {
+            let model = serde_json::from_value(serde_json::json!({
+                "id": format!("anthropic/{name}"), "name": name,
+                "limit": {"context": 800, "output": 80}
+            }))
+            .unwrap();
+            registry.register("anthropic", name, model);
+        }
+        let models = vec![
+            "claude-novel-9".to_string(),
+            "claude-novel-9-embedding".to_string(),
+        ];
+
+        let result = filter_recommended_models("anthropic", &models, false, &registry);
+
+        assert_eq!(result.models, vec!["claude-novel-9"]);
     }
 
     #[test]
