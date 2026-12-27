@@ -124,10 +124,15 @@ pub async fn handle_review(opts: ReviewOptions) -> Result<()> {
         );
     }
 
-    let mut files = collect_diff(&repo_root, range, &[])?;
-    if range.is_none() {
-        append_untracked(&repo_root, &mut files, &untracked_files(&repo_root, &[])?)?;
-    }
+    let mut files = if opts.checks_only && !opts.files.is_empty() {
+        collect_selected_changes(&repo_root, range, &opts.files)?
+    } else {
+        let mut files = collect_diff(&repo_root, range, &[])?;
+        if range.is_none() {
+            append_untracked(&repo_root, &mut files, &untracked_files(&repo_root, &[])?)?;
+        }
+        files
+    };
     if !opts.files.is_empty() {
         let selected_raw = git_diff(&repo_root, range, &opts.files, &["--raw", "-z"])?;
         let mut selected: std::collections::HashSet<_> = split_raw_diff(&selected_raw)?
@@ -500,6 +505,47 @@ fn collect_diff(
             })
         })
         .collect()
+}
+
+/// Checks never read an unselected patch, so its size must not stop them. The
+/// full path list is still needed: Git reports a rename only when it sees both
+/// of its paths.
+fn collect_selected_changes(
+    repo_root: &Path,
+    range: Option<&str>,
+    selection: &[String],
+) -> Result<Vec<ReviewFile>> {
+    let list = |files: &[String]| -> Result<GitPaths> {
+        let raw = git_diff(repo_root, range, files, &["--raw", "-z"])?;
+        Ok(split_raw_diff(&raw)?.0)
+    };
+    let selected: std::collections::HashSet<_> =
+        list(selection)?.into_iter().map(|(path, _)| path).collect();
+    let paths: Vec<String> = list(&[])?
+        .into_iter()
+        .filter(|(path, source)| {
+            selected.contains(path)
+                || source
+                    .as_ref()
+                    .is_some_and(|source| selected.contains(source))
+        })
+        .flat_map(|(path, source)| std::iter::once(path).chain(source))
+        .map(|path| format!(":(literal){path}"))
+        .collect();
+
+    let mut files = if paths.is_empty() {
+        Vec::new()
+    } else {
+        collect_diff(repo_root, range, &paths)?
+    };
+    if range.is_none() {
+        append_untracked(
+            repo_root,
+            &mut files,
+            &untracked_files(repo_root, selection)?,
+        )?;
+    }
+    Ok(files)
 }
 
 type GitPaths = Vec<(String, Option<String>)>;

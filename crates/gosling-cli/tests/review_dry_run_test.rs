@@ -270,6 +270,38 @@ fn paths_and_cross_file_context_survive_git_settings_and_file_filters() {
 }
 
 #[test]
+fn checks_only_review_ignores_the_size_of_unselected_files() {
+    let dir = fixture_repo();
+    let repo = dir.path().join("repo");
+    let large = "x".repeat(79) + "\n";
+    std::fs::write(repo.join("tracked.txt"), "small\n").unwrap();
+    std::fs::write(repo.join("old name.rs"), "pub fn moved() {}\n".repeat(20)).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "more"]);
+    git(&repo, &["mv", "old name.rs", "src/new name.rs"]);
+    std::fs::write(repo.join("tracked.txt"), large.repeat(40_000)).unwrap();
+    std::fs::write(repo.join("untracked.txt"), large.repeat(40_000)).unwrap();
+    std::fs::write(repo.join("src/fresh.rs"), "pub fn fresh() {}\n").unwrap();
+
+    let out = review(&dir, &["--checks-only", "--files", "src"]);
+    assert!(out.contains("rename to src/new name.rs"), "{out}");
+    assert!(out.contains("+pub fn fresh() {}"), "{out}");
+    assert!(!out.contains("tracked.txt"), "{out}");
+
+    for args in [
+        &["--dry-run", "--checks-only", "--files", "tracked.txt"][..],
+        &["--dry-run", "--files", "src"][..],
+    ] {
+        let refused = run_review(&dir, args);
+        assert!(!refused.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("review size limit"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn unborn_head_and_untracked_files_have_diffs_and_summary() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path().join("repo");

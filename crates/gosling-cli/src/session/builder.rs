@@ -367,6 +367,22 @@ struct StartupGuard<'a> {
     )>,
 }
 
+/// SQLite opens connections on their own threads. One that an interrupted start
+/// abandoned can still create files here, which fails the first removal.
+async fn remove_ephemeral_store(dir: tempfile::TempDir) -> std::io::Result<()> {
+    let path = dir.keep();
+    let give_up = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match std::fs::remove_dir_all(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if tokio::time::Instant::now() < give_up => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 impl StartupGuard<'_> {
     async fn discard_created_session(&mut self) {
         // Aborting and joining first drops extension processes still initializing
@@ -378,7 +394,7 @@ impl StartupGuard<'_> {
             self.session_manager.shutdown().await;
         }
         if let Some((dir, _suppression)) = self.ephemeral_state.take() {
-            if let Err(error) = dir.close() {
+            if let Err(error) = remove_ephemeral_store(dir).await {
                 output::render_error(&format!(
                     "Could not remove temporary session storage: {error}"
                 ));
@@ -1326,6 +1342,42 @@ mod tests {
         };
 
         startup.discard_created_session().await;
+
+        assert!(!path.exists());
+    }
+
+    // An interrupted SQLite open finishes on its own thread and can add files
+    // while the store is being deleted.
+    #[tokio::test]
+    async fn a_store_still_being_written_is_removed_once_the_writer_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let manager = gosling::session::SessionManager::new(path.clone());
+        let mut startup = StartupGuard {
+            session_manager: &manager,
+            pending_extensions: JoinSet::new(),
+            created_session_id: None,
+            ephemeral_state: Some((
+                dir,
+                gosling::providers::utils::suppress_local_transcript_persistence(),
+            )),
+        };
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let started = std::time::Instant::now();
+                let mut index = 0;
+                while started.elapsed() < std::time::Duration::from_millis(200)
+                    && std::fs::write(path.join(format!("late-{index}")), "x").is_ok()
+                {
+                    index += 1;
+                }
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        startup.discard_created_session().await;
+        writer.join().unwrap();
 
         assert!(!path.exists());
     }
