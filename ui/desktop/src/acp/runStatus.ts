@@ -1,4 +1,4 @@
-import type { GoslingToolCallResponse_unstable } from '@repo-makeover/gosling-sdk';
+import type { GoslingClient, GoslingToolCallResponse_unstable } from '@repo-makeover/gosling-sdk';
 import { getAcpClient } from './acpConnection';
 import { getGoslingActiveRunId, isRecord } from './adapter/shared';
 import { describeAcpError } from './errors';
@@ -56,13 +56,15 @@ export function parseBackgroundTaskStatus(
   };
 }
 
-const pendingChecks = new Map<string, Promise<SessionRunStatus>>();
+// Keyed by connection: a request left hanging on a dropped connection must not
+// answer for the one that replaced it.
+const pendingChecks = new WeakMap<GoslingClient, Map<string, Promise<SessionRunStatus>>>();
 
 async function readSessionRunStatus(
+  client: GoslingClient,
   sessionId: string,
   tasks: BackgroundTaskReference[]
 ): Promise<SessionRunStatus> {
-  const client = await getAcpClient();
   const [backend, ...checks] = await Promise.allSettled([
     client.gosling.sessionInfo_unstable({ sessionId }),
     ...tasks.map((task) =>
@@ -97,23 +99,31 @@ async function readSessionRunStatus(
   };
 }
 
+async function sharedSessionRunStatus(
+  sessionId: string,
+  tasks: BackgroundTaskReference[]
+): Promise<SessionRunStatus> {
+  const client = await getAcpClient();
+  const checks = pendingChecks.get(client) ?? new Map<string, Promise<SessionRunStatus>>();
+  pendingChecks.set(client, checks);
+  let pending = checks.get(sessionId);
+  if (!pending) {
+    pending = readSessionRunStatus(client, sessionId, tasks).finally(() =>
+      checks.delete(sessionId)
+    );
+    checks.set(sessionId, pending);
+  }
+  return pending;
+}
+
 export async function checkSessionRunStatus(
   sessionId: string,
   tasks: BackgroundTaskReference[]
 ): Promise<SessionRunStatus> {
-  let pending = pendingChecks.get(sessionId);
-  if (!pending) {
-    pending = readSessionRunStatus(sessionId, tasks);
-    pendingChecks.set(sessionId, pending);
-    const clearPending = () => {
-      if (pendingChecks.get(sessionId) === pending) pendingChecks.delete(sessionId);
-    };
-    void pending.then(clearPending, clearPending);
-  }
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      pending,
+      sharedSessionRunStatus(sessionId, tasks),
       new Promise<SessionRunStatus>((_, reject) => {
         timeout = setTimeout(
           () => reject(new Error('Status check timed out')),

@@ -359,6 +359,8 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
         {queuedMessages.map((message, index) => {
           const isSending = isSendingMessage(message.id);
           const isEditing = editingMessageId === message.id;
+          // Submitting an empty input resends the chat's last message.
+          const isBlankEdit = !editContent.trim() && message.images.length === 0;
           return (
             <div
               key={message.id}
@@ -417,14 +419,14 @@ export const MessageQueue: React.FC<MessageQueueProps> = ({
                         onChange={(e) => setEditContent(e.target.value)}
                         disabled={isSending}
                         className="w-full text-sm bg-background border border-border rounded-md px-2 py-1 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                        rows={Math.min(Math.ceil(editContent.length / 60), 4)}
+                        rows={Math.min(Math.max(Math.ceil(editContent.length / 60), 1), 4)}
                         autoFocus
                       />
                       <div className="flex gap-2">
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={isSending}
+                          disabled={isSending || isBlankEdit}
                           onClick={() => {
                             if (isSending) return;
                             if (onEditMessage) {

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GoslingToolCallResponse_unstable } from '@repo-makeover/gosling-sdk';
 import type { Message } from '../types/message';
 import { discoverBackgroundTasks } from './backgroundTasks';
@@ -10,11 +10,11 @@ import {
 } from './runStatus';
 
 const { sessionInfo, callTool } = vi.hoisted(() => ({ sessionInfo: vi.fn(), callTool: vi.fn() }));
-vi.mock('./acpConnection', () => ({
-  getAcpClient: vi.fn(async () => ({
-    gosling: { sessionInfo_unstable: sessionInfo, toolsCall_unstable: callTool },
-  })),
-}));
+let client: unknown;
+const connect = () => {
+  client = { gosling: { sessionInfo_unstable: sessionInfo, toolsCall_unstable: callTool } };
+};
+vi.mock('./acpConnection', () => ({ getAcpClient: vi.fn(async () => client) }));
 
 const task = { id: '20260916_1', description: 'Verify sources', state: 'running' as const };
 
@@ -66,6 +66,8 @@ function delegation(async = true): Message[] {
     ]),
   ];
 }
+
+beforeEach(connect);
 
 afterEach(() => {
   vi.useRealTimers();
@@ -194,5 +196,21 @@ describe('live status checks', () => {
     resolveInfo({ session: {} });
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('asks a new connection instead of waiting for the one it replaced', async () => {
+    vi.useFakeTimers();
+    sessionInfo.mockReturnValueOnce(new Promise(() => {}));
+    const stuck = expect(checkSessionRunStatus('reconnected', [])).rejects.toThrow(
+      'Status check timed out'
+    );
+    await vi.advanceTimersByTimeAsync(RUN_STATUS_TIMEOUT_MS);
+    await stuck;
+
+    connect();
+    sessionInfo.mockResolvedValue({ session: {} });
+    expect(await checkSessionRunStatus('reconnected', [])).toMatchObject({
+      backendResponded: true,
+    });
   });
 });

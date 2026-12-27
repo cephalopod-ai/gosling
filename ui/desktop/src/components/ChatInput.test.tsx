@@ -694,4 +694,17 @@ describe('ChatInput queue editing', () => {
     expect(handleSubmit).toHaveBeenCalledOnce();
     expect(handleSubmit).toHaveBeenCalledWith({ msg: 'beta', images: [] });
   });
+
+  it('does not let an edit empty a queued message', async () => {
+    const { handleSubmit, finishTurn } = queueTwoWhileStreaming();
+    editQueued('alpha draft', '  ');
+    finishTurn();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitPastResumeDelay();
+
+    expect(handleSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitPastResumeDelay();
+    expect(handleSubmit).toHaveBeenCalledWith({ msg: 'alpha draft', images: [] });
+  });
 });
