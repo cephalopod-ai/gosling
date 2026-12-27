@@ -102,12 +102,27 @@ impl ToolInspector for WorkingDirScopeInspector {
                     }
                 }
             }
+            if session.restrict_tools_to_working_dirs
+                && is_shell_tool(tool_call)
+                && inspectable_command(tool_call).is_none()
+            {
+                let reason = format!(
+                    "\"{}\" runs code that cannot be checked against this session's folders. Use a shell command with literal paths or approve this call once.",
+                    tool_call.name
+                );
+                results.push(InspectionResult {
+                    tool_request_id: request.id.clone(),
+                    action: InspectionAction::RequireApproval(Some(reason.clone())),
+                    reason,
+                    confidence: 1.0,
+                    inspector_name: self.name().to_string(),
+                    finding_id: None,
+                    metadata: None,
+                });
+                continue;
+            }
             if is_shell_tool(tool_call)
-                && tool_call
-                    .arguments
-                    .as_ref()
-                    .and_then(|args| args.get("command"))
-                    .and_then(|value| value.as_str())
+                && inspectable_command(tool_call)
                     .is_some_and(|command| !analyze_shell(command).complete)
             {
                 let reason = "Shell syntax could not be fully inspected against this session's folders. Split the command into simpler calls or approve this call once.".to_string();
@@ -124,12 +139,7 @@ impl ToolInspector for WorkingDirScopeInspector {
             }
             if session.restrict_tools_to_working_dirs
                 && is_shell_tool(tool_call)
-                && tool_call
-                    .arguments
-                    .as_ref()
-                    .and_then(|args| args.get("command"))
-                    .and_then(|value| value.as_str())
-                    .is_some_and(has_unresolved_shell_path)
+                && inspectable_command(tool_call).is_some_and(has_unresolved_shell_path)
             {
                 let reason = "This shell command reaches paths through variables or substitutions that cannot be checked against this session's folders. Use literal paths or approve this call once.".to_string();
                 results.push(InspectionResult {
@@ -163,18 +173,13 @@ impl ToolInspector for WorkingDirScopeInspector {
                 };
             let Some(path) = out_of_scope else {
                 if is_shell_tool(tool_call)
-                    && tool_call
-                        .arguments
-                        .as_ref()
-                        .and_then(|args| args.get("command"))
-                        .and_then(|value| value.as_str())
-                        .is_some_and(|command| {
-                            has_unscoped_shell_mutation(
-                                command,
-                                &session.working_dir,
-                                session.restrict_tools_to_working_dirs,
-                            )
-                        })
+                    && inspectable_command(tool_call).is_some_and(|command| {
+                        has_unscoped_shell_mutation(
+                            command,
+                            &session.working_dir,
+                            session.restrict_tools_to_working_dirs,
+                        )
+                    })
                 {
                     let reason = "This shell command has filesystem effects that cannot be scoped to the session's folders. Use explicit paths or approve this call once.".to_string();
                     results.push(InspectionResult {
@@ -826,11 +831,8 @@ fn analyze_shell_at_depth(command: &str, depth: usize) -> ShellAnalysis {
                         .and_then(|name| name.to_str())
                         .unwrap_or_default();
                     if matches!(executable, "sh" | "bash" | "zsh" | "dash" | "ksh") {
-                        if let Some(command_flag_index) = executable_words
-                            .iter()
-                            .position(|word| word.starts_with('-') && word.contains('c'))
-                        {
-                            if let Some(script) = executable_words.get(command_flag_index + 1) {
+                        if let Some(script) = shell_script_argument(executable_words) {
+                            if let Some(script) = script {
                                 let nested = analyze_shell_at_depth(script, depth + 1);
                                 analysis.complete &= nested.complete;
                                 analysis.segments.extend(nested.segments);
@@ -907,6 +909,30 @@ fn analyze_shell_at_depth(command: &str, depth: usize) -> ShellAnalysis {
         pending_nodes.extend(children.into_iter().rev());
     }
     analysis
+}
+
+/// The script operand of `sh -c`: `None` without a `-c` flag, `Some(None)` when
+/// the flag has no script. Long options such as `--norc` are not flag clusters,
+/// and options may still follow `-c` before the script.
+fn shell_script_argument(words: &[String]) -> Option<Option<&String>> {
+    let is_flag_cluster =
+        |word: &str| word.starts_with(['-', '+']) && !word.starts_with("--") && word.len() > 1;
+    let takes_option_name = |word: &str| is_flag_cluster(word) && word.ends_with(['o', 'O']);
+    let mut remaining = words.iter().skip(1);
+    let mut runs_script = false;
+    while let Some(word) = remaining.next() {
+        if is_flag_cluster(word) {
+            runs_script |= word.starts_with('-') && word.contains('c');
+            if takes_option_name(word) {
+                remaining.next();
+            }
+        } else if matches!(word.as_str(), "--rcfile" | "--init-file") {
+            remaining.next();
+        } else if !word.starts_with("--") {
+            return runs_script.then_some(Some(word));
+        }
+    }
+    runs_script.then_some(None)
 }
 
 fn splice_shell_continuations(command: &str, root: tree_sitter::Node<'_>) -> Option<String> {
@@ -1232,12 +1258,7 @@ fn scoped_mutation_paths(tool_call: &CallToolRequestParams, working_dir: &Path) 
         }
         return paths;
     }
-    let Some(command) = tool_call
-        .arguments
-        .as_ref()
-        .and_then(|args| args.get("command"))
-        .and_then(|value| value.as_str())
-    else {
+    let Some(command) = inspectable_command(tool_call) else {
         return paths;
     };
     let mut current_dir = working_dir.to_path_buf();
@@ -1302,13 +1323,7 @@ pub(crate) fn is_mutating_tool_call(tool_call: &CallToolRequestParams) -> bool {
     }
 
     if is_shell_tool(tool_call) {
-        let command = tool_call
-            .arguments
-            .as_ref()
-            .and_then(|args| args.get("command"))
-            .and_then(|value| value.as_str())
-            .unwrap_or_default();
-        return !is_confidently_read_only_shell(command);
+        return !inspectable_command(tool_call).is_some_and(is_confidently_read_only_shell);
     }
 
     let read_markers = [
@@ -1320,6 +1335,13 @@ pub(crate) fn is_mutating_tool_call(tool_call: &CallToolRequestParams) -> bool {
 
 fn is_shell_tool(tool_call: &CallToolRequestParams) -> bool {
     crate::permission::tool_class::is_code_execution_tool(&tool_call.name)
+}
+
+/// The shell command line of a code-execution call. Tools such as
+/// `computercontroller__automation_script` carry their program under another
+/// argument and in another language, so there is nothing to analyse.
+fn inspectable_command(tool_call: &CallToolRequestParams) -> Option<&str> {
+    tool_call.arguments.as_ref()?.get("command")?.as_str()
 }
 
 fn is_confidently_read_only_shell(command: &str) -> bool {
@@ -1410,28 +1432,36 @@ fn shell_segment_is_read_only(segment: &[String], opaque: bool) -> bool {
         return true;
     }
     match executable_name(words) {
-        "cat" | "ls" | "pwd" | "rg" | "grep" | "head" | "tail" | "wc" | "stat" | "file"
-        | "echo" | "printf" | "test" | "[" | "true" | "false" | "ps" | "lsof" | "which"
-        | "type" | "printenv" | "date" | "diff" | "du" | "df" | "basename" | "dirname"
-        | "realpath" | "readlink" | "jq" | "md5" | "md5sum" | "shasum" | "sha256sum" | "cut"
-        | "tr" | "whoami" | "uname" | "hostname" | "id" => true,
+        "cat" | "ls" | "pwd" | "grep" | "head" | "tail" | "wc" | "stat" | "echo" | "printf"
+        | "test" | "[" | "true" | "false" | "ps" | "lsof" | "which" | "type" | "printenv"
+        | "date" | "diff" | "du" | "df" | "basename" | "dirname" | "realpath" | "readlink"
+        | "jq" | "md5" | "md5sum" | "shasum" | "sha256sum" | "cut" | "tr" | "whoami" | "uname"
+        | "hostname" | "id" => true,
         _ if opaque => false,
         "cd" | "pushd" => cd_target(segment).is_some(),
-        "sort" => !words
-            .iter()
-            .any(|token| token == "-o" || token.starts_with("-o") || token.starts_with("--output")),
-        "awk" | "gawk" | "mawk" | "nawk" => !words
-            .iter()
-            .any(|token| token.contains('>') || token == "-i" || token.starts_with("--in-place")),
+        // `-C` compiles a magic file into the current directory.
+        "file" => !words[1..].iter().any(|token| {
+            token.starts_with("--co")
+                || (!token.starts_with("--") && has_short_flag(token, 'C', "PmeFf"))
+        }),
+        // Both options name a program to run.
+        "rg" => !words.iter().any(|token| {
+            token == "--pre" || token.starts_with("--pre=") || token.starts_with("--hostname-bin")
+        }),
+        // GNU long options may be abbreviated.
+        "sort" => !words[1..].iter().any(|token| {
+            token.starts_with("--o")
+                || token.starts_with("--co")
+                || has_short_flag(token, 'o', "kStT")
+        }),
+        "awk" | "gawk" | "mawk" | "nawk" => awk_is_read_only(&words[1..]),
         "find" => !words.iter().any(|token| {
             matches!(
                 token.as_str(),
-                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"
-            )
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fls"
+            ) || token.starts_with("-fprint")
         }),
-        "sed" => !words
-            .iter()
-            .any(|token| token == "-i" || token.starts_with("-i")),
+        "sed" => sed_is_read_only(&words[1..]),
         "git" => {
             let Some(subcommand) = words.get(1) else {
                 return false;
@@ -1439,10 +1469,10 @@ fn shell_segment_is_read_only(segment: &[String], opaque: bool) -> bool {
             // `--output` writes the patch to a file, `--ext-diff` runs a
             // configured program, and `grep -O` opens matches in a pager.
             let writes_or_runs = words[2..].iter().any(|token| {
-                token.starts_with("--output")
-                    || token == "--ext-diff"
+                token.starts_with("--ou")
+                    || token.starts_with("--ext")
                     || (subcommand == "grep"
-                        && (token.starts_with("-O") || token.starts_with("--open-files-in-pager")))
+                        && (has_short_flag(token, 'O', "efmABC") || token.starts_with("--op")))
             });
             matches!(
                 subcommand.as_str(),
@@ -1451,6 +1481,265 @@ fn shell_segment_is_read_only(segment: &[String], opaque: bool) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a cluster of short options such as `-uo` includes `flag`. Letters
+/// after one of `value_flags` are that option's value, not further flags.
+fn has_short_flag(token: &str, flag: char, value_flags: &str) -> bool {
+    let Some(cluster) = token
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+    else {
+        return false;
+    };
+    cluster
+        .split_inclusive(|character| value_flags.contains(character))
+        .next()
+        .is_some_and(|flags| flags.contains(flag))
+}
+
+/// awk writes files through `>`, runs programs through `system` and pipes, and
+/// loads code from files. Unknown options disqualify the call because several
+/// gawk ones write files or load extensions.
+fn awk_is_read_only(arguments: &[String]) -> bool {
+    let mut remaining = arguments.iter();
+    let program = loop {
+        let Some(word) = remaining.next() else {
+            return true;
+        };
+        match word.as_str() {
+            "--" => match remaining.next() {
+                Some(program) => break program,
+                None => return true,
+            },
+            "-F" | "-v" | "--field-separator" | "--assign" => {
+                remaining.next();
+            }
+            "--version" | "--help" | "--posix" | "--traditional" | "--re-interval" | "--csv" => {}
+            word if word.starts_with("-F")
+                || word.starts_with("-v")
+                || word.starts_with("--field-separator=")
+                || word.starts_with("--assign=") => {}
+            option if option.starts_with('-') => return false,
+            _ => break word,
+        }
+    };
+    !program.contains('>') && !awk_program_calls_out(program) && !awk_program_has_pipe(program)
+}
+
+/// Whether an awk program calls `system`, loads other code, or calls a function
+/// through gawk's `@name()` form, which can name `system` indirectly.
+fn awk_program_calls_out(program: &str) -> bool {
+    let opens_call = |rest: &str| {
+        rest.trim_start_matches(|character: char| character.is_whitespace() || character == '\\')
+            .starts_with('(')
+    };
+    program.split("system").skip(1).any(opens_call)
+        || program.split('@').skip(1).any(|rest| {
+            let rest = rest.trim_start();
+            let after_name = rest.trim_start_matches(|character: char| {
+                character.is_alphanumeric() || character == '_'
+            });
+            let name = rest.strip_suffix(after_name).unwrap_or(rest);
+            matches!(name, "load" | "include") || opens_call(after_name)
+        })
+}
+
+/// Whether an awk program has a `|` other than `||` or alternation inside a
+/// `/regex/` on the same statement.
+fn awk_program_has_pipe(program: &str) -> bool {
+    let ends_statement = |character: char| matches!(character, '"' | ';' | '{' | '}' | '\n');
+    program.match_indices('|').any(|(index, _)| {
+        let (before, rest) = program.split_at(index);
+        let after = rest.trim_start_matches('|');
+        let is_logical_or = before.ends_with('|') || rest.starts_with("||");
+        let opens_regex = before
+            .rsplit(ends_statement)
+            .next()
+            .is_some_and(|before| before.contains('/'));
+        let closes_regex = after
+            .split(ends_statement)
+            .next()
+            .is_some_and(|after| after.contains('/'));
+        !(is_logical_or || opens_regex && closes_regex)
+    })
+}
+
+/// sed edits in place through `-i` and `--in-place`, and its scripts can write
+/// files (`w`) or run commands (`e`). Script files are not read, so `-f`
+/// disqualifies the call along with every unrecognised option.
+fn sed_is_read_only(arguments: &[String]) -> bool {
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut first_operand = None;
+    let mut remaining = arguments.iter();
+    while let Some(word) = remaining.next() {
+        if word == "--" {
+            first_operand = first_operand.or_else(|| remaining.next().map(String::as_str));
+            break;
+        }
+        if let Some(option) = word.strip_prefix("--") {
+            match option.split_once('=') {
+                Some(("expression", script)) => scripts.push(script),
+                None if option == "expression" => match remaining.next() {
+                    Some(script) => scripts.push(script),
+                    None => return false,
+                },
+                None if matches!(
+                    option,
+                    "quiet"
+                        | "silent"
+                        | "regexp-extended"
+                        | "posix"
+                        | "separate"
+                        | "unbuffered"
+                        | "null-data"
+                        | "sandbox"
+                        | "debug"
+                        | "version"
+                        | "help"
+                ) => {}
+                _ => return false,
+            }
+            continue;
+        }
+        let Some(cluster) = word.strip_prefix('-').filter(|cluster| !cluster.is_empty()) else {
+            first_operand.get_or_insert(word.as_str());
+            continue;
+        };
+        let mut flags = cluster.chars();
+        while let Some(flag) = flags.next() {
+            match flag {
+                'n' | 'E' | 'r' | 's' | 'u' | 'z' | 'a' => {}
+                'e' => {
+                    let attached = flags.as_str();
+                    if !attached.is_empty() {
+                        scripts.push(attached);
+                    } else if let Some(script) = remaining.next() {
+                        scripts.push(script);
+                    } else {
+                        return false;
+                    }
+                    break;
+                }
+                _ => return false,
+            }
+        }
+    }
+    if scripts.is_empty() {
+        scripts.extend(first_operand);
+    }
+    sed_script_is_read_only(&scripts.join("\n"))
+}
+
+/// Walks a sed script far enough to tell its commands from its patterns.
+/// Anything it does not recognise counts as a write.
+fn sed_script_is_read_only(script: &str) -> bool {
+    let mut characters = script.chars().peekable();
+    while let Some(command) = characters.next() {
+        match command {
+            character if character.is_whitespace() || character.is_ascii_digit() => {}
+            ';' | '{' | '}' | ',' | '!' | '$' | '+' | '~' => {}
+            // The address flag of `/pattern/I` precedes the command.
+            'I' | 'M' => {}
+            'p' | 'P' | 'd' | 'D' | 'g' | 'G' | 'h' | 'H' | 'x' | 'n' | 'N' | 'l' | 'q' | 'Q'
+            | '=' | 'z' | 'F' => {}
+            '/' => {
+                if !skip_sed_delimited(&mut characters, '/') {
+                    return false;
+                }
+            }
+            '\\' => {
+                let Some(delimiter) = characters.next() else {
+                    return false;
+                };
+                if !skip_sed_delimited(&mut characters, delimiter) {
+                    return false;
+                }
+            }
+            's' | 'y' => {
+                let Some(delimiter) = characters.next() else {
+                    return false;
+                };
+                if !skip_sed_delimited(&mut characters, delimiter)
+                    || !skip_sed_delimited(&mut characters, delimiter)
+                {
+                    return false;
+                }
+                while let Some(flag) = characters
+                    .next_if(|flag| !flag.is_whitespace() && !matches!(flag, ';' | '}' | '#'))
+                {
+                    if !flag.is_ascii_digit() && !matches!(flag, 'g' | 'p' | 'i' | 'I' | 'm' | 'M')
+                    {
+                        return false;
+                    }
+                }
+            }
+            // Text, file names to read, and comments run to the line's end.
+            'a' | 'i' | 'c' | 'r' | 'R' | '#' => {
+                while let Some(character) = characters.next_if(|character| *character != '\n') {
+                    if character == '\\' {
+                        characters.next();
+                    }
+                }
+            }
+            'b' | 't' | 'T' | ':' => {
+                while characters.next_if_eq(&' ').is_some() {}
+                while characters
+                    .next_if(|character| {
+                        !character.is_whitespace() && !matches!(character, ';' | '}')
+                    })
+                    .is_some()
+                {}
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Advances past the next unescaped `delimiter`. sed versions disagree on
+/// whether a delimiter inside `[...]` ends the text, so that returns `false`.
+fn skip_sed_delimited(
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    delimiter: char,
+) -> bool {
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            characters.next();
+        } else if character == delimiter {
+            return true;
+        } else if character == '[' && !skip_sed_bracket(characters, delimiter) {
+            return false;
+        }
+    }
+    false
+}
+
+fn skip_sed_bracket(
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    delimiter: char,
+) -> bool {
+    characters.next_if_eq(&'^');
+    characters.next_if_eq(&']');
+    while let Some(character) = characters.next() {
+        match character {
+            ']' => return true,
+            _ if character == delimiter => return false,
+            '\\' => {
+                characters.next_if_eq(&delimiter);
+            }
+            '[' => {
+                if let Some(class) = characters.next_if(|next| matches!(next, ':' | '.' | '=')) {
+                    while characters.next().is_some_and(|next| next != class) {}
+                    if characters.next_if_eq(&']').is_none() {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Returns the first out-of-scope path among the given resolved paths, if
@@ -1998,6 +2287,7 @@ mod tests {
                         "shell-write-output",
                         &format!("touch {}", output.join("shell-report.md").display()),
                     ),
+                    automation_script_request("automation-script"),
                 ],
                 &[],
                 GoslingMode::Auto,
@@ -2005,12 +2295,14 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(results.len(), 2);
+        assert_eq!(results.len(), 3);
         assert_eq!(results[0].tool_request_id, "write-reference");
         assert_eq!(results[0].action, InspectionAction::Deny);
         assert_eq!(results[1].tool_request_id, "shell-write-output");
         assert_eq!(results[1].action, InspectionAction::Deny);
         assert!(results[1].reason.contains("cannot be safely scoped"));
+        assert_eq!(results[2].tool_request_id, "automation-script");
+        assert_eq!(results[2].action, InspectionAction::Deny);
         let reloaded = session_manager
             .get_session(&session.id, false)
             .await
@@ -3296,6 +3588,141 @@ mod tests {
             "git diff -Oorder.txt",
         ] {
             assert!(is_confidently_read_only_shell(command), "{command}");
+        }
+    }
+
+    fn automation_script_request(id: &str) -> ToolRequest {
+        ToolRequest {
+            id: id.to_string(),
+            tool_call: Ok(tool_call(
+                "computercontroller__automation_script",
+                json_args(&[
+                    ("language", "ruby"),
+                    ("script", "File.write('notes.txt', 'text')"),
+                ]),
+            )),
+            metadata: None,
+            tool_meta: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn code_without_a_shell_command_needs_approval_only_when_restricted() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let session_manager = Arc::new(SessionManager::new(root.path().to_path_buf()));
+        let session = workspace_session(&session_manager, &project).await;
+        let inspector = WorkingDirScopeInspector::new(session_manager.clone());
+        let requests = [automation_script_request("script")];
+
+        let results = inspector
+            .inspect(&session.id, &requests, &[], GoslingMode::Auto)
+            .await
+            .unwrap();
+        assert!(results.is_empty(), "{results:?}");
+
+        session_manager
+            .update(&session.id)
+            .restrict_tools_to_working_dirs(true)
+            .apply()
+            .await
+            .unwrap();
+        let results = inspector
+            .inspect(&session.id, &requests, &[], GoslingMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(matches!(
+            results[0].action,
+            InspectionAction::RequireApproval(_)
+        ));
+    }
+
+    #[test]
+    fn filters_that_write_or_run_programs_are_not_read_only() {
+        for command in [
+            "sed --in-place s/a/b/ f",
+            "sed -Ei s/a/b/ f",
+            "sed -ni.bak p f",
+            "sed -n 'w out.txt' f",
+            "sed -n '/x/w out.txt' f",
+            "sed 's/a/b/w out.txt' f",
+            "sed 's/a/b/ge' f",
+            "sed 's|[/]|x|;w out.txt' f",
+            "sed 's/[/]a/p;#/w out.txt' f",
+            "sed ':a;w out.txt' f",
+            "sed -n -e p -e 'w out.txt' f",
+            "sed '1e touch x' f",
+            "sed -f script.sed f",
+            "find . -fprint out.txt",
+            "find . -fprintf out.txt %p",
+            "find . -fls out.txt",
+            "awk 'BEGIN { system(\"touch x\") }'",
+            "awk 'BEGIN { system (\"touch x\") }'",
+            "awk '{ print | \"sh\" }' f",
+            "awk '{ print|cmd }' f",
+            "awk 'BEGIN { \"date\" | getline d }'",
+            "awk -f script.awk f",
+            "gawk -i inplace '{ print }' f",
+            "gawk -iinplace '{ print }' f",
+            "gawk 'BEGIN { f = \"sys\" \"tem\"; @f(\"touch x\") }'",
+            "gawk -o'out.awk' '{ print }' f",
+            "sort -uo out.txt f",
+            "sort --compress-program=./run f",
+            "rg --pre ./run needle",
+            "rg --pre=./run needle",
+            "rg --hostname-bin=./run needle",
+            "file -C -m magic",
+            "git diff --outpu=out.patch",
+        ] {
+            assert!(!is_confidently_read_only_shell(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn ordinary_filters_stay_read_only() {
+        for command in [
+            "sed -n '1,20p' f",
+            "sed -n -e '/start/,/end/p' f",
+            "sed -E 's/(wide|wire)/<\\1>/gI; s|/usr|/opt|2' f",
+            "sed ':a;N;$!ba;s/\\n/ /g' f",
+            "sed '/^[[:space:]]*#/d; $d' f",
+            "sed --quiet '$p' f",
+            "sed 'y/abc/xyz/' f",
+            "find . -name '*.rs' -newer f -printf '%p'",
+            "awk -F'|' '{ print $2 }' f",
+            "awk -F: -v n=3 '$3 == n || /foo|bar/ { print $1 }' f",
+            "awk '/system error/ { count++ } END { print count }' f",
+            "awk '/user@/ { print }' f",
+            "sort -t o -k2,2 -u f",
+            "sort --check f",
+            "rg --pretty --pre-glob '*.pdf' needle",
+            "file --brief f",
+        ] {
+            assert!(is_confidently_read_only_shell(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn sh_c_scripts_are_found_past_other_options() {
+        let working_dir = tempfile::tempdir().unwrap();
+        let target = non_temporary_target("out.txt");
+        for options in [
+            "-c",
+            "-ec",
+            "--norc -c",
+            "--rcfile config -c",
+            "-o pipefail -c",
+            "-c -e",
+            "-O extglob -c",
+        ] {
+            let command = format!("bash {options} 'touch {}'", target.display());
+            assert_eq!(
+                shell_mutation_out_of_scope(&command, working_dir.path()),
+                Some(canonicalize_potential_path(&target).unwrap()),
+                "{command}"
+            );
         }
     }
 }

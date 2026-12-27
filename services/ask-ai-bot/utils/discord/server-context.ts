@@ -2,8 +2,11 @@ import type { Guild, TextChannel } from "discord.js";
 import { ChannelType, PermissionFlagsBits } from "discord.js";
 
 function isPublicChannel(ch: TextChannel, guild: Guild): boolean {
-  const everyoneOverwrite = ch.permissionOverwrites.cache.get(guild.id);
-  return !everyoneOverwrite?.deny.has(PermissionFlagsBits.ViewChannel);
+  // Resolves the role's own permissions, not only this channel's overwrites:
+  // a server can hide every channel by default.
+  return ch
+    .permissionsFor(guild.roles.everyone)
+    .has(PermissionFlagsBits.ViewChannel);
 }
 
 export async function buildServerContext(guild: Guild): Promise<string> {

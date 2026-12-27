@@ -417,10 +417,16 @@ fn transition_queues_behind_the_previewed_active_turn_and_includes_its_output() 
                         "targetModel": TEST_MODEL,
                     }),
                 )
-                .await
-                .unwrap();
-                if preview.get("queuedAfterRunId").is_some() {
-                    break preview;
+                .await;
+                match preview {
+                    Ok(preview) if preview.get("queuedAfterRunId").is_some() => break preview,
+                    Ok(_) => {}
+                    // The active turn is still writing, so a preview may see the
+                    // session change under it and refuse.
+                    Err(error)
+                        if format!("{error:?}")
+                            .contains("session changed during handoff selection") => {}
+                    Err(error) => panic!("{error:?}"),
                 }
                 tokio::task::yield_now().await;
             }

@@ -42,6 +42,18 @@ pub struct PermissionManager {
 
 /// Shared by `PermissionManager::get_permission` and `PermissionSnapshot` so a
 /// batched read can never disagree with a single authority decision.
+/// DNS names ignore case and a trailing root dot, so a saved decision for one
+/// spelling of a domain covers the others. Every other principal is exact.
+fn is_same_principal(category: &str, stored: &str, requested: &str) -> bool {
+    if category == EGRESS_DOMAIN_PERMISSION {
+        stored
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(requested.trim_end_matches('.'))
+    } else {
+        stored == requested
+    }
+}
+
 fn lookup_permission(
     permissions: &HashMap<String, PermissionConfig>,
     category: &str,
@@ -53,19 +65,19 @@ fn lookup_permission(
     if permission_config
         .never_allow
         .iter()
-        .any(|entry| entry == principal_name)
+        .any(|entry| is_same_principal(category, entry, principal_name))
     {
         Some(PermissionLevel::NeverAllow)
     } else if permission_config
         .always_allow
         .iter()
-        .any(|entry| entry == principal_name)
+        .any(|entry| is_same_principal(category, entry, principal_name))
     {
         Some(PermissionLevel::AlwaysAllow)
     } else if permission_config
         .ask_before
         .iter()
-        .any(|entry| entry == principal_name)
+        .any(|entry| is_same_principal(category, entry, principal_name))
     {
         Some(PermissionLevel::AskBefore)
     } else {
@@ -202,13 +214,13 @@ impl PermissionManager {
             for (principal_name, level) in updates {
                 permission_config
                     .always_allow
-                    .retain(|principal| principal != principal_name);
+                    .retain(|principal| !is_same_principal(category, principal, principal_name));
                 permission_config
                     .ask_before
-                    .retain(|principal| principal != principal_name);
+                    .retain(|principal| !is_same_principal(category, principal, principal_name));
                 permission_config
                     .never_allow
-                    .retain(|principal| principal != principal_name);
+                    .retain(|principal| !is_same_principal(category, principal, principal_name));
 
                 match level {
                     PermissionLevel::AlwaysAllow => {
@@ -474,6 +486,34 @@ mod tests {
         let second = PermissionManager::for_config_dir(temp_dir.path().to_path_buf());
 
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn egress_domain_decisions_ignore_case_and_the_root_dot() {
+        let (manager, _temp_dir) = create_test_permission_manager();
+        manager
+            .update_egress_domain_permission("Blocked.Example", PermissionLevel::NeverAllow)
+            .unwrap();
+        for spelling in ["blocked.example", "BLOCKED.example", "blocked.example."] {
+            assert_eq!(
+                manager.get_egress_domain_permission(spelling),
+                Some(PermissionLevel::NeverAllow),
+                "{spelling}"
+            );
+        }
+
+        manager
+            .update_egress_domain_permission("blocked.example", PermissionLevel::AlwaysAllow)
+            .unwrap();
+        assert_eq!(
+            manager.get_egress_domain_permission("Blocked.Example"),
+            Some(PermissionLevel::AlwaysAllow)
+        );
+
+        manager
+            .update_user_permission("Shell", PermissionLevel::AlwaysAllow)
+            .unwrap();
+        assert_eq!(manager.get_user_permission("shell"), None);
     }
 
     #[test]

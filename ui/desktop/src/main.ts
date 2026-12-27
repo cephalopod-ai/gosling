@@ -703,6 +703,9 @@ async function handleFileOpen(filePath: string) {
       return;
     }
 
+    // Dropping a folder on the dock icon can launch the app, and macOS sends
+    // `open-file` before windows and network requests are available.
+    await app.whenReady();
     const targetDir = directoryForNativeSelection(filePath);
     rendererDirectoryGrants.grantSelectedPath(0, targetDir);
     addRecentDir(targetDir);

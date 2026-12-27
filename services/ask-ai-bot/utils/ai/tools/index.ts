@@ -112,7 +112,7 @@ export const aiTools = {
   }),
   view_codebase: tool({
     description:
-      "View source code file(s) from the gosling codebase. Paths are relative to the repository root (e.g., 'crates/gosling/src/agents/agent.rs' or 'ui/desktop/src/App.tsx').",
+      "View source code file(s) from the gosling codebase. Paths are relative to the repository root (e.g., 'crates/gosling/src/agents/agent.rs' or 'ui/desktop/src/App.tsx'). Only works within ui/ and crates/.",
     inputSchema: z.object({
       filePaths: z
         .union([z.string(), z.array(z.string())])

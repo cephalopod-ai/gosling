@@ -951,7 +951,7 @@ impl ComputerControllerServer {
             result.push_str(&format!("\n\nOutput saved to: {}", cache_path.display()));
 
             // Register as a resource
-            self.register_as_resource(&cache_path, "text")?;
+            self.register_as_resource(&cache_path, "text/plain")?;
         }
 
         Ok(if status.success() {
@@ -1085,7 +1085,7 @@ impl ComputerControllerServer {
             result.push_str(&format!("\n\nOutput saved to: {}", cache_path.display()));
 
             // Register as a resource
-            self.register_as_resource(&cache_path, "text")?;
+            self.register_as_resource(&cache_path, "text/plain")?;
         }
 
         Ok(CallToolResult::success(vec![Content::text(result)]))

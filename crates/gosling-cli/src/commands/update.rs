@@ -81,6 +81,7 @@ struct AttestationEntry {
     bundle: serde_json::Value,
 }
 
+const RELEASE_REPOSITORY_URL: &str = "https://github.com/cephalopod-ai/gosling";
 const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
 fn sanitized_token(token: Option<&str>) -> Option<&str> {
@@ -178,12 +179,21 @@ fn verify_bundle(
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("No identity in certificate"))?;
 
-    let expected = format!("/.github/workflows/{workflow}");
-    if !identity.contains(&expected) {
-        bail!("Workflow mismatch: expected {workflow}, got {identity}");
+    if !is_release_workflow_identity(identity, workflow) {
+        bail!("Workflow mismatch: expected {workflow} in {RELEASE_REPOSITORY_URL}, got {identity}");
     }
 
     Ok(())
+}
+
+/// GitHub issues certificates to every repository, so the workflow file name
+/// alone does not show that this repository built the artifact.
+fn is_release_workflow_identity(identity: &str, workflow: &str) -> bool {
+    identity
+        .strip_prefix(RELEASE_REPOSITORY_URL)
+        .and_then(|rest| rest.strip_prefix("/.github/workflows/"))
+        .and_then(|rest| rest.strip_prefix(workflow))
+        .is_some_and(|git_ref| git_ref.starts_with('@'))
 }
 
 async fn verify_provenance(archive_data: &[u8], tag: &str) -> Result<()> {
@@ -641,6 +651,33 @@ fn copy_dlls(extracted_binary: &Path, current_exe: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn provenance_accepts_only_this_repositorys_workflow() {
+        let prefix = "https://github.com/cephalopod-ai/gosling/.github/workflows";
+        assert!(is_release_workflow_identity(
+            &format!("{prefix}/release.yml@refs/tags/v1.6.0"),
+            "release.yml"
+        ));
+        assert!(is_release_workflow_identity(
+            &format!("{prefix}/canary.yml@refs/heads/main"),
+            "canary.yml"
+        ));
+
+        for identity in [
+            "https://github.com/attacker/gosling/.github/workflows/release.yml@refs/tags/v1.6.0",
+            "https://github.com/cephalopod-ai/other/.github/workflows/release.yml@refs/heads/main",
+            "https://github.com/cephalopod-ai/gosling-fork/.github/workflows/release.yml@refs/heads/main",
+            "https://github.com/cephalopod-ai/gosling/.github/workflows/canary.yml@refs/heads/main",
+            "https://github.com/cephalopod-ai/gosling/.github/workflows/release.yml.yml@refs/heads/main",
+            "https://github.com/cephalopod-ai/gosling/.github/workflows/release.yml",
+        ] {
+            assert!(
+                !is_release_workflow_identity(identity, "release.yml"),
+                "{identity}"
+            );
+        }
+    }
 
     #[test]
     fn test_asset_name_valid() {

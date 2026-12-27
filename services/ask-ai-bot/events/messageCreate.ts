@@ -9,6 +9,11 @@ import { answerQuestion } from "../utils/ai";
 import { buildServerContext } from "../utils/discord/server-context";
 import { logger } from "../utils/logger";
 
+// Fetches every channel, so callers only ask for it once they will answer.
+async function fetchServerContext(message: Message): Promise<string> {
+  return message.guild ? buildServerContext(message.guild) : "";
+}
+
 export default {
   event: Events.MessageCreate,
   handler: async (
@@ -18,8 +23,6 @@ export default {
     if (message.author.bot) return;
 
     const questionChannelId = process.env.QUESTION_CHANNEL_ID;
-    const guild = message.guild;
-    const serverContext = guild ? await buildServerContext(guild) : "";
 
     // Handle messages in threads
     if (message.channel.isThread()) {
@@ -48,7 +51,7 @@ export default {
         if (message.reference?.messageId) {
           isReplyToBot = await message.channel.messages
             .fetch(message.reference.messageId)
-            .then((msg) => msg.author.bot)
+            .then((msg) => msg.author.id === message.client.user?.id)
             .catch(() => false);
         }
 
@@ -75,7 +78,7 @@ export default {
           thread: message.channel,
           userId: message.author.id,
           messageHistory: sortedMessages,
-          serverContext,
+          serverContext: await fetchServerContext(message),
         });
 
         logger.verbose(
@@ -91,7 +94,10 @@ export default {
     if (questionChannelId && message.channelId === questionChannelId) {
       if (message.channel.type === ChannelType.GuildText) {
         try {
-          let threadName = message.content.trim();
+          // Messages with only an attachment have no text to name a thread.
+          let threadName =
+            message.content.trim() ||
+            `Question from ${message.author.username}`;
           if (threadName.length > 100) {
             threadName = threadName.substring(0, 97) + "...";
           }
@@ -109,7 +115,7 @@ export default {
             thread,
             userId: message.author.id,
             statusMessage,
-            serverContext,
+            serverContext: await fetchServerContext(message),
           });
 
           logger.verbose(`Answered question for ${message.author.username}`);

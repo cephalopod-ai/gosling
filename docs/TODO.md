@@ -39,6 +39,29 @@ gives the evidence. The Medium and Low rows were rechecked later that day; the
 - [x] **Low · IOP-GOS-024** — Long bot replies can lose indentation or split a Unicode character. Fixed 2026-12-26: no text is dropped and no character is split. Code fences are still not repeated in each part.
 - [x] **Low · CMP-GOS-025** — Version and evidence pointers disagree with the checkout. Fixed 2026-12-20: README and the workspace both state 1.6.0. Other evidence pointers were not rechecked.
 
+## 2026-12-27 blind source audit
+
+New findings from the [audit and repair log](logs/session/2026-12-27-blind-source-audit-and-repairs.md). AUD-GOS-126 to 129 are open.
+
+- [x] **High · AUD-GOS-112** — A crafted URL can pass as a local address and skip network approval.
+- [x] **Medium · AUD-GOS-113** — A saved domain decision misses other spellings of the same domain.
+- [x] **Medium · AUD-GOS-114** — `curl` and `wget` without a scheme, and `ssh://`-style URLs, are not seen as network destinations.
+- [x] **High · AUD-GOS-115** — `automation_script` counts as read-only and skips the folder rules.
+- [x] **Medium · AUD-GOS-116** — `sed`, `find`, `awk`, `sort`, `rg` and `file` options that write or run programs count as read-only.
+- [x] **Low · AUD-GOS-117** — `bash --norc -c` hides the script from the folder check.
+- [x] **Medium · AUD-GOS-118** — The malicious-package check can look up the wrong word instead of the package.
+- [x] **Low · AUD-GOS-119** — The updater does not check which repository a build certificate names.
+- [x] **Medium · AUD-GOS-120** — The Ask AI bot can reveal private channel names and topics.
+- [x] **Medium · AUD-GOS-121** — The Ask AI bot can show its own `.env` when run from a checkout.
+- [x] **Low · AUD-GOS-122** — The bot fetches all channels for ignored messages, answers replies to other bots and fails on attachment-only questions.
+- [x] **Low · AUD-GOS-123** — Dropping a folder on the Dock icon can open a window before Desktop is ready.
+- [x] **Low · AUD-GOS-124** — Saved script output has an invalid MIME type.
+- [x] **Low · AUD-GOS-125** — Two tests can fail by timing.
+- [ ] **Medium · AUD-GOS-126** — A costly search pattern can block the Ask AI bot.
+- [ ] **Medium · AUD-GOS-127** — Variables set before a command, such as `GIT_EXTERNAL_DIFF`, are ignored by the read-only check.
+- [ ] **Low · AUD-GOS-128** — Package launchers other than `npx` and `uvx` are not checked for malicious packages.
+- [ ] **Low · AUD-GOS-129** — One summarizer test fails occasionally in full runs; cause unknown.
+
 ## 2026-12-26 source audit
 
 New findings from the [audit and repair log](logs/session/2026-12-26-source-audit-and-repairs.md). All except AUD-GOS-110 are fixed.

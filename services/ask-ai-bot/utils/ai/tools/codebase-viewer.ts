@@ -1,11 +1,8 @@
 import fs from "fs";
 import path from "path";
+import { resolveBrowsablePath } from "./codebase-paths";
 
 const GITHUB_BASE_URL = "https://github.com/cephalopod-ai/gosling/blob/main";
-
-function getCodebaseDir(): string {
-  return process.env.CODEBASE_PATH || path.join(process.cwd(), "../..");
-}
 
 function generateGitHubUrl(filePath: string, startLine?: number): string {
   const url = `${GITHUB_BASE_URL}/${filePath}`;
@@ -25,12 +22,7 @@ function getCodeChunk(
   totalLines: number;
   githubUrl: string;
 } {
-  const baseDir = path.resolve(getCodebaseDir());
-  const fullPath = path.resolve(path.join(baseDir, filePath));
-
-  if (!fullPath.startsWith(baseDir + "/")) {
-    throw new Error("Invalid file path - directory traversal not allowed");
-  }
+  const fullPath = resolveBrowsablePath(filePath);
 
   if (!fs.existsSync(fullPath)) {
     throw new Error(`File not found: ${filePath}`);

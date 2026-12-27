@@ -36,6 +36,8 @@ function makeExecutable(filePath: string, contents: string): string {
   return filePath;
 }
 
+// Fixture scripts must publish with `mv`: a plain redirect creates the file
+// before its content is complete, and this would return a partial read.
 async function waitForFileLines(filePath: string): Promise<string[]> {
   for (let attempt = 0; attempt < 500; attempt += 1) {
     if (fs.existsSync(filePath)) {
@@ -316,7 +318,7 @@ exit 1
         path.join(tempDir, 'gosling'),
         [
           '#!/usr/bin/env sh',
-          'printf "%s\\n" "$@" > "$TEST_ARGS_PATH"',
+          'printf "%s\\n" "$@" > "$TEST_ARGS_PATH.tmp" && mv "$TEST_ARGS_PATH.tmp" "$TEST_ARGS_PATH"',
           'while true; do sleep 1; done',
           '',
         ].join('\n')
@@ -368,7 +370,7 @@ exit 1
         path.join(tempDir, 'gosling'),
         [
           '#!/usr/bin/env sh',
-          'printf "%s" "$GOSLING_SERVER__PARENT_PID" > "$TEST_PARENT_PID_PATH"',
+          'printf "%s" "$GOSLING_SERVER__PARENT_PID" > "$TEST_PARENT_PID_PATH.tmp" && mv "$TEST_PARENT_PID_PATH.tmp" "$TEST_PARENT_PID_PATH"',
           'while true; do sleep 1; done',
           '',
         ].join('\n')
@@ -401,7 +403,7 @@ exit 1
         path.join(tempDir, 'gosling'),
         [
           '#!/usr/bin/env sh',
-          'printf "%s" "$GOSLING_KEYRING_NONINTERACTIVE" > "$TEST_KEYRING_MODE_PATH"',
+          'printf "%s" "$GOSLING_KEYRING_NONINTERACTIVE" > "$TEST_KEYRING_MODE_PATH.tmp" && mv "$TEST_KEYRING_MODE_PATH.tmp" "$TEST_KEYRING_MODE_PATH"',
           'while true; do sleep 1; done',
           '',
         ].join('\n')
@@ -479,7 +481,7 @@ exit 1
         path.join(tempDir, 'gosling'),
         [
           '#!/usr/bin/env sh',
-          'printf "%s\\n" "$@" > "$TEST_ARGS_PATH"',
+          'printf "%s\\n" "$@" > "$TEST_ARGS_PATH.tmp" && mv "$TEST_ARGS_PATH.tmp" "$TEST_ARGS_PATH"',
           'printf "GOSLINGD_CERT_FINGERPRINT=DD:EE:FF\\n"',
           'while true; do sleep 1; done',
           '',
@@ -528,7 +530,7 @@ exit 1
       path.join(resourcesPath, 'bin', binaryName),
       [
         '#!/usr/bin/env sh',
-        'printf "%s\\n" "$@" > "$TEST_ARGS_PATH"',
+        'printf "%s\\n" "$@" > "$TEST_ARGS_PATH.tmp" && mv "$TEST_ARGS_PATH.tmp" "$TEST_ARGS_PATH"',
         'printf "GOSLINGD_CERT_FINGERPRINT=DD:EE:FF\\n"',
         'while true; do sleep 1; done',
         '',

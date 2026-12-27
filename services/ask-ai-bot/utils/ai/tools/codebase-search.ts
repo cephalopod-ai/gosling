@@ -1,6 +1,11 @@
 import fs from "fs";
 import path from "path";
 import { logger } from "../../logger";
+import {
+  BROWSABLE_DIRS,
+  getCodebaseDir,
+  resolveBrowsablePath,
+} from "./codebase-paths";
 
 export interface CodeSearchResult {
   filePath: string;
@@ -39,16 +44,9 @@ const IGNORED_DIRS = new Set([
   "coverage",
 ]);
 
-function getCodebaseDir(): string {
-  return process.env.CODEBASE_PATH || path.join(process.cwd(), "../..");
-}
-
 function getSearchableDirs(): { name: string; path: string }[] {
-  const base = path.resolve(getCodebaseDir());
-  return [
-    { name: "ui", path: path.join(base, "ui") },
-    { name: "crates", path: path.join(base, "crates") },
-  ];
+  const base = getCodebaseDir();
+  return BROWSABLE_DIRS.map((name) => ({ name, path: path.join(base, name) }));
 }
 
 function shouldSkipDir(dirName: string): boolean {
@@ -170,13 +168,7 @@ export function searchCodebase(
       continue;
     }
 
-    walkAndSearch(
-      dir.path,
-      pattern,
-      path.resolve(getCodebaseDir()),
-      allResults,
-      limit,
-    );
+    walkAndSearch(dir.path, pattern, getCodebaseDir(), allResults, limit);
   }
 
   logger.verbose(
@@ -188,12 +180,7 @@ export function searchCodebase(
 export function listCodebaseFiles(
   directory: string,
 ): { filePath: string; isDirectory: boolean }[] {
-  const baseDir = path.resolve(getCodebaseDir());
-  const targetDir = path.resolve(path.join(baseDir, directory));
-
-  if (!targetDir.startsWith(baseDir + "/")) {
-    throw new Error("Invalid path - directory traversal not allowed");
-  }
+  const targetDir = resolveBrowsablePath(directory);
 
   if (!fs.existsSync(targetDir)) {
     throw new Error(`Directory not found: ${directory}`);
@@ -207,7 +194,9 @@ export function listCodebaseFiles(
   try {
     const entries = fs.readdirSync(targetDir, { withFileTypes: true });
     return entries
-      .filter((entry) => !shouldSkipDir(entry.name))
+      .filter(
+        (entry) => !shouldSkipDir(entry.name) && !entry.name.startsWith("."),
+      )
       .map((entry) => ({
         filePath: path.join(directory, entry.name),
         isDirectory: entry.isDirectory(),
