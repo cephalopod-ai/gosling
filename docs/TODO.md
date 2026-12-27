@@ -10,10 +10,11 @@ they are **not independently re-verified against current source**, and the audit
 "Reconciliation of historical evidence" section maps several of them to existing rows below.
 Reconcile against those rows before starting new work. The High rows were rechecked
 against source on 2026-12-26; each row gives its result, and the [recheck log](logs/session/2026-12-26-high-findings-recheck.md)
-gives the evidence.
+gives the evidence. The Medium and Low rows were rechecked later that day; the
+[audit and repair log](logs/session/2026-12-26-source-audit-and-repairs.md) gives their evidence.
 
 - [x] **Critical · NEG-GOS-001** — Cache lookup failure can redirect Clear to the system temporary root (`crates/gosling-mcp`). Fixed 2026-12-26: the fallback is a private child of the temporary root, and Clear refuses any directory that is or contains the temporary root or home. See the [session log](logs/session/2026-12-26-computer-controller-cache-clear.md).
-- [~] **High · STT-GOS-002** — Managed child failure or interruption can become success (Orchestrator). Mostly repaired 2026-12-20 (`ef693f80e`, `b53e6fd94`): a child's terminal error, timeout, interrupt or lost lease now fails the call and keeps any partial text. Open: an interrupt that lands during the child's last step can still end as success, because nothing rechecks the child's cancellation after its reply ends. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#stt-gos-002).
+- [x] **High · STT-GOS-002** — Managed child failure or interruption can become success (Orchestrator). Mostly repaired 2026-12-20 (`ef693f80e`, `b53e6fd94`). Finished 2026-12-26: an interrupt during the child's last step now fails the call and keeps the partial text. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#stt-gos-002).
 - [x] **High · WFG-GOS-003** — Desktop can send an old message while its replacement is being edited (MessageQueue/ChatInput). Fixed 2026-12-26: the queue holds while a queued message is being edited, Save and Cancel no longer resume or unpause it, and a sent message is removed by its ID. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#queued-message-edits-wfg-gos-003).
 - [~] **High · DAT-GOS-004** — An ordinary external revert can block every later restore (output revisions). Mitigated 2026-12-20 (`b53e6fd94`): restoring the latest revision now clears the refusal. Open: a deliberate external revert is still reported as a possible interrupted save and needs that extra restore first, because the check still infers write history from matching content. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#dat-gos-004).
 - [x] **High · DAT-GOS-005** — Spreadsheet export changes identifiers into numbers (document writer). Fixed 2026-12-26: a table cell becomes a number only when it is a plain decimal an `f64` keeps exactly; identifiers such as `00123`, `1E3`, `NaN` and long digit strings stay text. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#spreadsheet-cell-types-dat-gos-005).
@@ -21,22 +22,38 @@ gives the evidence.
 - [x] **High · CON-GOS-007** — Separate controller instances can overwrite each other's cached output. Fixed 2026-12-26: cache files get random names and are created exclusively, and screenshots get their own new folders. See the [session log](logs/session/2026-12-26-computer-controller-cache-clear.md#cache-file-names-con-gos-007).
 - [x] **High · CON-GOS-008** — Linux multi-command automation shares one script file. Fixed 2026-12-20 (`b53e6fd94`): the generated script reaches `python3` on standard input, so there is no shared file. Its regression test runs only on Linux and was not run on 2026-12-26. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#con-gos-008).
 - [ ] **High · DAT-GOS-009** — Acknowledged steering has no durable receipt across a crash. Still present on 2026-12-26 by source reading. See the [recheck log](logs/session/2026-12-26-high-findings-recheck.md#dat-gos-009).
-- [ ] **Medium · STT-GOS-010** — A managed child can ask a question nobody can answer.
-- [ ] **Medium · REL-GOS-011** — Dropped provider questions leave global pending entries.
-- [ ] **Medium · TMP-GOS-012** — Timed-out status checks can block later checks on a new connection.
-- [ ] **Medium · WFG-GOS-013** — Terminal input disappears after session creation fails (Ink).
-- [ ] **Medium · CON-GOS-014** — Loading a running task removes it from other observers (Summon).
-- [ ] **Medium · REL-GOS-015** — Late frontend results accumulate without an expiry boundary.
-- [ ] **Medium · REL-GOS-016** — Computer control can block runtime workers without an execution deadline.
-- [ ] **Medium · IOP-GOS-017** — MCP resource reads can lose all content.
-- [ ] **Medium · CAS-GOS-018** — Resource listing can report an empty success during a total outage.
-- [ ] **Medium · IOP-GOS-019** — A corrupt PNG can panic the DOCX image path.
-- [ ] **Medium · INV-GOS-020** — Terminal re-enable reconstructs an incomplete extension.
-- [ ] **Medium · REL-GOS-021** — An unrelated large file can block a scoped checks-only review.
-- [ ] **Low · CMP-GOS-022** — Model mapping checks turn missing evidence into an empty baseline.
-- [ ] **Low · WFG-GOS-023** — Terminal diff can label an interrupted command clean.
-- [ ] **Low · IOP-GOS-024** — Long bot replies can lose indentation or split a Unicode character.
-- [ ] **Low · CMP-GOS-025** — Version and evidence pointers disagree with the checkout.
+- [x] **Medium · STT-GOS-010** — A managed child can ask a question nobody can answer. Fixed 2026-12-20 (`ef693f80e`): a question, approval or frontend tool the child cannot get answered fails the call at once.
+- [x] **Medium · REL-GOS-011** — Dropped provider questions leave global pending entries. Fixed 2026-12-20 (`ef693f80e`): the pending entry is removed when its owner is dropped.
+- [x] **Medium · TMP-GOS-012** — Timed-out status checks can block later checks on a new connection. Fixed 2026-12-26: a pending check is shared only within one connection.
+- [x] **Medium · WFG-GOS-013** — Terminal input disappears after session creation fails (Ink). Fixed 2026-12-26: the prompt stays queued, and Enter retries the session and then sends it.
+- [ ] **Medium · CON-GOS-014** — Loading a running task removes it from other observers (Summon). Still present on 2026-12-26 by source reading: a task being loaded is in neither registry for up to five minutes.
+- [x] **Medium · REL-GOS-015** — Late frontend results accumulate without an expiry boundary. Fixed 2026-12-20 (`b53e6fd94`): at most 128 unmatched results are kept, oldest dropped first.
+- [x] **Medium · REL-GOS-016** — Computer control can block runtime workers without an execution deadline. Fixed 2026-12-20 (`b53e6fd94`): helpers run asynchronously with capped output and a 300-second limit. By source reading.
+- [x] **Medium · IOP-GOS-017** — MCP resource reads can lose all content. Fixed 2026-12-26: a cached file is read when requested, and binary parts are decoded or described.
+- [x] **Medium · CAS-GOS-018** — Resource listing can report an empty success during a total outage. Fixed 2026-12-26: a total outage is an error, and a partial one names the extensions that failed.
+- [x] **Medium · IOP-GOS-019** — A corrupt PNG can panic the DOCX image path. Fixed 2026-12-26: the image is decoded before the document is touched, so a bad one is an ordinary error.
+- [x] **Medium · INV-GOS-020** — Terminal re-enable reconstructs an incomplete extension. Fixed 2026-12-20 (`b53e6fd94`): the stored definition is passed back unchanged.
+- [x] **Medium · REL-GOS-021** — An unrelated large file can block a scoped checks-only review. Fixed 2026-12-26: a checks-only review collects only the selected patches.
+- [x] **Low · CMP-GOS-022** — Model mapping checks turn missing evidence into an empty baseline. Fixed 2026-12-26: a provider that cannot be queried keeps its last known results and is listed as not checked.
+- [x] **Low · WFG-GOS-023** — Terminal diff can label an interrupted command clean. Fixed 2026-12-26: a `git diff` that was killed is reported as failed.
+- [x] **Low · IOP-GOS-024** — Long bot replies can lose indentation or split a Unicode character. Fixed 2026-12-26: no text is dropped and no character is split. Code fences are still not repeated in each part.
+- [x] **Low · CMP-GOS-025** — Version and evidence pointers disagree with the checkout. Fixed 2026-12-20: README and the workspace both state 1.6.0. Other evidence pointers were not rechecked.
+
+## 2026-12-26 source audit
+
+New findings from the [audit and repair log](logs/session/2026-12-26-source-audit-and-repairs.md). All except AUD-GOS-110 are fixed.
+
+- [x] **High · AUD-GOS-101** — `write` and `edit` drop a script's executable bit, widen private files and replace links.
+- [x] **Medium · AUD-GOS-102** — `write_document` replaces a link instead of updating the document it points to.
+- [x] **Medium · AUD-GOS-103** — Two sessions editing one file at once can lose an edit that both report as saved.
+- [x] **Medium · AUD-GOS-104** — A model known only from the local catalog is hidden from the model picker.
+- [x] **Low · AUD-GOS-105** — Dated Claude IDs in the local catalog are never matched.
+- [x] **Medium · AUD-GOS-106** — Saving a queued message as blank resends the chat's last message.
+- [x] **Medium · AUD-GOS-107** — Interrupting `--no-session` startup can leave its private storage behind.
+- [x] **Low · AUD-GOS-108** — The hint after a failed `edit` points at the first blank line.
+- [x] **Low · AUD-GOS-109** — `tree` does not expand `~`, unlike the other file tools.
+- [x] **Low · AUD-GOS-111** — `gosling-test-support` does not compile on its own because it leaves three dependency features undeclared.
+- [ ] **Medium · AUD-GOS-110** — Queued Desktop messages are lost when their chat fails to load, because the error view replaces the queue. By source reading; the text stays in local message history.
 
 ## 2026-10-06 extension removal during restoration
 
