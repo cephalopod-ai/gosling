@@ -45,6 +45,7 @@ pub use plans::{
     PlanSnapshot, PlanStatus, PlanUpdate, SessionPlan, SessionPlanEvent, SessionPlanFeedback,
     SessionPlanRevision,
 };
+pub(crate) use redaction::installation_secret_redactor_blocking;
 pub use redaction::{
     installation_secret_redactor, redact_exported_session_json, redact_session_export,
     try_installation_secret_redactor,

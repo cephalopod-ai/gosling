@@ -30,9 +30,10 @@ jobs:
     - name: Extract version and base branch
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
       run: |
         VERSION=$(just get-tag-version)
-        BASE_BRANCH="${{ github.event.pull_request.base.ref }}"
+        BASE_BRANCH="$BASE_REF"
         echo "version=$VERSION" >> $GITHUB_ENV
         echo "base_branch=$BASE_BRANCH" >> $GITHUB_ENV
         echo "Version: $VERSION"

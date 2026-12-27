@@ -263,8 +263,8 @@ else
 fi
 
 # Create a temporary directory for extraction
-TMP_DIR="/tmp/gosling_install_$RANDOM"
-if ! mkdir -p "$TMP_DIR"; then
+# mktemp refuses to reuse a directory someone else created under a guessed name
+if ! TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gosling_install_XXXXXX"); then
   echo "Error: Could not create temporary extraction directory"
   exit 1
 fi

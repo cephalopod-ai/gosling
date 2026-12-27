@@ -118,6 +118,8 @@ function walkAndSearch(
 
     for (const entry of entries) {
       if (results.length >= maxResults) return;
+      // Reading through a link could leave the published folders.
+      if (entry.isSymbolicLink()) continue;
 
       if (entry.isDirectory()) {
         if (shouldSkipDir(entry.name)) continue;

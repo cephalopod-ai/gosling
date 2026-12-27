@@ -361,3 +361,87 @@ describe("token budget and rate limiting", () => {
     expect(response.headers.get("Retry-After")).toBe("1");
   });
 });
+
+describe("fails closed and stays quiet", () => {
+  async function send(env, token, init = {}) {
+    const request = new Request("https://proxy.example.com/v1/messages", {
+      method: "POST",
+      headers: token ? { "x-api-key": token } : {},
+      body: JSON.stringify({}),
+      ...init,
+    });
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+    return response;
+  }
+
+  function recordingBucket(names) {
+    return {
+      idFromName: (name) => {
+        names.push(name);
+        return name;
+      },
+      get: () => ({
+        fetch: async () => Response.json({ allowed: true, remaining: 1 }),
+      }),
+    };
+  }
+
+  it("serves nothing when a required variable is unset", async () => {
+    const token = await createSignedJwt(validPayload());
+    for (const name of ["OIDC_AUDIENCE", "ALLOWED_REPOS", "UPSTREAM_API_KEY"]) {
+      const response = await send(testEnv({ [name]: undefined }), token);
+      expect(response.status, name).toBe(500);
+    }
+  });
+
+  it("rejects a token without iat when an age cap is set", async () => {
+    const token = await createSignedJwt(validPayload({ iat: undefined }));
+    const response = await send(testEnv(), token);
+
+    expect(response.status).toBe(401);
+    expect((await response.json()).error).toBe("Token too old");
+  });
+
+  it("does not echo claims back", async () => {
+    const token = await createSignedJwt(
+      validPayload({ repository: "marker/repo" }),
+    );
+    const response = await send(testEnv(), token);
+
+    expect((await response.json()).error).toBe("Repository not allowed");
+  });
+
+  it("budgets tokens of one run together", async () => {
+    mockAllPersistent();
+    const names = [];
+    const env = testEnv({ TOKEN_BUCKET: recordingBucket(names) });
+    for (let i = 0; i < 2; i++) {
+      const token = await createSignedJwt(
+        validPayload({ run_id: "42", run_attempt: "1" }),
+      );
+      await send(env, token);
+    }
+
+    expect(names).toEqual([
+      "run:cephalopod-ai/gosling:42:1",
+      "run:cephalopod-ai/gosling:42:1",
+    ]);
+  });
+
+  it("allows a browser origin only when one is configured", async () => {
+    const preflight = { method: "OPTIONS", body: undefined };
+    const closed = await send(testEnv(), null, preflight);
+    const open = await send(
+      testEnv({ CORS_ORIGIN: "https://app.example.com" }),
+      null,
+      preflight,
+    );
+
+    expect(closed.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    expect(open.headers.get("Access-Control-Allow-Origin")).toBe(
+      "https://app.example.com",
+    );
+  });
+});

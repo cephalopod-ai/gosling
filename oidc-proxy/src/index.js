@@ -47,10 +47,26 @@ export class TokenBucket {
   }
 }
 
+// Without any one of these the proxy would forward to the upstream for callers
+// it was never meant to serve, or cannot forward at all.
+const REQUIRED_VARS = [
+  "OIDC_ISSUER",
+  "OIDC_AUDIENCE",
+  "ALLOWED_REPOS",
+  "UPSTREAM_URL",
+  "UPSTREAM_API_KEY",
+];
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
       return handleCors(env);
+    }
+
+    const missing = REQUIRED_VARS.filter((name) => !env[name]);
+    if (missing.length > 0) {
+      console.error(`Missing required configuration: ${missing.join(", ")}`);
+      return jsonResponse(500, { error: "Proxy is not configured" });
     }
 
     const token =
@@ -66,7 +82,7 @@ export default {
     }
 
     // Check rate limit and budget via Durable Object
-    const bucketCheck = await checkTokenBucket(result.jti, env);
+    const bucketCheck = await checkTokenBucket(result.budgetKey, env);
     if (!bucketCheck.allowed) {
       if (bucketCheck.error === "rate_limited") {
         return jsonResponse(
@@ -106,7 +122,11 @@ export default {
     // which would cause clients to try decompressing already-decompressed data.
     respHeaders.delete("Content-Encoding");
     respHeaders.delete("Content-Length");
-    respHeaders.set("Access-Control-Allow-Origin", env.CORS_ORIGIN || "*");
+    if (env.CORS_ORIGIN) {
+      respHeaders.set("Access-Control-Allow-Origin", env.CORS_ORIGIN);
+    } else {
+      respHeaders.delete("Access-Control-Allow-Origin");
+    }
 
     return new Response(response.body, {
       status: response.status,
@@ -117,11 +137,11 @@ export default {
 
 // --- Token bucket (Durable Object) ---
 
-async function checkTokenBucket(jti, env) {
+async function checkTokenBucket(budgetKey, env) {
   const maxRequests = parseInt(env.MAX_REQUESTS_PER_TOKEN || "200", 10);
   const ratePerSecond = parseInt(env.RATE_LIMIT_PER_SECOND || "2", 10);
 
-  const id = env.TOKEN_BUCKET.idFromName(jti);
+  const id = env.TOKEN_BUCKET.idFromName(budgetKey);
   const stub = env.TOKEN_BUCKET.get(id);
 
   const resp = await stub.fetch("https://bucket/check", {
@@ -196,15 +216,16 @@ async function verifyOidcToken(token, env) {
     const payload = decodeJwtPart(payloadB64);
 
     const nowSeconds = Date.now() / 1000;
-    if (!payload.exp || payload.exp < nowSeconds) {
+    if (!Number.isFinite(payload.exp) || payload.exp < nowSeconds) {
       return { valid: false, reason: "Token expired" };
     }
     if (payload.nbf && payload.nbf > nowSeconds + CLOCK_SKEW_SECONDS) {
       return { valid: false, reason: "Token not yet valid" };
     }
-    if (env.MAX_TOKEN_AGE_SECONDS && payload.iat) {
-      const age = Math.floor(Date.now() / 1000) - payload.iat;
-      if (age > parseInt(env.MAX_TOKEN_AGE_SECONDS, 10)) {
+    if (env.MAX_TOKEN_AGE_SECONDS) {
+      const age = Math.floor(nowSeconds) - payload.iat;
+      // A missing or non-numeric iat gives NaN, which must not pass the cap.
+      if (!(age <= parseInt(env.MAX_TOKEN_AGE_SECONDS, 10))) {
         return { valid: false, reason: "Token too old" };
       }
     }
@@ -215,29 +236,20 @@ async function verifyOidcToken(token, env) {
       return { valid: false, reason: "Invalid issuer" };
     }
 
-    if (env.OIDC_AUDIENCE) {
-      const audiences = Array.isArray(payload.aud)
-        ? payload.aud
-        : [payload.aud];
-      if (!audiences.includes(env.OIDC_AUDIENCE)) {
-        return { valid: false, reason: "Invalid audience" };
-      }
+    const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (!audiences.includes(env.OIDC_AUDIENCE)) {
+      return { valid: false, reason: "Invalid audience" };
     }
 
-    if (env.ALLOWED_REPOS) {
-      const allowed = env.ALLOWED_REPOS.split(",").map((r) => r.trim());
-      if (!allowed.includes(payload.repository)) {
-        return {
-          valid: false,
-          reason: `Repository '${payload.repository}' not allowed`,
-        };
-      }
+    const allowedRepos = env.ALLOWED_REPOS.split(",").map((r) => r.trim());
+    if (!allowedRepos.includes(payload.repository)) {
+      return { valid: false, reason: "Repository not allowed" };
     }
 
     if (env.ALLOWED_REFS) {
       const allowed = env.ALLOWED_REFS.split(",").map((r) => r.trim());
       if (!allowed.includes(payload.ref)) {
-        return { valid: false, reason: `Ref '${payload.ref}' not allowed` };
+        return { valid: false, reason: "Ref not allowed" };
       }
     }
 
@@ -278,17 +290,22 @@ async function verifyOidcToken(token, env) {
     }
     if (!sigResult.valid) return sigResult;
 
-    const jti = payload.jti || `${payload.iss}:${payload.iat}:${payload.sub}`;
-    return { valid: true, jti };
+    // A run can mint any number of tokens, so the budget follows the run.
+    // Issuers without a run claim are budgeted per token.
+    const budgetKey = payload.run_id
+      ? `run:${payload.repository}:${payload.run_id}:${payload.run_attempt}`
+      : payload.jti || `${payload.iss}:${payload.iat}:${payload.sub}`;
+    return { valid: true, budgetKey };
   } catch (err) {
-    return { valid: false, reason: `Verification error: ${err.message}` };
+    console.error(`Token verification error: ${err.message}`);
+    return { valid: false, reason: "Verification error" };
   }
 }
 
 async function verifySignature(header, jwk, headerB64, payloadB64, sigB64) {
   const alg = ALG_MAP[header.alg];
   if (!alg) {
-    return { valid: false, reason: `Unsupported algorithm: ${header.alg}` };
+    return { valid: false, reason: "Unsupported algorithm" };
   }
 
   const keyAlgorithm = alg.namedCurve
@@ -338,13 +355,14 @@ function handleCors(env) {
     ? `${baseHeaders}, ${extraHeaders}`
     : baseHeaders;
 
-  return new Response(null, {
-    status: 204,
-    headers: {
-      "Access-Control-Allow-Origin": env.CORS_ORIGIN || "*",
-      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": allowHeaders,
-      "Access-Control-Max-Age": "86400",
-    },
-  });
+  const headers = {
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": allowHeaders,
+    "Access-Control-Max-Age": "86400",
+  };
+  if (env.CORS_ORIGIN) {
+    headers["Access-Control-Allow-Origin"] = env.CORS_ORIGIN;
+  }
+
+  return new Response(null, { status: 204, headers });
 }

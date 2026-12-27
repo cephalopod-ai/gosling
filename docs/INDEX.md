@@ -15,6 +15,7 @@ for the relationship to cephalopod-ai/gosling.
 - [Computer-control cache](logs/session/2026-12-26-computer-controller-cache-clear.md) — NEG-GOS-001 clear containment and CON-GOS-007 file names
 - [High findings recheck](logs/session/2026-12-26-high-findings-recheck.md) — status of the audit's High findings and the DAT-GOS-005, DAT-GOS-006 and WFG-GOS-003 repairs
 - [Blind source audit and repairs](logs/session/2026-12-27-blind-source-audit-and-repairs.md) — AUD-GOS-112 to 129: network, folder and package checks, the updater, the bot and Desktop
+- [Security findings repair](logs/session/2026-12-28-security-findings-repair.md) — request-log redaction, OIDC proxy, bot links, installer and workflow hardening, and findings left unchanged
 - [Source audit and repairs](logs/session/2026-12-26-source-audit-and-repairs.md) — AUD-GOS-101 to 111, and the state of the 2026-12-13 audit's Medium and Low findings
 - [macOS build and core tests](logs/session/2026-12-26-macos-build-and-core-tests.md) — proc-macro stripping, shell approval scope and summary order
 - [Connections implementation](logs/session/2026-12-13-authentication-assessment.md#implementation) — changes, focused validation, rollout and remaining limits

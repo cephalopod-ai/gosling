@@ -29,15 +29,17 @@ Edit `wrangler.toml` for your upstream:
 | `OIDC_ISSUER` | `https://token.actions.githubusercontent.com` |
 | `OIDC_AUDIENCE` | The audience your workflow requests (e.g. `gosling-oidc-proxy`) |
 | `MAX_TOKEN_AGE_SECONDS` | Operator-configured upper bound on `iat` age in seconds (default: `1200` = 20 min). Applied **in addition to** the IdP's `exp` claim, never as a replacement. |
-| `MAX_REQUESTS_PER_TOKEN` | Max requests per OIDC token (default: `200`) |
-| `RATE_LIMIT_PER_SECOND` | Max requests per second per token (default: `2`) |
-| `ALLOWED_REPOS` | *(optional)* Comma-separated `owner/repo` list |
+| `MAX_REQUESTS_PER_TOKEN` | Max requests per workflow run (default: `200`) |
+| `RATE_LIMIT_PER_SECOND` | Max requests per second per workflow run (default: `2`) |
+| `ALLOWED_REPOS` | Comma-separated `owner/repo` list |
 | `ALLOWED_REFS` | *(optional)* Comma-separated allowed refs |
 | `UPSTREAM_URL` | The upstream API base URL |
 | `UPSTREAM_AUTH_HEADER` | Header name for the API key (e.g. `x-api-key`, `Authorization`) |
 | `UPSTREAM_AUTH_PREFIX` | *(optional)* Prefix before the key (e.g. `Bearer `) — omit for raw value |
-| `CORS_ORIGIN` | *(optional)* Allowed CORS origin |
+| `CORS_ORIGIN` | *(optional)* Allowed CORS origin; no origin is allowed when unset |
 | `CORS_EXTRA_HEADERS` | *(optional)* Additional CORS allowed headers |
+
+The proxy answers every request with `500` until `OIDC_ISSUER`, `OIDC_AUDIENCE`, `ALLOWED_REPOS`, `UPSTREAM_URL` and `UPSTREAM_API_KEY` are all set.
 
 Set your upstream API key as a secret:
 
@@ -99,12 +101,12 @@ npm run deploy
 
 ## Token budget and rate limiting
 
-Each OIDC token is tracked by its `jti` (JWT ID) claim using a Durable Object. This provides:
+Requests are counted by a Durable Object per workflow run (the `repository`, `run_id` and `run_attempt` claims), so minting another token does not reset the count. Tokens from an issuer without a `run_id` claim are counted by their `jti` (JWT ID) claim.
 
-- **Budget**: Each token is limited to `MAX_REQUESTS_PER_TOKEN` total requests (default: 200). Once exhausted, the proxy returns `429` with `{"error": "Token budget exhausted"}`.
-- **Rate limit**: Each token is limited to `RATE_LIMIT_PER_SECOND` requests per second (default: 2). When exceeded, the proxy returns `429` with `{"error": "Rate limit exceeded"}` and a `Retry-After: 1` header.
+- **Budget**: Each run is limited to `MAX_REQUESTS_PER_TOKEN` total requests (default: 200). Once exhausted, the proxy returns `429` with `{"error": "Token budget exhausted"}`.
+- **Rate limit**: Each run is limited to `RATE_LIMIT_PER_SECOND` requests per second (default: 2). When exceeded, the proxy returns `429` with `{"error": "Rate limit exceeded"}` and a `Retry-After: 1` header.
 
-Both limits are enforced atomically — the Durable Object processes one request at a time per token, so there are no race conditions.
+Jobs in the same run share both limits. Both are enforced atomically — the Durable Object processes one request at a time per run, so there are no race conditions.
 
 ## Token age vs expiry
 

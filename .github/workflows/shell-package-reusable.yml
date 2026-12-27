@@ -130,8 +130,11 @@ jobs:
       - name: Build and verify second neutral shell package
         if: inputs.coexistence
         shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ARCHITECTURE: ${{ inputs.architecture }}
         run: |
-          pnpm run shell:package-local -- ../../fixtures/shell-products/fixture-a/product-profile.json --consumer ../../fixtures/shell-consumers/consumer-a/shell-consumer.json --platform "${{ inputs.platform }}" --arch "${{ inputs.architecture }}"
+          pnpm run shell:package-local -- ../../fixtures/shell-products/fixture-a/product-profile.json --consumer ../../fixtures/shell-consumers/consumer-a/shell-consumer.json --platform "$PLATFORM" --arch "$ARCHITECTURE"
         working-directory: ui/desktop
 
       - name: Exercise concurrent identity and shutdown isolation

@@ -1,8 +1,10 @@
 use crate::config::paths::Paths;
+use crate::session::installation_secret_redactor_blocking;
 use anyhow::{anyhow, Result};
 use fs_err::File;
 use gosling_providers::errors::{GoogleErrorCode, ProviderError};
 use gosling_providers::request_log::{install_logger, RequestLogHandle, RequestLogger};
+use gosling_providers::secret_redaction::SecretRedactor;
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
 use std::error::Error;
@@ -306,6 +308,7 @@ struct FileLogHandle {
     writer: Option<BufWriter<File>>,
     temp_path: PathBuf,
     logs_to_keep: usize,
+    redactor: SecretRedactor,
 }
 
 struct SuppressedLogHandle;
@@ -350,6 +353,7 @@ impl RequestLogger for RequestLog {
             writer: Some(writer),
             temp_path,
             logs_to_keep: self.logs_to_keep,
+            redactor: installation_secret_redactor_blocking(),
         }))
     }
 }
@@ -360,7 +364,7 @@ impl RequestLogHandle for FileLogHandle {
             .writer
             .as_mut()
             .ok_or_else(|| anyhow!("logger is finished"))?;
-        writeln!(writer, "{}", s)?;
+        writeln!(writer, "{}", self.redactor.redact_json_lines(s))?;
         Ok(())
     }
 }
@@ -426,6 +430,42 @@ mod tests {
             assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 1);
             let saved = std::fs::read_to_string(logs.join("llm_request.0.jsonl")).unwrap();
             assert_eq!(saved.trim(), "primary");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn request_log_redacts_configured_and_credential_shaped_secrets() {
+        use crate::config::paths::RuntimePaths;
+
+        let configured = "opaqueconfiguredvalue0123456789";
+        let shaped = "sk-FAKEREQUESTLOGKEY1234567890";
+        let _env = env_lock::lock_env([("OPENAI_API_KEY", Some(configured))]);
+        crate::providers::providers().await;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+        );
+        Paths::scope(paths, async {
+            let mut handle = RequestLog::new(1).unwrap().start().unwrap();
+            handle
+                .write(
+                    &json!({ "tool_output": format!("{configured}\n{shaped}"), "kept": "hello" })
+                        .to_string(),
+                )
+                .unwrap();
+            drop(handle);
+
+            let saved =
+                std::fs::read_to_string(Paths::in_state_dir("logs").join("llm_request.0.jsonl"))
+                    .unwrap();
+            assert!(!saved.contains(configured), "{saved}");
+            assert!(!saved.contains(shaped), "{saved}");
+            assert!(saved.contains("\"kept\":\"hello\""), "{saved}");
         })
         .await;
     }

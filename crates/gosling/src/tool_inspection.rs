@@ -390,6 +390,20 @@ pub fn security_prompt_for_request<'a>(
     })
 }
 
+/// Whether an inspector other than the permission baseline still requires an
+/// answer. Auto mode has already downgraded the advisory prompts, so what
+/// remains must not be approved by mode alone, with or without a message.
+pub fn inspector_requires_approval_for_request(
+    tool_request_id: &str,
+    inspection_results: &[InspectionResult],
+) -> bool {
+    inspection_results.iter().any(|result| {
+        result.tool_request_id == tool_request_id
+            && result.inspector_name != "permission"
+            && matches!(result.action, InspectionAction::RequireApproval(_))
+    })
+}
+
 /// The single still-unresolved egress domain an inspector attached to a
 /// request. More than one flagged domain makes a one-click grant ambiguous,
 /// so only an exact single entry is offered.
@@ -507,6 +521,26 @@ mod tests {
         assert!(updated_result.approved.is_empty());
         assert!(updated_result.needs_approval.is_empty());
         assert_eq!(updated_result.denied.len(), 1);
+    }
+
+    #[test_case::test_case("egress", true; "another inspector holds the prompt without a message")]
+    #[test_case::test_case("permission", false; "the permission baseline follows the mode")]
+    fn test_inspector_requires_approval_for_request(inspector_name: &str, expected: bool) {
+        let results = [InspectionResult {
+            tool_request_id: "req_1".to_string(),
+            action: InspectionAction::RequireApproval(None),
+            reason: "test".to_string(),
+            confidence: 1.0,
+            inspector_name: inspector_name.to_string(),
+            finding_id: None,
+            metadata: None,
+        }];
+
+        assert_eq!(
+            inspector_requires_approval_for_request("req_1", &results),
+            expected
+        );
+        assert!(!inspector_requires_approval_for_request("req_2", &results));
     }
 
     struct RequireApprovalInspector;

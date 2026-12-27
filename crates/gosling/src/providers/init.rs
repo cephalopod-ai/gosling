@@ -185,10 +185,20 @@ pub async fn providers() -> Vec<(ProviderMetadata, ProviderType)> {
 
 /// Names of every secret config key a registered provider declares.
 pub async fn provider_secret_key_names() -> HashSet<String> {
-    get_registry()
-        .await
-        .read()
-        .unwrap()
+    secret_key_names(&get_registry().await.read().unwrap())
+}
+
+/// For callers that cannot await. Empty until the registry has been built,
+/// which has happened by the time any provider sends a request.
+pub(crate) fn loaded_provider_secret_key_names() -> HashSet<String> {
+    REGISTRY
+        .get()
+        .map(|registry| secret_key_names(&registry.read().unwrap()))
+        .unwrap_or_default()
+}
+
+fn secret_key_names(registry: &ProviderRegistry) -> HashSet<String> {
+    registry
         .entries
         .values()
         .flat_map(|entry| entry.metadata().config_keys.iter())

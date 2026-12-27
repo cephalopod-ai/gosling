@@ -5,11 +5,25 @@ use serde_json::Value;
 /// Best-effort local redactor. Exports use `try_installation_secret_redactor`
 /// so an unreadable store cannot silently reduce the redaction coverage.
 pub async fn installation_secret_redactor() -> SecretRedactor {
-    let secrets = Config::global().all_secrets().unwrap_or_else(|_| {
+    redactor_for_secrets(
+        stored_secrets_or_none(),
+        crate::providers::provider_secret_key_names().await,
+    )
+}
+
+/// The same coverage for writers that cannot await, such as the request log.
+pub(crate) fn installation_secret_redactor_blocking() -> SecretRedactor {
+    redactor_for_secrets(
+        stored_secrets_or_none(),
+        crate::providers::loaded_provider_secret_key_names(),
+    )
+}
+
+fn stored_secrets_or_none() -> std::collections::HashMap<String, Value> {
+    Config::global().all_secrets().unwrap_or_else(|_| {
         tracing::warn!("Could not read stored secrets for local redaction");
         Default::default()
-    });
-    redactor_for_secrets(secrets).await
+    })
 }
 
 /// Redact stored values and provider credentials before sharing data outside
@@ -20,15 +34,21 @@ pub async fn try_installation_secret_redactor() -> anyhow::Result<SecretRedactor
             "Cannot safely redact this export. Restore access to the secret store and retry."
         )
     })?;
-    Ok(redactor_for_secrets(secrets).await)
+    Ok(redactor_for_secrets(
+        secrets,
+        crate::providers::provider_secret_key_names().await,
+    ))
 }
 
-async fn redactor_for_secrets(secrets: std::collections::HashMap<String, Value>) -> SecretRedactor {
+fn redactor_for_secrets(
+    secrets: std::collections::HashMap<String, Value>,
+    env_key_names: std::collections::HashSet<String>,
+) -> SecretRedactor {
     let mut values = Vec::new();
     for value in secrets.values() {
         collect_secret_strings(value, &mut values);
     }
-    for name in crate::providers::provider_secret_key_names().await {
+    for name in env_key_names {
         if let Ok(value) = std::env::var(&name) {
             values.push(value);
         }

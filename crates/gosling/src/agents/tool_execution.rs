@@ -99,7 +99,8 @@ use crate::agents::Agent;
 use crate::conversation::message::ToolRequest;
 use crate::session::Session;
 use crate::tool_inspection::{
-    flagged_folder_for_request, get_security_finding_id_from_results, security_prompt_for_request,
+    flagged_folder_for_request, get_security_finding_id_from_results,
+    inspector_requires_approval_for_request, security_prompt_for_request,
     single_flagged_domain_for_request,
 };
 
@@ -190,6 +191,8 @@ impl Agent {
                 let single_flagged_domain =
                     single_flagged_domain_for_request(&request.id, inspection_results);
                 let flagged_folder = flagged_folder_for_request(&request.id, inspection_results);
+                let needs_answer = security_message.is_some()
+                    || inspector_requires_approval_for_request(&request.id, inspection_results);
 
                 let (confirmation, user_confirmed) = loop {
                     let mut mode_changes = self.gosling_mode_changes.subscribe();
@@ -198,7 +201,7 @@ impl Agent {
                         biased;
                         _ = crate::utils::wait_for_cancellation(&cancellation_token) => return,
                         mode = self.gosling_mode() => mode == crate::config::GoslingMode::Auto
-                            && security_message.is_none(),
+                            && !needs_answer,
                     };
 
                     let action_required_msg = Message::assistant()
@@ -235,7 +238,7 @@ impl Agent {
                                         }, false),
                                     };
                                 }
-                                changed = mode_changes.changed(), if security_message.is_none() => {
+                                changed = mode_changes.changed(), if !needs_answer => {
                                     if changed.is_ok() && *mode_changes.borrow() == crate::config::GoslingMode::Auto {
                                         break (PermissionConfirmation {
                                             principal_type: PrincipalType::Tool,

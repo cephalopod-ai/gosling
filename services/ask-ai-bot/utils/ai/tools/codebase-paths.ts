@@ -1,3 +1,4 @@
+import fs from "fs";
 import path from "path";
 
 export const BROWSABLE_DIRS = ["ui", "crates"] as const;
@@ -16,6 +17,18 @@ export function getCodebaseDir(): string {
 export function resolveBrowsablePath(requestedPath: string): string {
   const baseDir = getCodebaseDir();
   const fullPath = path.resolve(path.join(baseDir, requestedPath));
+  assertBrowsable(baseDir, fullPath);
+
+  // A link inside a published folder can point anywhere, so its target is held
+  // to the same rule as the path that was asked for.
+  if (fs.existsSync(fullPath)) {
+    assertBrowsable(fs.realpathSync(baseDir), fs.realpathSync(fullPath));
+  }
+
+  return fullPath;
+}
+
+function assertBrowsable(baseDir: string, fullPath: string): void {
   const [topLevel, ...rest] = path.relative(baseDir, fullPath).split(path.sep);
 
   if (
@@ -26,6 +39,4 @@ export function resolveBrowsablePath(requestedPath: string): string {
       `Invalid path - only visible files within ${BROWSABLE_DIRS.map((dir) => `${dir}/`).join(" and ")} are available`,
     );
   }
-
-  return fullPath;
 }
