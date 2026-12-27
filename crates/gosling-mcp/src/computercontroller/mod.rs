@@ -1,7 +1,6 @@
 #[cfg(not(windows))]
 use crate::subprocess::merged_path;
 use crate::subprocess::SubprocessExt;
-#[cfg(target_os = "macos")]
 use base64::Engine;
 use indoc::{formatdoc, indoc};
 use reqwest::{Client, Url};
