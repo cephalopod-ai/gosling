@@ -61,21 +61,37 @@ pub(crate) fn write_secrets_file(path: &Path, content: &str) -> std::io::Result<
 /// durable file whose truncation would lose or corrupt state (permission map,
 /// memory store, edited source files). For files that may hold secrets use
 /// `write_secrets_file`, which additionally applies 0600 permissions.
+/// An existing file keeps its permissions, and a link keeps its target.
 pub(crate) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let path = &link_target(path);
     let temp_path = unique_write_temp_path(path);
 
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp_path)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
+    let published = stage_replacement(path, &temp_path, content)
+        .and_then(|()| std::fs::rename(&temp_path, path));
+    if published.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
     }
-
-    std::fs::rename(&temp_path, path)?;
+    published?;
     sync_parent_directory(path)
+}
+
+/// The file a replacement of `path` has to be renamed onto: renaming over a
+/// link would swap the link for a separate file and leave its target stale.
+pub(crate) fn link_target(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn stage_replacement(path: &Path, temp_path: &Path, content: &str) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(temp_path)?;
+    if let Ok(replaced) = std::fs::metadata(path) {
+        file.set_permissions(replaced.permissions())?;
+    }
+    file.write_all(content.as_bytes())?;
+    file.sync_all()
 }
 
 fn sync_parent_directory(path: &Path) -> std::io::Result<()> {
@@ -2449,6 +2465,41 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_writer_keeps_permissions_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let script = temp.path().join("run.sh");
+        for expected in [0o755, 0o600] {
+            std::fs::write(&script, "old").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(expected)).unwrap();
+            write_file_atomic(&script, "new").unwrap();
+            assert_eq!(mode(&script), expected);
+        }
+
+        let link = temp.path().join("linked.sh");
+        std::os::unix::fs::symlink("run.sh", &link).unwrap();
+        write_file_atomic(&link, "through the link").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            "through the link"
+        );
+    }
+
+    #[test]
+    fn failed_atomic_write_leaves_no_staging_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let occupied = temp.path().join("occupied");
+        std::fs::create_dir_all(occupied.join("child")).unwrap();
+
+        assert!(write_file_atomic(&occupied, "text").is_err());
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     // Two independent `Config` handles over the same file stand in for the CLI

@@ -1,6 +1,9 @@
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::config::base::{link_target, write_file_atomic};
 use crate::workspace::planning_access::{hex_sha256, WorkspaceReadScope};
 use rmcp::model::{CallToolResult, Content};
 use schemars::JsonSchema;
@@ -33,6 +36,17 @@ pub struct FileEditParams {
 }
 
 pub struct EditTools;
+
+/// Parallel sessions can change one file. Without this, both edits read the
+/// old text and the later write drops the earlier change, yet both succeed.
+fn lock_file_update(path: &Path) -> MutexGuard<'static, ()> {
+    static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let mut hasher = DefaultHasher::new();
+    link_target(path).hash(&mut hasher);
+    LOCKS[hasher.finish() as usize % LOCKS.len()]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 fn written_file(path: &Path, requested: &str, bytes: &[u8], description: String) -> CallToolResult {
     let mut result = CallToolResult::success(vec![Content::text(description).with_priority(0.0)]);
@@ -97,9 +111,10 @@ impl EditTools {
             }
         }
 
+        let _update = lock_file_update(&path);
         let is_new = !path.exists();
 
-        match crate::config::base::write_file_atomic(&path, &params.content) {
+        match write_file_atomic(&path, &params.content) {
             Ok(()) => {
                 let line_count = params.content.lines().count();
                 let action = if is_new { "Created" } else { "Wrote" };
@@ -129,6 +144,7 @@ impl EditTools {
     ) -> CallToolResult {
         let path = resolve_path(&params.path, working_dir);
 
+        let _update = lock_file_update(&path);
         let content = match fs::read_to_string(&path) {
             Ok(c) => c,
             Err(error) => {
@@ -146,7 +162,7 @@ impl EditTools {
                 return CallToolResult::error(vec![Content::text(msg).with_priority(0.0)]);
             }
         };
-        match crate::config::base::write_file_atomic(&path, &new_content) {
+        match write_file_atomic(&path, &new_content) {
             Ok(()) => {
                 let old_lines = params.before.lines().count();
                 let new_lines = params.after.lines().count();
@@ -269,7 +285,8 @@ fn find_similar_context(content: &str, search: &str) -> Option<String> {
     }
 
     for (i, line) in content.lines().enumerate() {
-        if line.contains(first_line) || first_line.contains(line.trim()) {
+        let line = line.trim();
+        if !line.is_empty() && (line.contains(first_line) || first_line.contains(line)) {
             return Some(get_line_context(content, i + 1, 2));
         }
     }
@@ -314,6 +331,49 @@ mod tests {
         match &result.content[0].raw {
             RawContent::Text(text) => &text.text,
             _ => panic!("expected text"),
+        }
+    }
+
+    #[test]
+    fn a_missing_match_points_at_similar_text_not_a_blank_line() {
+        let content = "use std::fs;\n\nfn one() {}\n\nfn two() {}\n\nfn three() {}\n";
+
+        assert_eq!(find_similar_context(content, "no such text"), None);
+        let hint = find_similar_context(content, "fn three() { 3 }\n").unwrap_or_default();
+        assert!(!hint.contains("use std::fs"), "{hint}");
+        assert!(find_similar_context(content, "fn three()")
+            .unwrap()
+            .contains("fn three() {}"));
+    }
+
+    #[test]
+    fn simultaneous_edits_of_one_file_all_land() {
+        use std::sync::Barrier;
+
+        let dir = setup();
+        let path = dir.path().join("shared.txt");
+        let names: Vec<String> = (0..8).map(|index| format!("slot-{index}")).collect();
+        fs::write(&path, names.join("\n")).unwrap();
+        let barrier = Barrier::new(names.len());
+
+        std::thread::scope(|scope| {
+            for name in &names {
+                let (path, barrier) = (&path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let result = EditTools::new().file_edit(FileEditParams {
+                        path: path.display().to_string(),
+                        before: name.clone(),
+                        after: format!("done {name}"),
+                    });
+                    assert_eq!(result.is_error, Some(false), "{}", extract_text(&result));
+                });
+            }
+        });
+
+        let content = fs::read_to_string(&path).unwrap();
+        for name in &names {
+            assert!(content.contains(&format!("done {name}")), "{content}");
         }
     }
 

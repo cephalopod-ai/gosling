@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::edit::resolve_path;
+use crate::config::base::link_target;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DocumentWriteParams {
@@ -234,6 +235,7 @@ fn replace_document(
     package: &[u8],
     permissions: Option<Permissions>,
 ) -> anyhow::Result<()> {
+    let path = &link_target(path);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -501,6 +503,24 @@ mod tests {
         assert_eq!(write(&path, "# Two\n\nSecond").is_error, Some(false));
         assert_eq!(mode(&path), 0o600);
         assert!(Document::open(&path)
+            .unwrap()
+            .plain_text()
+            .contains("Second"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_through_a_link_updates_the_linked_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("report.docx");
+        let link = temp.path().join("latest.docx");
+        assert_eq!(write(&target, "# One\n\nFirst").is_error, Some(false));
+        std::os::unix::fs::symlink("report.docx", &link).unwrap();
+
+        assert_eq!(write(&link, "# Two\n\nSecond").is_error, Some(false));
+
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(Document::open(&target)
             .unwrap()
             .plain_text()
             .contains("Second"));

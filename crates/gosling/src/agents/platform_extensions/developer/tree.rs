@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+use super::edit::resolve_path;
+
 const MAX_ENTRIES: usize = 4096;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 16 * MAX_FILE_BYTES;
@@ -47,16 +49,7 @@ impl TreeTool {
         working_dir: Option<&Path>,
         cancel: &CancellationToken,
     ) -> CallToolResult {
-        let path = PathBuf::from(&params.path);
-        let root = if path.is_absolute() {
-            path
-        } else {
-            working_dir
-                .map(Path::to_path_buf)
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(path)
-        };
+        let root = resolve_path(&params.path, working_dir);
         self.tree_at(root, params.depth, cancel)
     }
 
@@ -289,6 +282,24 @@ mod tests {
         fs::write(dir.path().join("src/lib.rs"), "pub fn lib() {}\n").unwrap();
         fs::write(dir.path().join("tests/test.rs"), "#[test]\nfn t() {}\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn tree_expands_home_like_the_file_tools() {
+        let missing = "gosling-tree-test-missing";
+        let result = TreeTool::new().tree_with_cancellation(
+            TreeParams {
+                path: format!("~/{missing}"),
+                depth: 1,
+            },
+            Some(Path::new("/unrelated/working/directory")),
+            &CancellationToken::new(),
+        );
+        let expected = dirs::home_dir().unwrap().join(missing);
+        assert_eq!(
+            extract_text(&result),
+            format!("Path does not exist: {}", expected.display())
+        );
     }
 
     #[test]
