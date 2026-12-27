@@ -381,12 +381,13 @@ fn load_image_as_png(image_path: &str) -> Result<Vec<u8>, ErrorData> {
         .ok_or_else(|| docx_error("Invalid image file extension"))?
         .to_lowercase();
 
+    // `Pic::new` panics on image data it cannot decode.
+    let img = image::load_from_memory(&image_data)
+        .map_err(|e| docx_error(format!("Failed to load image: {}", e)))?;
     if extension == "png" {
         return Ok(image_data);
     }
 
-    let img = image::load_from_memory(&image_data)
-        .map_err(|e| docx_error(format!("Failed to load image: {}", e)))?;
     let mut png_data = Vec::new();
     img.write_to(&mut Cursor::new(&mut png_data), ImageFormat::Png)
         .map_err(|e| docx_error(format!("Failed to convert image to PNG: {}", e)))?;
@@ -683,6 +684,30 @@ mod tests {
         // Clean up
         fs::remove_file(test_output_path).unwrap();
         fs::remove_file(test_image_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_broken_png_is_an_error_and_leaves_the_document_alone() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let document = dir.path().join("report.docx");
+        let document = document.to_str().unwrap();
+        docx_tool(document, "update_doc", Some("Original"), None)
+            .await
+            .unwrap();
+        let before = fs::read(document).unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+
+        for broken in [&b""[..], b"not an image", &png[..12], &png[..png.len() / 2]] {
+            let image_path = dir.path().join("broken.png");
+            fs::write(&image_path, broken).unwrap();
+            let params = json!({"mode": "add_image", "image_path": image_path});
+            let result = docx_tool(document, "update_doc", Some(""), Some(&params)).await;
+            assert!(result.is_err());
+            assert_eq!(fs::read(document).unwrap(), before);
+        }
     }
 
     #[tokio::test]

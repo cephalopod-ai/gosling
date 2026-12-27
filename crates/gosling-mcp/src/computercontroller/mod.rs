@@ -460,7 +460,8 @@ pub struct XlsxToolParams {
 pub struct ComputerControllerServer {
     tool_router: ToolRouter<Self>,
     cache_dir: PathBuf,
-    active_resources: Arc<Mutex<HashMap<String, ResourceContents>>>,
+    /// MIME types by file URI; the files themselves are read on request.
+    active_resources: Arc<Mutex<HashMap<String, String>>>,
     instructions: String,
     #[cfg(not(target_os = "macos"))]
     system_automation: Arc<PlatformAutomation>,
@@ -726,15 +727,49 @@ impl ComputerControllerServer {
             })?
             .to_string();
 
-        let resource = ResourceContents::TextResourceContents {
-            uri: uri.clone(),
-            text: String::new(), // We'll read it when needed
-            mime_type: Some(mime_type.to_string()),
-            meta: None,
-        };
-
-        self.active_resources.lock().unwrap().insert(uri, resource);
+        self.active_resources
+            .lock()
+            .unwrap()
+            .insert(uri, mime_type.to_string());
         Ok(())
+    }
+
+    fn read_cached_resource(&self, uri: &str) -> Result<ResourceContents, ErrorData> {
+        let not_found = || {
+            ErrorData::new(
+                ErrorCode::INVALID_REQUEST,
+                format!("Resource not found: {}", uri),
+                None,
+            )
+        };
+        let mime_type = self
+            .active_resources
+            .lock()
+            .unwrap()
+            .get(uri)
+            .cloned()
+            .ok_or_else(not_found)?;
+        let path = Url::parse(uri)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .ok_or_else(not_found)?;
+        let bytes = fs::read(self.resolve_cached_file_path(&path.to_string_lossy())?)
+            .map_err(|e| ErrorData::internal_error(format!("Failed to read file: {e}"), None))?;
+
+        Ok(match String::from_utf8(bytes) {
+            Ok(text) => ResourceContents::TextResourceContents {
+                uri: uri.to_string(),
+                mime_type: Some(mime_type),
+                text,
+                meta: None,
+            },
+            Err(error) => ResourceContents::BlobResourceContents {
+                uri: uri.to_string(),
+                mime_type: Some(mime_type),
+                blob: base64::prelude::BASE64_STANDARD.encode(error.as_bytes()),
+                meta: None,
+            },
+        })
     }
 
     /// Fetch and save content from a web page
@@ -1788,17 +1823,9 @@ impl ServerHandler for ComputerControllerServer {
         params: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResult, ErrorData> {
-        let active_resources = self.active_resources.lock().unwrap();
-        let resource = active_resources.get(&params.uri).ok_or_else(|| {
-            ErrorData::new(
-                ErrorCode::INVALID_REQUEST,
-                format!("Resource not found: {}", params.uri),
-                None,
-            )
-        })?;
-
-        // Clone the resource to return
-        Ok(ReadResourceResult::new(vec![resource.clone()]))
+        Ok(ReadResourceResult::new(vec![
+            self.read_cached_resource(&params.uri)?
+        ]))
     }
 }
 
@@ -2348,6 +2375,47 @@ mod tool_annotation_tests {
             .expect("computer_control must declare tool annotations");
         assert_eq!(annotations.destructive_hint, Some(true));
         assert_eq!(annotations.open_world_hint, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::{Engine, ResourceContents, Url};
+
+    #[tokio::test]
+    async fn a_registered_resource_returns_its_file() {
+        let server = super::ComputerControllerServer::new();
+        let mut paths = Vec::new();
+        for (content, extension, mime) in [
+            ("caf\u{e9} page".as_bytes(), "txt", "text/plain"),
+            (&[0xff, 0x00, 0xfe][..], "bin", "application/octet-stream"),
+        ] {
+            let path = server
+                .save_to_cache(content, "resource_test", extension)
+                .await
+                .unwrap();
+            server.register_as_resource(&path, mime).unwrap();
+            let uri = Url::from_file_path(&path).unwrap().to_string();
+            let (bytes, mime_type) = match server.read_cached_resource(&uri).unwrap() {
+                ResourceContents::TextResourceContents {
+                    text, mime_type, ..
+                } => (text.into_bytes(), mime_type),
+                ResourceContents::BlobResourceContents {
+                    blob, mime_type, ..
+                } => (
+                    base64::prelude::BASE64_STANDARD.decode(blob).unwrap(),
+                    mime_type,
+                ),
+            };
+            assert_eq!(bytes, content);
+            assert_eq!(mime_type.as_deref(), Some(mime));
+            paths.push((path, uri));
+        }
+
+        for (path, uri) in paths {
+            std::fs::remove_file(path).unwrap();
+            assert!(server.read_cached_resource(&uri).is_err());
+        }
     }
 }
 
