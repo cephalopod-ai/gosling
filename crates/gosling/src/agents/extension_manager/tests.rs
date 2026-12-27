@@ -13,6 +13,7 @@ use rmcp::model::ListPromptsResult;
 use rmcp::model::ListResourcesResult;
 use rmcp::model::ListToolsResult;
 use rmcp::model::ReadResourceResult;
+use rmcp::model::ResourceContents;
 use rmcp::model::ServerNotification;
 
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -2606,4 +2607,161 @@ async fn scoped_extension_secrets_override_globals_and_missing_values_fail_close
         config.get_secret::<String>("TOKEN").unwrap(),
         "global-fixture"
     );
+}
+
+/// Lists the named resources, or fails every request when there are none.
+struct ResourceClient(Option<Vec<&'static str>>);
+
+#[async_trait::async_trait]
+impl McpClientTrait for ResourceClient {
+    fn get_info(&self) -> Option<&InitializeResult> {
+        None
+    }
+
+    async fn list_resources(
+        &self,
+        _session_id: &str,
+        _next_cursor: Option<String>,
+        _cancellation_token: CancellationToken,
+    ) -> Result<ListResourcesResult, Error> {
+        let names = self.0.as_ref().ok_or(Error::TransportClosed)?;
+        Ok(ListResourcesResult {
+            resources: names
+                .iter()
+                .map(|name| RawResource::new(format!("test://{name}"), *name).no_annotation())
+                .collect(),
+            next_cursor: None,
+            meta: None,
+        })
+    }
+
+    async fn read_resource(
+        &self,
+        _session_id: &str,
+        uri: &str,
+        _cancellation_token: CancellationToken,
+    ) -> Result<ReadResourceResult, Error> {
+        let blob = |bytes: &[u8]| ResourceContents::BlobResourceContents {
+            uri: uri.to_string(),
+            mime_type: Some("image/png".to_string()),
+            blob: base64::Engine::encode(&base64::prelude::BASE64_STANDARD, bytes),
+            meta: None,
+        };
+        Ok(ReadResourceResult::new(vec![
+            ResourceContents::text("plain", uri),
+            blob(b"encoded text"),
+            blob(&[0xff, 0x00]),
+        ]))
+    }
+
+    async fn list_tools(
+        &self,
+        _session_id: &str,
+        _next_cursor: Option<String>,
+        _cancellation_token: CancellationToken,
+    ) -> Result<ListToolsResult, Error> {
+        Ok(ListToolsResult::default())
+    }
+
+    async fn call_tool(
+        &self,
+        _ctx: &ToolCallContext,
+        _name: &str,
+        _arguments: Option<JsonObject>,
+        _cancellation_token: CancellationToken,
+    ) -> Result<CallToolResult, Error> {
+        Err(Error::UnexpectedResponse)
+    }
+}
+
+async fn manager_with_resource_servers(
+    data_dir: &std::path::Path,
+    servers: &[(&str, Option<Vec<&'static str>>)],
+) -> ExtensionManager {
+    let manager = ExtensionManager::new_without_provider(data_dir.to_path_buf());
+    for (name, resources) in servers {
+        manager
+            .add_mock_extension(
+                name.to_string(),
+                Arc::new(ResourceClient(resources.clone())),
+            )
+            .await;
+        manager
+            .extensions
+            .lock()
+            .await
+            .get_mut(&name_to_key(name))
+            .unwrap()
+            .server_info = Some(ServerInfo::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_resources()
+                .build(),
+        ));
+    }
+    manager
+}
+
+fn joined_text(contents: &[Content]) -> String {
+    contents
+        .iter()
+        .filter_map(|content| content.as_text())
+        .map(|text| text.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn listing_resources_tells_an_outage_from_an_empty_list() {
+    let temp = tempdir().unwrap();
+    for (servers, expected) in [
+        (vec![], Ok(vec![])),
+        (
+            vec![("one", Some(vec![])), ("two", Some(vec![]))],
+            Ok(vec![]),
+        ),
+        (vec![("one", None), ("two", None)], Err(vec!["one", "two"])),
+        (
+            vec![("one", Some(vec!["notes"])), ("two", None)],
+            Ok(vec!["test://notes", "two"]),
+        ),
+    ] {
+        let listed = manager_with_resource_servers(temp.path(), &servers)
+            .await
+            .list_resources("session", serde_json::json!({}), CancellationToken::new())
+            .await
+            .map(|contents| joined_text(&contents))
+            .map_err(|error| error.message.to_string());
+        let (text, mentions) = match (listed, expected) {
+            (Ok(text), Ok(mentions)) | (Err(text), Err(mentions)) => (text, mentions),
+            (listed, expected) => panic!("{servers:?}: got {listed:?}, wanted {expected:?}"),
+        };
+        for mention in &mentions {
+            assert!(text.contains(mention), "{servers:?}: {text}");
+        }
+        assert_eq!(text.trim().is_empty(), mentions.is_empty(), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn reading_a_resource_reports_every_part() {
+    let temp = tempdir().unwrap();
+    let manager = manager_with_resource_servers(temp.path(), &[("files", Some(vec![]))]).await;
+
+    let contents = manager
+        .read_resource_tool(
+            "session",
+            serde_json::json!({"uri": "test://mixed", "extension_name": "files"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let text = joined_text(&contents);
+    for part in [
+        "plain",
+        "encoded text",
+        "Binary content (image/png) - 2 bytes",
+    ] {
+        assert!(text.contains(part), "missing {part:?} in {text}");
+    }
 }

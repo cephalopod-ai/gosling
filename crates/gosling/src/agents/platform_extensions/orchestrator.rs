@@ -765,6 +765,10 @@ async fn drain_managed_agent_reply<'a>(
 
     match terminal_error {
         Some(error) => Err(managed_failure(&error, &response_parts)),
+        // The stream also just ends when the turn is interrupted.
+        None if cancel_token.is_cancelled() => {
+            Err(managed_failure("Managed reply cancelled", &response_parts))
+        }
         None => Ok(response_parts),
     }
 }
@@ -1070,6 +1074,30 @@ mod tests {
             !cancel_token.is_cancelled(),
             "the normal path must not cancel the managed agent's turn"
         );
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_during_the_last_step_is_not_reported_as_success() {
+        let cancel_token = CancellationToken::new();
+        let interrupt = cancel_token.clone();
+        let mut fake_stream = stream::iter([Message::assistant().with_text("half done")])
+            .map(move |message| {
+                interrupt.cancel();
+                Ok(AgentEvent::Message(message))
+            })
+            .boxed();
+
+        let error = drain_managed_agent_reply(
+            "session-1",
+            &mut fake_stream,
+            &cancel_token,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(error.contains("half done"), "{error}");
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
 // The extension_manager compatibility facade preserves the manager type and paths.
 
 use super::*;
+use crate::mcp_utils::extract_text_from_resource;
 
 impl ExtensionManager {
     pub async fn read_resource_tool(
@@ -18,13 +19,17 @@ impl ExtensionManager {
             .read_resource(session_id, uri, extension_name, cancellation_token)
             .await?;
 
-        let mut result = Vec::new();
-        for content in read_result.contents {
-            if let ResourceContents::TextResourceContents { text, .. } = content {
-                result.push(Content::text(format!("{}\n\n{}", uri, text)));
-            }
-        }
-        Ok(result)
+        Ok(read_result
+            .contents
+            .iter()
+            .map(|content| {
+                Content::text(format!(
+                    "{}\n\n{}",
+                    uri,
+                    extract_text_from_resource(content)
+                ))
+            })
+            .collect())
     }
 
     pub async fn read_resource(
@@ -129,34 +134,39 @@ impl ExtensionManager {
                     .for_each(|name| {
                         let token = cancellation_token.clone();
                         futures.push(async move {
-                            self.list_resources_from_extension(session_id, name.as_str(), token)
-                                .await
+                            let result = self
+                                .list_resources_from_extension(session_id, name.as_str(), token)
+                                .await;
+                            (name, result)
                         });
                     });
 
                 let mut all_resources = Vec::new();
                 let mut errors = Vec::new();
+                let mut any_listed = false;
 
                 // Process results as they complete
-                while let Some(result) = futures.next().await {
+                while let Some((name, result)) = futures.next().await {
                     match result {
                         Ok(content) => {
+                            any_listed = true;
                             all_resources.extend(content);
                         }
                         Err(tool_error) => {
-                            errors.push(tool_error);
+                            errors.push((name, tool_error));
                         }
                     }
                 }
 
                 if !errors.is_empty() {
-                    tracing::error!(
-                        errors = ?errors
-                            .into_iter()
-                            .map(|e| format!("{:?}", e))
-                            .collect::<Vec<_>>(),
-                        "errors from listing resources"
-                    );
+                    let mut failed: Vec<_> = errors.iter().map(|(name, _)| name.as_str()).collect();
+                    failed.sort_unstable();
+                    let notice = format!("Could not list resources for: {}", failed.join(", "));
+                    tracing::error!(errors = ?errors, "errors from listing resources");
+                    if !any_listed {
+                        return Err(ErrorData::new(ErrorCode::INTERNAL_ERROR, notice, None));
+                    }
+                    all_resources.push(Content::text(notice));
                 }
 
                 Ok(all_resources)

@@ -58,7 +58,7 @@ use crate::prompt_template;
 use crate::subprocess::{configure_shell_owned_subprocess, configure_subprocess};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, Content, ErrorCode, ErrorData, GetPromptResult, Meta,
-    Prompt, Resource, ResourceContents, ServerInfo, Tool,
+    Prompt, Resource, ServerInfo, Tool,
 };
 use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::transport::auth::{AuthClient, CredentialStore};
