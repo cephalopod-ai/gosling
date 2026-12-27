@@ -56,7 +56,8 @@ export function chunkMarkdown(
     chunks.push(currentChunk);
   }
 
-  return chunks;
+  // Discord rejects a message that is only whitespace.
+  return chunks.filter((chunk) => chunk.trim());
 }
 
 /**
@@ -76,16 +77,21 @@ function characterSplit(text: string, maxLength: number): string[] {
   let remaining = text;
 
   while (remaining.length > maxLength) {
-    let splitIndex = maxLength;
-    const spaceIndex = remaining.lastIndexOf(" ", maxLength);
+    // Break after a line or a word in the last 20% of the chunk, so that the
+    // next chunk keeps its indentation and no text is dropped.
+    const lastBreak = (separator: string) =>
+      remaining.lastIndexOf(separator, maxLength - 1) + 1;
+    let splitIndex =
+      [lastBreak("\n"), lastBreak(" ")].find(
+        (index) => index > maxLength * 0.8,
+      ) ?? maxLength;
 
-    // If there's a space in the last 20% of the chunk, split there
-    if (spaceIndex > maxLength * 0.8) {
-      splitIndex = spaceIndex;
-    }
+    const next = remaining.charCodeAt(splitIndex);
+    const splitsSurrogatePair = next >= 0xdc00 && next <= 0xdfff;
+    if (splitsSurrogatePair && splitIndex > 1) splitIndex -= 1;
 
     chunks.push(remaining.slice(0, splitIndex));
-    remaining = remaining.slice(splitIndex).trimStart();
+    remaining = remaining.slice(splitIndex);
   }
 
   if (remaining) {
