@@ -88,11 +88,12 @@ impl CanonicalModelRegistry {
 
     pub fn current() -> Result<Arc<Self>> {
         if let Some(snapshot) = CATALOG_RESOLVER.get().and_then(|resolve| resolve()) {
-            return Ok(snapshot);
+            return Ok(super::runtime::supplement(snapshot));
         }
         BUNDLED_REGISTRY
             .as_ref()
             .map(Arc::clone)
+            .map(super::runtime::supplement)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 

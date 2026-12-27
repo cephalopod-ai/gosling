@@ -22,7 +22,7 @@ The statuses below come from reading current source and Git history. Apart from 
 
 ## DAT-GOS-005
 
-- **Still present.** `write_document` passes Markdown to `office_oxide` 0.1.8, whose `text_to_cell_data` stores any cell whose text parses as `f64` as a number. Rust's `str::parse::<f64>`, run on 2026-12-26, turns `00123` into 123, `9007199254740993` into 9007199254740992, `1E3` into 1000 and `+5` into 5, and accepts `NaN` and `inf`. `2026-12-26` stays text.
+- **Still present at `397d469c8`; repaired later the same day**, see [Spreadsheet cell types](#spreadsheet-cell-types-dat-gos-005). `write_document` passed Markdown to `office_oxide` 0.1.8, whose `text_to_cell_data` stores any cell whose text parses as `f64` as a number. Rust's `str::parse::<f64>`, run on 2026-12-26, turns `00123` into 123, `9007199254740993` into 9007199254740992, `1E3` into 1000 and `+5` into 5, and accepts `NaN` and `inf`. `2026-12-26` stays text.
 
 ## CON-GOS-008
 
@@ -47,7 +47,14 @@ The statuses below come from reading current source and Git history. Apart from 
 - **Tests.** In `ChatInput.test.tsx`, `ChatInput queue editing`: a turn ending during an edit sends nothing, then Save sends the edited text exactly once and keeps the next message; Save and Cancel leave a paused queue paused and unsent; removing the message being edited releases the hold. All three fail on the code before the repair.
 - **Limits.** The queue holds for the whole edit, even when the message being edited is not next. Reordering during an edit is not covered by a test, and the change has not been checked in the packaged app.
 
-## Validation
+## Spreadsheet cell types (DAT-GOS-005)
+
+- **Defect.** `office_oxide` 0.1.8 stored every table cell whose text parses as `f64` as a number, so identifiers lost leading zeros, long digit strings were rounded, and `NaN`, `inf` and `1E3` became numbers.
+- **Policy.** A cell becomes a number only when it is a plain decimal that an `f64` gives back exactly as written: digits with an optional fraction, no leading zeros, no exponent or `+`, a minus sign only before a non-zero value, and at most 15 significant digits. `42`, `-7`, `0.25` and `12.50` stay numbers; `12.50` is stored as 12.5, as before. Every other numeric-looking cell, such as `00123`, `9007199254740993`, `1E3`, `+5`, `-0`, `.5`, `NaN` and `inf`, is now text. Text that does not parse as a number was already text.
+- **Repair.** In `crates/gosling/src/agents/platform_extensions/developer/document.rs`, `build_package` converts the Markdown to the library's intermediate document. For a spreadsheet, `TextCells::protect` replaces each such cell's text with a unique placeholder, which the library writes as an inline string. `TextCells::restore` then rewrites the package's XML parts, putting each cell's own text back in a single pass. The package is then read back and swapped in as for DAT-GOS-006. A placeholder left incomplete or unknown fails the write instead of reaching the file. Word and PowerPoint output is unchanged.
+- **Tests.** `spreadsheet_identifiers_stay_text_and_plain_decimals_stay_numbers` checks the sheet XML for every case above and that no placeholder remains; it fails when the protection is switched off. `plain_decimals_are_quantities_an_f64_keeps_exactly` covers the policy.
+- **Upstream.** `office_oxide` 0.1.17, the current release, still guesses types from text on the Markdown path, but its table cells carry an optional `data_type`. After an upgrade, setting it to text would replace the placeholders. The upgrade spans nine releases, which also change document reading, so it was not done here.
+- **Limits.** Only top-level tables are covered, which is all the library writes to a sheet. Not checked in Excel, Numbers or LibreOffice.
 
 Run on macOS (arm64) on 2026-12-26. For DAT-GOS-006:
 
@@ -60,4 +67,9 @@ For WFG-GOS-003, in `ui/desktop`:
 - `pnpm exec vitest run`: 233 files, 1,931 tests passed.
 - `pnpm run lint:check` (typecheck, ESLint with no warnings, i18n checks) and Prettier on the changed files: clean.
 
-Not run: the rest of the `gosling` suite, other crates, and Windows or Linux builds. The DAT-GOS-006 change is confined to `document.rs` and alters no public API.
+For DAT-GOS-005:
+
+- `cargo test -p gosling --lib -- platform_extensions::developer acp::server::shell_library_formats`: 76 passed on three consecutive runs, including the 9 document-writer tests. An earlier run had one failure in `process_tree::tests::dropping_guard_kills_background_descendants`, which reads its child's PID file as soon as the file exists and can find it still empty; it is unrelated to this change.
+- `cargo clippy -p gosling --all-targets -- -D warnings` and `cargo fmt --check`: clean.
+
+Not run: the rest of the `gosling` suite, other crates, and Windows or Linux builds. The DAT-GOS-005 and DAT-GOS-006 changes are confined to `document.rs` and alter no public API.

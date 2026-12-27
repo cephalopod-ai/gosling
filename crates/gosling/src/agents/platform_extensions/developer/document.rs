@@ -1,10 +1,11 @@
 use std::fs::{self, Permissions};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use anyhow::Context;
-use office_oxide::create::create_from_markdown_to_writer;
-use office_oxide::{Document, DocumentFormat};
+use office_oxide::create::create_from_ir_to_writer;
+use office_oxide::ir::{Element, InlineContent, TableCell};
+use office_oxide::{Document, DocumentFormat, DocumentIR};
 use rmcp::model::{CallToolResult, Content};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -53,11 +54,10 @@ impl DocumentTool {
         }
 
         let existing = fs::metadata(&path).ok();
-        let mut package = Cursor::new(Vec::new());
-        if let Err(cause) = create_from_markdown_to_writer(&params.content, format, &mut package) {
-            return error(format!("Failed to write {}: {cause}", params.path));
-        }
-        let package = package.into_inner();
+        let package = match build_package(&params.content, format) {
+            Ok(package) => package,
+            Err(cause) => return error(format!("Failed to write {}: {cause:#}", params.path)),
+        };
         let permissions = existing.as_ref().map(fs::Metadata::permissions);
         if let Err(cause) = replace_document(&path, format, &package, permissions) {
             return error(format!("Failed to write {}: {cause:#}", params.path));
@@ -75,6 +75,153 @@ impl DocumentTool {
         ))
         .with_priority(0.0)])
     }
+}
+
+fn build_package(markdown: &str, format: DocumentFormat) -> anyhow::Result<Vec<u8>> {
+    let mut ir = DocumentIR::from_markdown(markdown, format);
+    let text_cells = match format {
+        DocumentFormat::Xlsx => TextCells::protect(&mut ir),
+        _ => TextCells::default(),
+    };
+    let mut package = Cursor::new(Vec::new());
+    create_from_ir_to_writer(&ir, format, &mut package)?;
+    text_cells.restore(package.into_inner())
+}
+
+/// office_oxide 0.1.8 writes every table cell whose text parses as an `f64` as
+/// a number, so `00123` loses its zeros, `9007199254740993` is rounded and
+/// `NaN` becomes a number. Such cells that are not plain decimals go to the
+/// writer as placeholders, which it keeps as text, and get their own text back
+/// in the finished package.
+#[derive(Default)]
+struct TextCells {
+    marker: String,
+    originals: Vec<String>,
+}
+
+const PLACEHOLDER_END: char = '\u{E001}';
+
+impl TextCells {
+    fn protect(ir: &mut DocumentIR) -> Self {
+        let mut protected = Self {
+            marker: format!("\u{E000}{}:", uuid::Uuid::new_v4().simple()),
+            originals: Vec::new(),
+        };
+        let tables = ir
+            .sections
+            .iter_mut()
+            .flat_map(|section| section.elements.iter_mut())
+            .filter_map(|element| match element {
+                Element::Table(table) => Some(table),
+                _ => None,
+            });
+        for cell in tables.flat_map(|table| table.rows.iter_mut().flat_map(|row| &mut row.cells)) {
+            let text = cell_text(cell);
+            if text.parse::<f64>().is_err() || is_plain_decimal(&text) {
+                continue;
+            }
+            let mut placeholder = Some(format!(
+                "{}{}{PLACEHOLDER_END}",
+                protected.marker,
+                protected.originals.len()
+            ));
+            for element in &mut cell.content {
+                let Element::Paragraph(paragraph) = element else {
+                    continue;
+                };
+                for inline in &mut paragraph.content {
+                    if let InlineContent::Text(span) = inline {
+                        span.text = placeholder.take().unwrap_or_default();
+                    }
+                }
+            }
+            protected.originals.push(text);
+        }
+        protected
+    }
+
+    fn restore(self, package: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        if self.originals.is_empty() {
+            return Ok(package);
+        }
+        let mut archive = zip::ZipArchive::new(Cursor::new(package))?;
+        let mut restored = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..archive.len() {
+            let mut part = archive.by_index(index)?;
+            let mut bytes = Vec::new();
+            part.read_to_end(&mut bytes)?;
+            let options =
+                zip::write::SimpleFileOptions::default().compression_method(part.compression());
+            restored.start_file(part.name(), options)?;
+            if part.name().ends_with(".xml") {
+                restored.write_all(self.replace(&String::from_utf8(bytes)?)?.as_bytes())?;
+            } else {
+                restored.write_all(&bytes)?;
+            }
+        }
+        Ok(restored.finish()?.into_inner())
+    }
+
+    /// Text that parses as a number needs no XML escaping, so it replaces its
+    /// placeholder verbatim.
+    fn replace(&self, xml: &str) -> anyhow::Result<String> {
+        let mut out = String::with_capacity(xml.len());
+        let mut rest = xml;
+        while let Some((before, after)) = rest.split_once(self.marker.as_str()) {
+            out.push_str(before);
+            let (index, tail) = after
+                .split_once(PLACEHOLDER_END)
+                .context("a text cell placeholder was cut short")?;
+            let original = index
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| self.originals.get(index))
+                .context("a text cell placeholder was not recognised")?;
+            out.push_str(original);
+            rest = tail;
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+}
+
+/// The text office_oxide judges a cell by.
+fn cell_text(cell: &TableCell) -> String {
+    cell.content
+        .iter()
+        .map(|element| match element {
+            Element::Paragraph(paragraph) => paragraph
+                .content
+                .iter()
+                .map(|inline| match inline {
+                    InlineContent::Text(span) => span.text.as_str(),
+                    InlineContent::LineBreak => "\n",
+                    _ => "",
+                })
+                .collect(),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A quantity a spreadsheet holds exactly as written: digits with an optional
+/// fraction, no leading zeros, no exponent, a minus sign only before a non-zero
+/// value, and at most 15 significant digits, which an `f64` always gives back.
+fn is_plain_decimal(text: &str) -> bool {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((_, "")) => return false,
+        Some(parts) => parts,
+        None => (unsigned, ""),
+    };
+    let digits = || whole.chars().chain(fraction.chars());
+    let significant = digits().skip_while(|digit| *digit == '0').count();
+    !whole.is_empty()
+        && digits().all(|digit| digit.is_ascii_digit())
+        && (whole == "0" || !whole.starts_with('0'))
+        && significant <= 15
+        && (unsigned.len() == text.len() || significant > 0)
 }
 
 /// Stages the package beside `path` and renames it into place only after it
@@ -196,6 +343,89 @@ mod tests {
         let text = document.plain_text();
         assert!(text.contains("Launch"));
         assert!(text.contains("42"));
+    }
+
+    fn first_sheet_xml(path: &Path) -> String {
+        let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    }
+
+    #[test]
+    fn spreadsheet_identifiers_stay_text_and_plain_decimals_stay_numbers() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ids.xlsx");
+        let identifiers = [
+            "00123",
+            "9007199254740993",
+            "NaN",
+            "inf",
+            "1E3",
+            "+5",
+            "-0",
+            ".5",
+            "2026-12-26",
+        ];
+        let quantities = [
+            ("42", "42"),
+            ("-7", "-7"),
+            ("12.50", "12.5"),
+            ("0.25", "0.25"),
+        ];
+        let mut markdown = String::from("| Value |\n| --- |\n");
+        for text in identifiers
+            .iter()
+            .chain(quantities.iter().map(|(text, _)| text))
+        {
+            markdown.push_str(&format!("| {text} |\n"));
+        }
+
+        assert_eq!(write(&path, &markdown).is_error, Some(false));
+
+        let sheet = first_sheet_xml(&path);
+        for text in identifiers {
+            assert!(
+                sheet.contains(&format!("<t>{text}</t>")),
+                "{text} lost: {sheet}"
+            );
+        }
+        for (_, stored) in quantities {
+            assert!(
+                sheet.contains(&format!("<v>{stored}</v>")),
+                "{stored}: {sheet}"
+            );
+        }
+        assert!(!sheet.contains('\u{E000}'));
+        assert!(Document::open(&path)
+            .unwrap()
+            .plain_text()
+            .contains("9007199254740993"));
+    }
+
+    #[test]
+    fn plain_decimals_are_quantities_an_f64_keeps_exactly() {
+        for text in ["0", "42", "-7", "0.25", "12.50", "123456789012345"] {
+            assert!(is_plain_decimal(text), "{text}");
+        }
+        for text in [
+            "00123",
+            "-0",
+            "-0.0",
+            "+5",
+            "1E3",
+            "5.",
+            ".5",
+            "NaN",
+            "inf",
+            "1234567890123456",
+        ] {
+            assert!(!is_plain_decimal(text), "{text}");
+        }
     }
 
     #[test]

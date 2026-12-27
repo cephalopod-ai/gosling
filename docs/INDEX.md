@@ -13,7 +13,7 @@ for the relationship to cephalopod-ai/gosling.
 
 - [Authentication and credential assessment](cloud/2026-12-13-authentication-assessment.md) — account selection, Settings, prompts, sessions and deployment guidance
 - [Computer-control cache](logs/session/2026-12-26-computer-controller-cache-clear.md) — NEG-GOS-001 clear containment and CON-GOS-007 file names
-- [High findings recheck](logs/session/2026-12-26-high-findings-recheck.md) — status of the audit's High findings, the DAT-GOS-006 document replacement and WFG-GOS-003 queue edits
+- [High findings recheck](logs/session/2026-12-26-high-findings-recheck.md) — status of the audit's High findings and the DAT-GOS-005, DAT-GOS-006 and WFG-GOS-003 repairs
 - [macOS build and core tests](logs/session/2026-12-26-macos-build-and-core-tests.md) — proc-macro stripping, shell approval scope and summary order
 - [Connections implementation](logs/session/2026-12-13-authentication-assessment.md#implementation) — changes, focused validation, rollout and remaining limits
 - [Interrupted coding sessions and closeout](logs/session/2026-12-13-coding-closeout.md) — recovery, provenance, skill selection, validation and limits
