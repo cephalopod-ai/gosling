@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import fs from "node:fs";
@@ -102,6 +102,95 @@ lines.on('line', line => {
         }
         fs.rmSync(directory, { recursive: true, force: true });
       }
+    }
+  },
+);
+
+test(
+  "a prompt sent after session creation fails is kept and sent by a retry",
+  { skip: process.platform === "win32" },
+  async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "gosling-tui-session-"),
+    );
+    const binary = path.join(directory, "acp-fixture");
+    const log = path.join(directory, "requests");
+    fs.writeFileSync(log, "");
+    fs.writeFileSync(
+      binary,
+      `#!${process.execPath}
+const fs = require('node:fs');
+let sessions = 0;
+const lines = require('node:readline').createInterface({ input: process.stdin });
+lines.on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const reply = body => console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...body }));
+  if (request.method === 'initialize') return reply({ result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (request.method === 'session/new') {
+    fs.appendFileSync(process.env.GOSLING_TEST_LOG, 'new\\n');
+    if (++sessions <= 2) return reply({ error: { code: -32603, message: 'fixture refused' } });
+    return reply({ result: { sessionId: 'fixture' } });
+  }
+  if (request.method === 'session/prompt') {
+    fs.appendFileSync(process.env.GOSLING_TEST_LOG, 'prompt ' + request.params.prompt[0].text + '\\n');
+    return reply({ result: { stopReason: 'end_turn' } });
+  }
+  reply({ result: { providerId: 'fixture' } });
+});
+`,
+      { mode: 0o700 },
+    );
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--import",
+        "data:text/javascript,process.stdin.isTTY=true;process.stdin.setRawMode=()=>process.stdin",
+        tuiEntry,
+      ],
+      {
+        stdio: ["pipe", "pipe", "ignore"],
+        env: {
+          ...process.env,
+          CI: "false",
+          GOSLING_BINARY: binary,
+          GOSLING_TEST_LOG: log,
+        },
+      },
+    );
+    let screen = "";
+    child.stdout.on("data", (chunk) => (screen += chunk));
+    const until = async (what: string, ready: () => boolean) => {
+      for (let tries = 0; tries < 400; tries++) {
+        if (ready()) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.fail(`${what}\n${fs.readFileSync(log, "utf8")}\n${screen.slice(-2000)}`);
+    };
+    const type = async (...keys: string[]) => {
+      for (const key of keys) {
+        child.stdin.write(key);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    };
+    const requests = () => fs.readFileSync(log, "utf8").trim().split("\n");
+    try {
+      await until("first session was not refused", () =>
+        screen.includes("fixture refused"),
+      );
+      await type("unique draft", "\r");
+      await until("submit did not retry", () => requests().length === 2);
+      await until("draft is not shown as kept", () =>
+        screen.includes("press enter to retry"),
+      );
+      await type("\r");
+      await until("draft was not sent", () => requests().length === 4);
+      assert.deepEqual(requests(), ["new", "new", "new", "prompt unique draft"]);
+    } finally {
+      child.kill("SIGKILL");
+      fs.rmSync(directory, { recursive: true, force: true });
     }
   },
 );

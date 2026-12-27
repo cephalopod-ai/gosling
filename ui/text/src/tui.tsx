@@ -79,6 +79,7 @@ const InputBar = React.memo(function InputBar({
   onChange,
   onSubmit,
   queued,
+  canRetry,
   scrollHint,
   placeholder,
   focused,
@@ -91,6 +92,7 @@ const InputBar = React.memo(function InputBar({
   onChange: (v: string) => void;
   onSubmit: (v: string) => void;
   queued: boolean;
+  canRetry: boolean;
   scrollHint: boolean;
   placeholder?: string;
   focused: boolean;
@@ -275,7 +277,9 @@ const InputBar = React.memo(function InputBar({
       {queued && (
         <Box>
           <Text color={GOLD} dimColor italic>
-            message queued — will send when gosling finishes
+            {canRetry
+              ? "message queued — press enter to retry"
+              : "message queued — will send when gosling finishes"}
           </Text>
         </Box>
       )}
@@ -572,6 +576,7 @@ function App({
   const [goslingFrame, setGoslingFrame] = useState(0);
   const [bannerVisible, setBannerVisible] = useState(true);
   const [queuedMessages, setQueuedMessages] = useState<string[]>([]);
+  const [sessionFailed, setSessionFailed] = useState(false);
 
   const [viewTurnIdx, setViewTurnIdx] = useState(-1);
   const [selectedToolCallIdx, setSelectedToolCallIdx] = useState<number | null>(
@@ -595,6 +600,7 @@ function App({
 
   const clientRef = useRef<GoslingClient | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const creatingSessionRef = useRef(false);
   const sessionCwdRef = useRef<string>(process.cwd());
   const streamBuf = useRef("");
   const queueRef = useRef<string[]>([]);
@@ -793,8 +799,12 @@ function App({
 
   const createSession = useCallback(
     async (client: GoslingClient) => {
+      // Ink may deliver a second enter before it commits the loading state.
+      if (creatingSessionRef.current) return;
+      creatingSessionRef.current = true;
       setStatus("creating session…");
       setLoading(true);
+      setSessionFailed(false);
       try {
         const cwd = process.cwd();
         sessionCwdRef.current = cwd;
@@ -815,6 +825,9 @@ function App({
         const errorMsg = formatError(e);
         setStatus(`failed: ${errorMsg}`);
         setLoading(false);
+        setSessionFailed(true);
+      } finally {
+        creatingSessionRef.current = false;
       }
     },
     [processQueue],
@@ -972,7 +985,14 @@ function App({
   const handleSubmit = useCallback(
     (value: string) => {
       const trimmed = value.trim();
-      if (!trimmed) return;
+      const client = clientRef.current;
+      const retry = () => {
+        if (sessionFailed && client) createSession(client);
+      };
+      if (!trimmed) {
+        if (queueRef.current.length > 0) retry();
+        return;
+      }
       setInput("");
       setPastedFull(null);
       setViewTurnIdx(-1);
@@ -983,14 +1003,15 @@ function App({
 
       if (trimmed.startsWith("/") && runSlashCommand(trimmed)) return;
 
-      if (loading || isProcessingRef.current) {
+      if (loading || isProcessingRef.current || !sessionIdRef.current) {
         queueRef.current.push(trimmed);
         setQueuedMessages([...queueRef.current]);
+        retry();
       } else {
         sendPrompt(trimmed);
       }
     },
-    [loading, sendPrompt, runSlashCommand],
+    [loading, sendPrompt, runSlashCommand, sessionFailed, createSession],
   );
 
   // The first esc/ctrl+c during a turn sends `session/cancel` so the server
@@ -1421,6 +1442,7 @@ function App({
           onChange={setInput}
           onSubmit={handleSubmit}
           queued={queuedMessages.length > 0}
+          canRetry={sessionFailed}
           scrollHint={!bannerVisible && turns.length > 1}
           placeholder={bannerVisible ? INITIAL_GREETING : undefined}
           focused={!toolCallExpanded}

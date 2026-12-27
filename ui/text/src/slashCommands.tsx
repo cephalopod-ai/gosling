@@ -36,7 +36,10 @@ function readDiff(cwd: string): { text: string; truncated: boolean } | null {
       maxBuffer: 32 * 1024 * 1024,
     },
   );
-  if (result.status !== 0 && result.status !== null) return null;
+  // A killed git has no exit status either; only an overflow left usable text.
+  const overflowed =
+    (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS";
+  if (result.status !== 0 && !overflowed) return null;
   const stdout = result.stdout ?? "";
   if (stdout.length > MAX_DIFF_BYTES) {
     return { text: stdout.slice(0, MAX_DIFF_BYTES), truncated: true };

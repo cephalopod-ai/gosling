@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 
 import { tryRunSlashCommand } from "./slashCommands.js";
@@ -56,3 +56,41 @@ test("/diff outside a git repository keeps its existing message", () => {
     message: `not a git repository: ${ctx.cwd}`,
   });
 });
+
+function diffWithFakeGit(diffScript: string) {
+  const bin = mkdtempSync(join(tmpdir(), "gosling-git-"));
+  const path = process.env.PATH;
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\n[ "$1" = rev-parse ] && exit 0\n${diffScript}\n`,
+    { mode: 0o700 },
+  );
+  try {
+    process.env.PATH = `${bin}${delimiter}${path}`;
+    return tryRunSlashCommand("/diff", ctx);
+  } finally {
+    process.env.PATH = path;
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+test(
+  "/diff reports a git that was killed instead of a clean tree",
+  { skip: process.platform === "win32" },
+  () => {
+    assert.deepEqual(diffWithFakeGit("kill -9 $$"), {
+      handled: true,
+      message: "failed to run `git diff`",
+    });
+  },
+);
+
+test(
+  "/diff still shows the start of a diff that outgrows its buffer",
+  { skip: process.platform === "win32" },
+  () => {
+    const result = diffWithFakeGit("exec head -c 40000000 /dev/zero");
+    assert.ok(result.handled && "overlay" in result);
+    assert.equal(result.overlay === "diff" && result.truncated, true);
+  },
+);
