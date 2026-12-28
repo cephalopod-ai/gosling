@@ -29,6 +29,16 @@
       "reasoning": true
     },
     {
+      "name": "mistral-5-flash",
+      "context_limit": 1048576,
+      "reasoning": true
+    },
+    {
+      "name": "mistral-5-nano",
+      "context_limit": 1048576,
+      "reasoning": true
+    },
+    {
       "name": "mistral-small-2506",
       "context_limit": 128000
     },

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 #[serial]
-async fn mistral_inventory_lists_mistral_large_4_and_zai_glm_5_3() {
+async fn mistral_inventory_lists_current_mistral_and_glm_models() {
     let root = tempfile::tempdir().unwrap();
     let root_path = root.path().to_string_lossy().to_string();
     let _env = env_lock::lock_env([
@@ -29,6 +29,20 @@ async fn mistral_inventory_lists_mistral_large_4_and_zai_glm_5_3() {
         .expect("mistral-large-4 should be a selectable mistral model");
     assert_eq!(large_4.context_limit, Some(262_144));
     assert_eq!(large_4.family.as_deref(), Some("mistral-large"));
+
+    for (id, family) in [
+        ("mistral-5-flash", "mistral-flash"),
+        ("mistral-5-nano", "mistral-nano"),
+    ] {
+        let model = entry
+            .models
+            .iter()
+            .find(|model| model.id == id)
+            .unwrap_or_else(|| panic!("{id} should be a selectable mistral model"));
+        assert_eq!(model.context_limit, Some(1_048_576));
+        assert_eq!(model.family.as_deref(), Some(family));
+        assert_eq!(model.reasoning, Some(true));
+    }
 
     let glm_5_3 = entry
         .models
