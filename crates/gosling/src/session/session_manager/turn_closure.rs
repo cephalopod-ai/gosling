@@ -97,12 +97,12 @@ fn unfinished_turn(messages: &[Message], turn_known_stopped: bool) -> Option<Unf
 
 impl SessionStorage {
     /// Closes the session's trailing turn if it never finished. Returns whether
-    /// a closure notice was written.
+    /// a closure notice was written and any progressive event to publish.
     pub(super) async fn close_unfinished_turn(
         &self,
         session_id: &str,
         trigger: TurnClosureTrigger,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<Message>)> {
         let _write_guard = self.acquire_write_guard().await;
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -120,7 +120,7 @@ impl SessionStorage {
         };
         if owned_elsewhere {
             tx.rollback().await?;
-            return Ok(false);
+            return Ok((false, None));
         }
 
         let extension_data = match trigger {
@@ -152,6 +152,7 @@ impl SessionStorage {
 
         let trailing = Self::trailing_turn_in_tx(&mut tx, session_id).await?;
         let mut closed = false;
+        let mut progressive_notice = None;
         let mut plan_staled = false;
         if let Some(turn) = unfinished_turn(&trailing, turn_known_stopped) {
             let dispatched = sqlx::query_scalar::<_, String>(
@@ -198,6 +199,31 @@ impl SessionStorage {
             }
         }
 
+        // A client can drop the stream while the independent comparison is
+        // pending, even though the assistant reply itself is already complete.
+        let latest = trailing
+            .iter()
+            .filter(|message| !message.metadata.imported_untrusted)
+            .filter_map(|message| message.metadata.progressive.as_deref())
+            .max_by_key(|event| event.sequence);
+        if let Some(event) = latest.filter(|event| !event.status.terminal()) {
+            let text = if event.deep == crate::conversation::progressive::Worker::Complete {
+                "Comparison interrupted. The detailed answer is unchanged."
+            } else if event.quick == crate::conversation::progressive::Worker::Complete {
+                "Response interrupted. The quick answer is unverified."
+            } else {
+                ""
+            };
+            let mut end = Message::assistant().with_generated_id().user_only();
+            if !text.is_empty() {
+                end = end.with_text(text);
+            }
+            end.metadata.progressive = Some(Box::new(event.cancelled()));
+            self.upsert_message_in_tx(&mut tx, session_id, &end).await?;
+            progressive_notice = Some(end);
+            closed = true;
+        }
+
         if let Some(mut extension_data) = extension_data.filter(|_| run_in_progress) {
             AcpPromptRunState::Interrupted.to_extension_data(&mut extension_data)?;
             sqlx::query("UPDATE sessions SET extension_data = ? WHERE id = ?")
@@ -210,7 +236,7 @@ impl SessionStorage {
         tx.commit().await?;
         self.publish_stale_plan_update(session_id, plan_staled)
             .await;
-        Ok(closed)
+        Ok((closed, progressive_notice))
     }
 
     /// Sessions whose latest ACP run is recorded as still in progress.
@@ -339,6 +365,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn progressive_shutdown_during_review_preserves_both_versions_and_closes_once() {
+        let mut pending = Message::assistant().with_generated_id().user_only();
+        pending.metadata.progressive = Some(
+            serde_json::from_value(serde_json::json!({
+                "parentTurnId":"turn","sequence":6,"role":"reviewer","segment":"progress",
+                "quick":"complete","deep":"complete","status":"reconciling"
+            }))
+            .unwrap(),
+        );
+        let (_temp, manager, id) = session_with(vec![
+            Message::user().with_text("question").with_id("turn"),
+            Message::assistant().with_text("quick").user_only(),
+            Message::assistant().with_text("deep"),
+            pending,
+        ])
+        .await;
+        assert!(manager.close_turn_stopped_by_shutdown(&id).await.unwrap());
+        assert!(!manager.close_interrupted_turn(&id).await.unwrap());
+        let rows = stored(&manager, &id).await;
+        assert_eq!(rows[1].as_concat_text(), "quick");
+        assert_eq!(rows[2].as_concat_text(), "deep");
+        let last = rows.last().unwrap();
+        assert!(!last.is_agent_visible());
+        assert_eq!(
+            last.metadata.progressive.as_ref().unwrap().status,
+            crate::conversation::progressive::Status::Cancelled
+        );
+    }
+
+    #[tokio::test]
     async fn reopening_leaves_a_turn_that_still_holds_its_lease_alone() {
         let (_temp, sm, id) = session_with(vec![Message::user().with_text("run it")]).await;
         set_run_state(&sm, &id, AcpPromptRunState::InProgress).await;
@@ -436,12 +492,12 @@ mod tests {
         .await;
 
         assert!(!sm.close_unfinished_turn(&id).await.unwrap());
-        assert!(sm.close_cancelled_turn(&id).await.unwrap());
+        assert!(sm.close_cancelled_turn(&id).await.unwrap().0);
         assert_eq!(
             texts(&sm, &id).await.last().map(String::as_str),
             Some(CANCELLED_TURN_NOTICE)
         );
-        assert!(!sm.close_cancelled_turn(&id).await.unwrap());
+        assert!(!sm.close_cancelled_turn(&id).await.unwrap().0);
     }
 
     #[tokio::test]
@@ -470,12 +526,12 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!sm.close_cancelled_turn(&id).await.unwrap());
+        assert!(!sm.close_cancelled_turn(&id).await.unwrap().0);
         assert_eq!(texts(&sm, &id).await, vec!["run it"]);
 
         takeover.release().await.unwrap();
         let own = sm.acquire_session_turn_lease(&id, None).await.unwrap();
-        assert!(sm.close_cancelled_turn(&id).await.unwrap());
+        assert!(sm.close_cancelled_turn(&id).await.unwrap().0);
         assert_eq!(texts(&sm, &id).await, vec!["run it", CANCELLED_TURN_NOTICE]);
         own.release().await.unwrap();
     }

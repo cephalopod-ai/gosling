@@ -1692,3 +1692,53 @@ fn failed_tool_call_content_carries_the_error_message() {
     };
     assert!(matches!(&content.content, ContentBlock::Text(text) if text.text == "ok"));
 }
+
+#[test]
+fn progressive_live_replay_and_plain_acp_share_turn_identity_without_thoughts() {
+    use rmcp::model::{AnnotateAble, RawTextContent};
+    let hidden = RawTextContent {
+        text: "private marker".into(),
+        meta: None,
+    }
+    .no_annotation()
+    .with_audience(vec![Role::Assistant]);
+    let mut message = Message::assistant()
+        .with_id("deep")
+        .with_thinking("private marker", "")
+        .with_content(MessageContent::Text(hidden))
+        .with_text("public");
+    message.metadata.progressive = Some(
+        serde_json::from_value(serde_json::json!({
+            "parentTurnId":"client_1","sequence":5,"role":"deep","segment":"detailed_answer",
+            "quick":"complete","deep":"streaming","status":"deep_streaming","sectionStart":true
+        }))
+        .unwrap(),
+    );
+    for (rich, replay) in [(true, false), (true, true), (false, true)] {
+        let update = message_projection::progressive_update(&message, rich, replay).unwrap();
+        let json = serde_json::to_value(update).unwrap();
+        assert_eq!(
+            json["_meta"]["gosling"]["progressive"]["parentTurnId"],
+            "client_1"
+        );
+        assert_eq!(
+            json["_meta"]["gosling"]["snapshot"]
+                .as_bool()
+                .unwrap_or(false),
+            replay
+        );
+        assert!(!json.to_string().contains("private marker"));
+        assert_eq!(
+            json["content"]["text"],
+            if rich {
+                "public"
+            } else {
+                "\n\n**Detailed answer**\n\npublic"
+            }
+        );
+    }
+    let page = presentation::project_history_page(vec![message.clone().agent_only(), message]);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].content.len(), 1);
+    assert_eq!(page[0].as_concat_text(), "public");
+}

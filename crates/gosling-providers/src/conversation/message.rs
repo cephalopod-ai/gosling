@@ -702,6 +702,8 @@ pub struct MessageMetadata {
     pub agent_visible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference: Option<InferenceMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progressive: Option<Box<super::progressive::ProgressiveEvent>>,
     /// Whether this message is a steer injected into an active run. UI-only:
     /// surfaced as `_meta.gosling.steer` so clients can mark the steer boundary
     /// without matching user-visible text. Never sent to providers.
@@ -741,6 +743,7 @@ impl Default for MessageMetadata {
             user_visible: true,
             agent_visible: true,
             inference: None,
+            progressive: None,
             steer: false,
             imported_untrusted: false,
             terminal_error: None,

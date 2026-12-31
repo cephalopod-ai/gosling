@@ -187,6 +187,59 @@ pub(super) fn extract_tool_call_update_meta(
     Some(meta_map)
 }
 
+/// Standard ACP clients receive Markdown headings. Gosling clients render the
+/// same segments from metadata, keeping presentation out of provider history.
+pub(super) fn progressive_update(
+    message: &Message,
+    rich_client: bool,
+    replay: bool,
+) -> Option<SessionUpdate> {
+    let event = message.metadata.progressive.as_ref()?;
+    if !message.is_user_visible() {
+        return None;
+    }
+    let mut meta = replay_message_meta(message);
+    if replay {
+        meta["gosling"]["snapshot"] = serde_json::json!(true);
+    }
+    let mut text = message
+        .content
+        .iter()
+        .filter_map(|part| {
+            if let MessageContent::Text(text) = part {
+                if text
+                    .audience()
+                    .is_none_or(|roles| roles.contains(&Role::User))
+                {
+                    return Some(text.text.as_str());
+                }
+            }
+            None
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        return Some(SessionUpdate::SessionInfoUpdate(
+            SessionInfoUpdate::new().meta(meta),
+        ));
+    }
+    if !rich_client && !message.metadata.imported_untrusted {
+        if let Some(heading) = event.heading() {
+            text = format!("\n\n**{heading}**\n\n{text}");
+        }
+        if event.segment != crate::conversation::progressive::Segment::DetailedAnswer {
+            text.push_str("\n\n");
+        }
+    }
+    let content = ContentBlock::Text(TextContent::new(presentation::project_live_text(
+        &text,
+        "Message text",
+    )));
+    Some(SessionUpdate::AgentMessageChunk(
+        ContentChunk::new(content).meta(meta),
+    ))
+}
+
 pub(super) fn replay_message_meta(message: &Message) -> Meta {
     let mut meta = serde_json::Map::new();
     meta.insert(
@@ -204,6 +257,14 @@ fn replay_message_gosling_meta(message: &Message) -> serde_json::Map<String, ser
             "messageId".to_string(),
             serde_json::json!(presentation::project_identifier(id)),
         );
+    }
+    if let Some(event) = &message.metadata.progressive {
+        if !message.metadata.imported_untrusted {
+            gosling.insert(
+                "progressive".into(),
+                presentation::project_notification_value(&serde_json::json!(event)),
+            );
+        }
     }
     if message.metadata.steer {
         gosling.insert("steer".to_string(), serde_json::json!(true));

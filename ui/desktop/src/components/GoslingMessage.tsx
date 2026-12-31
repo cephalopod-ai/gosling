@@ -26,6 +26,13 @@ import { ArtifactMessageLinks } from './artifacts/ArtifactMessageLinks';
 import { useArtifactWorkbench } from '../contexts/ArtifactWorkbenchContext';
 
 const i18n = defineMessages({
+  detailedAnswer: { id: 'goslingMessage.detailedAnswer', defaultMessage: 'Detailed answer' },
+  effortUnavailable: {
+    id: 'goslingMessage.effortUnavailable',
+    defaultMessage: 'Reasoning effort control unavailable',
+  },
+  quickAnswer: { id: 'goslingMessage.quickAnswer', defaultMessage: 'Quick answer — Preliminary' },
+  reconciliation: { id: 'goslingMessage.reconciliation', defaultMessage: 'Reconciliation' },
   replyInterrupted: {
     id: 'goslingMessage.replyInterrupted',
     defaultMessage: 'Interrupted — this reply was cut off before it finished.',
@@ -76,7 +83,16 @@ function GoslingMessage({
   );
 
   const { textContent: displayText, imagePaths } = getTextAndImageContent(message);
-  const thinkingContent = getThinkingContent(message);
+  const progressive = message.metadata.progressive;
+  const heading =
+    progressive?.segment === 'quick_answer'
+      ? i18n.quickAnswer
+      : progressive?.segment === 'detailed_answer' && progressive.sectionStart
+        ? i18n.detailedAnswer
+        : progressive?.segment === 'reconciliation'
+          ? i18n.reconciliation
+          : undefined;
+  const thinkingContent = progressive ? undefined : getThinkingContent(message);
 
   const timestamp = useMemo(() => formatMessageTimestamp(message.created), [message.created]);
   const toolRequests = getToolRequests(message);
@@ -111,7 +127,24 @@ function GoslingMessage({
         )}
 
         {(displayText.trim() || imagePaths.length > 0) && (
-          <div className="flex min-w-0 max-w-full flex-col group">
+          <div
+            className={cn(
+              'flex min-w-0 max-w-full flex-col group',
+              progressive &&
+                progressive.segment !== 'detailed_answer' &&
+                'border-l-2 border-border-subtle pl-3 text-sm text-text-secondary'
+            )}
+          >
+            {heading && (
+              <h3 className="mb-1 text-sm font-semibold">
+                {intl.formatMessage(heading)}
+                {progressive?.effortUnsupported && (
+                  <span className="ml-2 text-xs font-normal text-text-secondary">
+                    {intl.formatMessage(i18n.effortUnavailable)}
+                  </span>
+                )}
+              </h3>
+            )}
             {displayText.trim() && (
               <div ref={contentRef} className="w-full min-w-0 max-w-full">
                 <MarkdownContent content={displayText} onLocalFileLink={handleLocalFileLink} />

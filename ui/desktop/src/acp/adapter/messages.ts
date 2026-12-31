@@ -9,6 +9,7 @@ import {
   DEFAULT_VISIBLE_MESSAGE_METADATA,
   getGoslingMessageMeta,
   messageUpserted,
+  messagesChange,
 } from './shared';
 
 type StreamedContentBlock = Extract<ContentBlock, { type: 'text' | 'image' }>;
@@ -28,6 +29,61 @@ export function applyContentChunk(
 
   const goslingMeta = getGoslingMessageMeta(update);
   const messageId = update.messageId ?? goslingMeta.messageId;
+  const { progressive, snapshot } = goslingMeta;
+  if (progressive && messageId && role === 'assistant' && content.type === 'text') {
+    const previous = state.messages.find((m) => m.id === messageId && m.role === role);
+    const last = previous?.metadata.progressive;
+    if (
+      last &&
+      (last.parentTurnId !== progressive.parentTurnId ||
+        last.sequence > progressive.sequence ||
+        (last.sequence === progressive.sequence &&
+          !(snapshot && previous?.metadata.incomplete && !goslingMeta.incomplete)))
+    ) {
+      return [];
+    }
+    if (previous) {
+      if (!last) return [];
+      const prior = previous.content[0];
+      if (!snapshot && prior?.type === 'text') {
+        prior.text += content.text;
+      } else {
+        previous.content = [content];
+      }
+      previous.metadata.progressive = {
+        ...progressive,
+        sectionStart: last.sectionStart || progressive.sectionStart,
+      };
+      previous.metadata.incomplete = goslingMeta.incomplete;
+      return [messageUpserted(state, previous)];
+    }
+    const message: Message = {
+      id: messageId,
+      role,
+      created: goslingMeta.created ?? Math.floor(Date.now() / 1000),
+      content: [content],
+      metadata: {
+        progressive,
+        userVisible: true,
+        agentVisible: progressive.segment === 'detailed_answer',
+        incomplete: goslingMeta.incomplete,
+      },
+    };
+    // A deep delta can arrive before the completed preliminary answer.
+    if (progressive.segment === 'quick_answer') {
+      const detail = state.messages.findIndex(
+        (m) =>
+          m.metadata.progressive?.parentTurnId === progressive.parentTurnId &&
+          m.metadata.progressive.segment === 'detailed_answer'
+      );
+      if (detail !== -1) {
+        state.messages.splice(detail, 0, message);
+        return messagesChange(state);
+      }
+    }
+    state.messages.push(message);
+    return [messageUpserted(state, message)];
+  }
   const existing = findMessageForChunk(state, role, messageId, goslingMeta.created);
 
   if (existing) {

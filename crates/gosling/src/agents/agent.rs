@@ -105,6 +105,7 @@ mod extensions;
 use extensions::ExtensionLoadControl;
 mod frontend_extensions;
 mod hooks;
+mod progressive;
 mod prompt_apis;
 mod provider_lifecycle;
 mod provider_transitions;

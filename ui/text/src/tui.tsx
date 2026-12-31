@@ -29,6 +29,7 @@ import ConfigureScreen, { ConfigureIntent } from "./configure.js";
 import ExtensionsManager from "./extensions.js";
 import { DiffViewer } from "./components/DiffViewer.js";
 import type { Turn } from "./types.js";
+import { appendAgentChunk } from "./responseItems.js";
 import {
   emptyLine,
   renderUserPrompt,
@@ -602,7 +603,6 @@ function App({
   const sessionIdRef = useRef<string | null>(null);
   const creatingSessionRef = useRef(false);
   const sessionCwdRef = useRef<string>(process.cwd());
-  const streamBuf = useRef("");
   const queueRef = useRef<string[]>([]);
   const isProcessingRef = useRef(false);
   const promptActiveRef = useRef(false);
@@ -640,41 +640,11 @@ function App({
     setScrollOffset(0);
   }, [termWidth, termHeight]);
 
-  const appendAgent = useCallback((text: string) => {
+  const appendAgent = useCallback((chunk: ContentChunk) => {
     setTurns((prev) => {
-      if (prev.length === 0) return prev;
-      const last = { ...prev[prev.length - 1]! };
-      const newItems = [...last.responseItems];
-
-      if (
-        newItems.length > 0 &&
-        newItems[newItems.length - 1]!.itemType === "content_chunk"
-      ) {
-        const lastItem = newItems[newItems.length - 1] as ContentChunk & {
-          itemType: "content_chunk";
-        };
-        if (lastItem.content.type === "text") {
-          newItems[newItems.length - 1] = {
-            ...lastItem,
-            content: {
-              ...lastItem.content,
-              text: lastItem.content.text + text,
-            },
-          };
-        } else {
-          newItems.push({
-            itemType: "content_chunk",
-            content: { type: "text", text },
-          });
-        }
-      } else {
-        newItems.push({
-          itemType: "content_chunk",
-          content: { type: "text", text },
-        });
-      }
-
-      return [...prev.slice(0, -1), { ...last, responseItems: newItems }];
+      const turn = prev.at(-1);
+      if (!turn) return prev;
+      return [...prev.slice(0, -1), appendAgentChunk(turn, chunk)];
     });
   }, []);
 
@@ -747,7 +717,6 @@ function App({
       addUserTurn(text);
       setLoading(true);
       setStatus("thinking…");
-      streamBuf.current = "";
       promptActiveRef.current = true;
       cancelRequestedRef.current = false;
       permissions.beginTurn(sid);
@@ -757,7 +726,6 @@ function App({
           sessionId: sid,
           prompt: [{ type: "text", text }],
         });
-        if (streamBuf.current) appendAgent("");
         setStatus(
           result.stopReason === "end_turn"
             ? "ready"
@@ -774,7 +742,7 @@ function App({
         setLoading(false);
       }
     },
-    [appendAgent, appendError, addUserTurn, permissions],
+    [appendError, addUserTurn, permissions],
   );
 
   const processQueue = useCallback(async () => {
@@ -860,8 +828,7 @@ function App({
               const update = params.update;
               if (update.sessionUpdate === "agent_message_chunk") {
                 if (update.content.type === "text") {
-                  streamBuf.current += update.content.text;
-                  appendAgent(update.content.text);
+                  if (!cancelled && !cancelRequestedRef.current) appendAgent(update);
                 }
               } else if (update.sessionUpdate === "tool_call") {
                 handleToolCall(update);

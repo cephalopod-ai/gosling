@@ -4145,6 +4145,18 @@
   "websiteLogins.usernameLabel": {
     "defaultMessage": "Username or email"
   },
+  "goslingMessage.detailedAnswer": {
+    "defaultMessage": "Detailed answer"
+  },
+  "goslingMessage.effortUnavailable": {
+    "defaultMessage": "Reasoning effort control unavailable"
+  },
+  "goslingMessage.quickAnswer": {
+    "defaultMessage": "Quick answer — Preliminary"
+  },
+  "goslingMessage.reconciliation": {
+    "defaultMessage": "Reconciliation"
+  },
   "goslingMessage.replyInterrupted": {
     "defaultMessage": "Interrupted — this reply was cut off before it finished."
   },

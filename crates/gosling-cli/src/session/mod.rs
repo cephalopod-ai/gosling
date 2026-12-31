@@ -1441,6 +1441,7 @@ impl CliSession {
         let mut error_event_emitted = false;
         let mut shown_message_ids: Vec<String> = Vec::new();
         let mut held_reply = HeldReply::default();
+        let mut progressive = false;
 
         use futures::StreamExt;
         loop {
@@ -1448,6 +1449,19 @@ impl CliSession {
                 result = stream.next() => {
                     match result {
                         Some(Ok(AgentEvent::Message(message))) => {
+                            if let Some(event) = &message.metadata.progressive {
+                                progressive = true;
+                                if message.content.is_empty() {
+                                    if is_stream_json_mode {
+                                        emit_stream_event(&StreamEvent::Message { message: message.clone() });
+                                    }
+                                    if interactive && event.status.terminal() { output::hide_thinking(); }
+                                    continue;
+                                }
+                                if is_quiet_text_mode && !message.is_agent_visible() && message.metadata.terminal_error.is_none() {
+                                    continue;
+                                }
+                            }
                             if is_quiet_text_mode {
                                 held_reply.release_unless_continued_by(&message, &mut markdown_buffer, &mut reply_text);
                             }
@@ -1593,6 +1607,15 @@ impl CliSession {
                                     }
                                 } else if !is_json_mode && !unanswerable_limit_prompt {
                                     output::render_message_streaming(&message, &mut markdown_buffer, &mut thinking_header_shown, &mut reply_text, self.debug);
+                                    if let Some(event) = &message.metadata.progressive {
+                                        if event.status == gosling::conversation::progressive::Status::QuickComplete {
+                                            output::flush_markdown_buffer_current_theme(&mut markdown_buffer);
+                                            reply_text.end_line();
+                                        }
+                                        if interactive && !event.status.terminal() {
+                                            output::show_thinking();
+                                        }
+                                    }
                                     maybe_open_credits_top_up_url(
                                         &message,
                                         interactive,
@@ -1691,7 +1714,45 @@ impl CliSession {
         held_reply.release(&mut markdown_buffer, &mut reply_text);
 
         if interrupted {
-            if let Err(e) = self
+            if progressive {
+                let manager = &self.agent.config.session_manager;
+                for request_id in turn_message_id
+                    .as_deref()
+                    .map(|id| turn_tool_request_ids(&self.messages, id))
+                    .unwrap_or_default()
+                {
+                    manager
+                        .cancel_undispatched_tool_requests(&self.session_id, &request_id)
+                        .await?;
+                }
+                manager.recover_tool_operations(&self.session_id).await?;
+                let (_, notice) = manager.close_cancelled_turn(&self.session_id).await?;
+                self.messages = manager
+                    .get_session(&self.session_id, true)
+                    .await?
+                    .conversation
+                    .unwrap_or_default();
+                if interactive {
+                    output::hide_thinking();
+                    let text = notice
+                        .as_ref()
+                        .map(Message::as_concat_text)
+                        .unwrap_or_default();
+                    output::render_text(
+                        if text.is_empty() {
+                            CANCELLED_TURN_NOTICE
+                        } else {
+                            &text
+                        },
+                        None,
+                        true,
+                    );
+                } else if is_stream_json_mode {
+                    if let Some(message) = notice {
+                        emit_stream_event(&StreamEvent::Message { message });
+                    }
+                }
+            } else if let Err(e) = self
                 .handle_interrupted_messages(true, interactive, turn_message_id.as_deref())
                 .await
             {

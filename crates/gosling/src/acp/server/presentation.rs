@@ -319,11 +319,22 @@ fn project_history_content(content: &MessageContent, max_bytes: usize) -> Messag
 }
 
 pub(super) fn project_history_message(message: &Message) -> Message {
-    if serialized_len(message) <= ACP_HISTORY_MESSAGE_MAX_BYTES {
-        return message.clone();
-    }
-
     let mut projected = message.clone();
+    if projected.metadata.progressive.is_some() {
+        projected.content = message
+            .content
+            .iter()
+            .filter(|_| message.is_user_visible())
+            .filter_map(|item| item.filter_for_audience(Role::User))
+            .collect();
+    }
+    if serialized_len(&projected) <= ACP_HISTORY_MESSAGE_MAX_BYTES {
+        return projected;
+    }
+    let content = std::mem::take(&mut projected.content);
+    if serialized_len(&projected.metadata.progressive) > 4096 {
+        projected.metadata.progressive = None;
+    }
     projected.id = projected.id.as_deref().map(project_identifier);
     projected.metadata.terminal_error = projected
         .metadata
@@ -335,22 +346,21 @@ pub(super) fn project_history_message(message: &Message) -> Message {
         inference.requested_model = project_identifier(&inference.requested_model);
         inference.resolved_model = inference.resolved_model.as_deref().map(project_identifier);
     }
-    let visible_count = message.content.len().min(MAX_HISTORY_CONTENT_ITEMS);
+    let visible_count = content.len().min(MAX_HISTORY_CONTENT_ITEMS);
     let per_item_budget = ACP_HISTORY_MESSAGE_MAX_BYTES
         .saturating_sub(4_096)
         .checked_div(visible_count.max(1))
         .unwrap_or(1_024)
         .max(1_024);
-    projected.content = message
-        .content
+    projected.content = content
         .iter()
         .take(MAX_HISTORY_CONTENT_ITEMS)
         .map(|content| project_history_content(content, per_item_budget))
         .collect();
-    if message.content.len() > MAX_HISTORY_CONTENT_ITEMS {
+    if content.len() > MAX_HISTORY_CONTENT_ITEMS {
         projected.content.push(MessageContent::text(format!(
             "[{} additional content item(s) omitted from paged history]",
-            message.content.len() - MAX_HISTORY_CONTENT_ITEMS
+            content.len() - MAX_HISTORY_CONTENT_ITEMS
         )));
     }
 
@@ -372,6 +382,7 @@ pub(super) fn project_history_page(messages: Vec<Message>) -> Vec<Message> {
         .into_iter()
         .take(ACP_HISTORY_PAGE_LIMIT)
         .map(|message| project_history_message(&message))
+        .filter(|message| message.metadata.progressive.is_none() || !message.content.is_empty())
         .collect()
 }
 

@@ -175,7 +175,68 @@ export type InferenceMetadata = {
   resolvedModel?: string | null;
 };
 
+export const progressiveStatuses = [
+  'started',
+  'quick_running',
+  'quick_complete',
+  'quick_failed',
+  'deep_running',
+  'deep_streaming',
+  'deep_complete',
+  'deep_failed',
+  'reconciling',
+  'completed',
+  'partial_failure',
+  'cancelled',
+] as const;
+
+export const progressiveWorkers = [
+  'pending',
+  'running',
+  'streaming',
+  'complete',
+  'failed',
+  'cancelled',
+  'suppressed',
+] as const;
+
+export const comparisonCategories = [
+  'consistent',
+  'expanded',
+  'qualified',
+  'corrected',
+  'contradicted',
+  'unresolved',
+] as const;
+
+type ComparisonCategory = (typeof comparisonCategories)[number];
+type WorkerStatus = (typeof progressiveWorkers)[number];
+
+export type ProgressiveResponse = {
+  parentTurnId: string;
+  sequence: number;
+  segment: 'progress' | 'quick_answer' | 'detailed_answer' | 'reconciliation' | 'notice';
+  status: (typeof progressiveStatuses)[number];
+  role: 'coordinator' | 'quick' | 'deep' | 'reviewer';
+  quick: WorkerStatus;
+  deep: WorkerStatus;
+  effortUnsupported?: boolean;
+  sectionStart?: boolean;
+  error?: string;
+  reconciliation?: {
+    category: ComparisonCategory;
+    differences: {
+      category: ComparisonCategory;
+      original: string;
+      revised: string;
+      difference: string;
+      evidence: string;
+    }[];
+  };
+};
+
 export type MessageMetadata = {
+  progressive?: ProgressiveResponse;
   agentVisible: boolean;
   inference?: InferenceMetadata | null;
   importedUntrusted?: boolean;

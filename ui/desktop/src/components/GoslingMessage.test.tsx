@@ -45,6 +45,35 @@ function replyElement(message: Message) {
 }
 
 describe('GoslingMessage', () => {
+  it.each([
+    ['quick_answer', 'Quick answer — Preliminary'],
+    ['detailed_answer', 'Detailed answer'],
+    ['reconciliation', 'Reconciliation'],
+  ] as const)('renders %s separately and never renders private reasoning', (segment, name) => {
+    const message = reply({
+      progressive: {
+        parentTurnId: 'turn',
+        sequence: 5,
+        segment,
+        role:
+          segment === 'quick_answer' ? 'quick' : segment === 'reconciliation' ? 'reviewer' : 'deep',
+        quick: 'complete',
+        deep: segment === 'reconciliation' ? 'complete' : 'streaming',
+        status:
+          segment === 'quick_answer'
+            ? 'quick_complete'
+            : segment === 'reconciliation'
+              ? 'completed'
+              : 'deep_streaming',
+        sectionStart: true,
+      },
+    });
+    message.content.push({ type: 'thinking', thinking: 'hidden marker', signature: '' });
+    render(replyElement(message), { wrapper: IntlTestWrapper });
+    expect(screen.getByRole('heading', { name })).toBeVisible();
+    expect(screen.queryByText('hidden marker')).not.toBeInTheDocument();
+  });
+
   it('refreshes local artifact links when only the workspace changes', () => {
     const element = replyElement(reply());
     const { rerender } = render(cloneElement(element, { workspaceId: 'first' }), {

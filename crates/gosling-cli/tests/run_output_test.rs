@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Output};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// Replies to the newest message of each chat request. A user prompt is read
@@ -16,18 +18,21 @@ use tempfile::TempDir;
 ///
 /// A prompt without either gets `REPLY`, and a tool result gets `AFTER-TOOL`.
 /// Replies never end with a newline, so glued output stays visible.
-fn start_provider() -> u16 {
+fn start_provider() -> (u16, mpsc::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    let (release, wait) = mpsc::channel();
+    let wait = Arc::new(Mutex::new(wait));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || serve(stream));
+            let wait = wait.clone();
+            std::thread::spawn(move || serve(stream, &wait));
         }
     });
-    port
+    (port, release)
 }
 
-fn serve(mut stream: TcpStream) {
+fn serve(mut stream: TcpStream, wait: &Mutex<mpsc::Receiver<()>>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -59,7 +64,22 @@ fn serve(mut stream: TcpStream) {
                 error.to_string(),
             )
         } else if request["stream"] == json!(true) {
-            let delta = reply_delta(prompt.as_deref());
+            let delta = if prompt.as_deref().is_some_and(|s| s.contains("DUAL-TEST")) {
+                if request["model"] == "gpt-4o-mini" {
+                    assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
+                    json!({"content":"Length 10 mm"})
+                } else {
+                    // The detailed HTTP response cannot finish until the CLI
+                    // has actually flushed the preliminary answer to stdout.
+                    wait.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
+                    json!({"content":"Length 2 cm"})
+                }
+            } else {
+                reply_delta(prompt.as_deref())
+            };
             let chunk = |delta: Value, finish: Value| {
                 let chunk = json!({
                     "id": "r",
@@ -170,6 +190,7 @@ fn reply_delta(prompt: Option<&str>) -> Value {
 struct Env {
     root: TempDir,
     port: u16,
+    release_detail: mpsc::Sender<()>,
 }
 
 impl Env {
@@ -183,9 +204,11 @@ impl Env {
         )
         .unwrap();
         std::fs::create_dir_all(root.path().join("work")).unwrap();
+        let (port, release_detail) = start_provider();
         Self {
             root,
-            port: start_provider(),
+            port,
+            release_detail,
         }
     }
 
@@ -214,6 +237,8 @@ impl Env {
             .env("GOSLING_DISABLE_KEYRING", "1")
             .env("OPENAI_HOST", format!("http://127.0.0.1:{}", self.port))
             .env("OPENAI_API_KEY", "sk-test")
+            .env_remove("GOSLING_RESPONSE_MODE")
+            .env_remove("GOSLING_PROGRESSIVE_DUAL_AGENT")
             .env_remove("GOSLING_MODE")
             .env_remove("GOSLING_PROVIDER")
             .env_remove("GOSLING_MODEL")
@@ -550,4 +575,107 @@ fn text_from_a_new_message_starts_on_a_new_line() {
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(!stdout.contains("/compactCompaction"), "{stdout}");
     assert!(stdout.contains("/compact\nCompaction"), "{stdout}");
+}
+
+#[test]
+fn progressive_stream_json_exposes_quick_before_detail_and_one_terminal_event() {
+    let env = Env::new();
+    let mut child = env
+        .command(&["run", "--output-format", "stream-json", "-t", "DUAL-TEST"])
+        .env("GOSLING_RESPONSE_MODE", "progressive_dual_agent")
+        .env(
+            "GOSLING_PROGRESSIVE_DUAL_AGENT",
+            json!({"quick_model":"gpt-4o-mini","deep_seconds":15}).to_string(),
+        )
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut segments = vec![];
+    let mut terminals = 0;
+    let mut parent = None;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if event["type"] == "complete" {
+            terminals += 1;
+        }
+        let progress = &event["message"]["metadata"]["progressive"];
+        let Some(segment) = progress["segment"].as_str() else {
+            continue;
+        };
+        let id = progress["parentTurnId"].as_str().unwrap();
+        assert_eq!(parent.get_or_insert_with(|| id.to_owned()), id);
+        if segment == "quick_answer" {
+            assert!(event["message"]["content"]
+                .to_string()
+                .contains("Length 10 mm"));
+            env.release_detail.send(()).unwrap();
+        }
+        if segment == "reconciliation" {
+            assert_eq!(progress["reconciliation"]["category"], "contradicted");
+        }
+        if segment != "progress" {
+            segments.push(segment.to_owned());
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        segments,
+        ["quick_answer", "detailed_answer", "reconciliation"]
+    );
+    assert_eq!(terminals, 1);
+}
+
+#[test]
+fn progressive_turn_obeys_a_denied_write_and_continues_the_parent_loop() {
+    let env = Env::new();
+    env.deny_tools(&["write"]);
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(env.root.path().join("config").join("config.yaml"))
+        .unwrap();
+    writeln!(config, "GOSLING_RESPONSE_MODE: progressive_dual_agent\nGOSLING_PROGRESSIVE_DUAL_AGENT:\n  quick_model: gpt-4o-mini").unwrap();
+    let output = env.gosling(&[
+        "run",
+        "-t",
+        r#"CALL write {"path": "denied.txt", "content": "x"}"#,
+    ]);
+    let text = stdout(&output);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(text.contains("denied by policy"), "{text}");
+    assert!(
+        text.contains("Detailed answer") && text.contains("AFTER-TOOL"),
+        "{text}"
+    );
+    assert!(!env.root.path().join("work").join("denied.txt").exists());
+}
+
+#[test]
+fn progressive_provider_failure_ends_stream_json_after_the_partial_failure_notice() {
+    let env = Env::new();
+    let output = env
+        .command(&["run", "--output-format", "stream-json", "-t", "STATUS 401"])
+        .env("GOSLING_RESPONSE_MODE", "progressive_dual_agent")
+        .env(
+            "GOSLING_PROGRESSIVE_DUAL_AGENT",
+            json!({"quick_model":"gpt-4o-mini"}).to_string(),
+        )
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let events = stream_events(&output);
+    assert_eq!(events.last().unwrap()["type"], "error");
+    assert!(!events.iter().any(|event| event["type"] == "complete"));
+    let last_message = events
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "message")
+        .unwrap();
+    assert_eq!(
+        last_message["message"]["metadata"]["progressive"]["status"],
+        "partial_failure"
+    );
+    assert!(events.last().unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .contains("Authentication"));
 }

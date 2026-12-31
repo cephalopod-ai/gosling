@@ -858,3 +858,61 @@ describe('createAcpSessionNotificationAdapter', () => {
     });
   });
 });
+
+describe('progressive turn replay', () => {
+  function chunk(id: string, sequence: number, text: string, snapshot = false, incomplete = false) {
+    return acpUpdate({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text },
+      _meta: {
+        gosling: {
+          messageId: id,
+          snapshot,
+          incomplete,
+          progressive: {
+            parentTurnId: 'client_turn',
+            role: id === 'quick' ? 'quick' : 'deep',
+            quick: sequence < 5 ? 'running' : 'complete',
+            deep: 'streaming',
+            sequence,
+            segment: id === 'quick' ? 'quick_answer' : 'detailed_answer',
+            status: id === 'quick' ? 'quick_complete' : 'deep_streaming',
+            sectionStart: sequence === 4,
+          },
+        },
+      },
+    });
+  }
+
+  it('accepts a completed checkpoint at the same sequence without duplicating its text', () => {
+    const adapter = createAcpSessionNotificationAdapter();
+    adapter.apply(chunk('deep', 4, 'Answer', true, true));
+    expect(adapter.getMessages()[0].metadata.incomplete).toBe(true);
+    adapter.apply(chunk('deep', 4, 'Answer', true));
+    adapter.apply(chunk('deep', 4, 'Answer', true, true));
+    expect(adapter.getMessages()[0].metadata.incomplete).toBeFalsy();
+    expect(adapter.getMessages()[0].content).toEqual([{ type: 'text', text: 'Answer' }]);
+  });
+
+  it('places the early answer above streaming detail and ignores duplicate or stale deltas', () => {
+    const adapter = createAcpSessionNotificationAdapter();
+    adapter.apply(chunk('deep', 4, 'First '));
+    adapter.apply(chunk('quick', 5, 'Brief'));
+    adapter.apply(chunk('deep', 6, 'second'));
+    expect(adapter.apply(chunk('deep', 6, 'second'))).toEqual([]);
+    const messages = adapter.getMessages();
+    expect(messages.map((m) => m.id)).toEqual(['quick', 'deep']);
+    expect(messages[0].metadata.agentVisible).toBe(false);
+    expect(messages[1].metadata.progressive?.sectionStart).toBe(true);
+    expect(messages[1].content).toEqual([{ type: 'text', text: 'First second' }]);
+
+    const resumed = createAcpSessionNotificationAdapter(messages);
+    resumed.apply(chunk('quick', 5, 'Brief', true));
+    resumed.apply(chunk('deep', 7, 'First second third', true));
+    resumed.apply(chunk('deep', 6, 'second'));
+    expect(resumed.getMessages()).toHaveLength(2);
+    expect(resumed.getMessages()[1].content).toEqual([
+      { type: 'text', text: 'First second third' },
+    ]);
+  });
+});

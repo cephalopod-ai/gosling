@@ -11,6 +11,7 @@ for the relationship to cephalopod-ai/gosling.
 
 ## Standard sections
 
+- [Progressive dual-agent responses](progressive-dual-agent.md) — configuration, admission, costs, cancellation and replay
 - [Authentication and credential assessment](cloud/2026-12-13-authentication-assessment.md) — account selection, Settings, prompts, sessions and deployment guidance
 - [Computer-control cache](logs/session/2026-12-26-computer-controller-cache-clear.md) — NEG-GOS-001 clear containment and CON-GOS-007 file names
 - [High findings recheck](logs/session/2026-12-26-high-findings-recheck.md) — status of the audit's High findings and the DAT-GOS-005, DAT-GOS-006 and WFG-GOS-003 repairs

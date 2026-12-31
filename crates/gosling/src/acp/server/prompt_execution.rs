@@ -292,7 +292,7 @@ impl GoslingAcpAgent {
         session_id: &str,
         state: AcpPromptRunState,
         stopped_by_shutdown: bool,
-    ) -> Result<(), agent_client_protocol::Error> {
+    ) -> Result<Option<Message>, agent_client_protocol::Error> {
         let bookkeeping = async {
             // Without a closed turn the cancelled prompt merges into the next
             // one and the model re-executes it as live instruction.
@@ -300,11 +300,13 @@ impl GoslingAcpAgent {
                 self.session_manager
                     .close_turn_stopped_by_shutdown(session_id)
                     .await
+                    .map(|closed| (closed, None))
             } else {
                 self.session_manager.close_cancelled_turn(session_id).await
             };
-            closed.internal_err_ctx("Failed to record the cancelled turn")?;
-            self.record_acp_prompt_state(session_id, state).await
+            let (_, notice) = closed.internal_err_ctx("Failed to record the cancelled turn")?;
+            self.record_acp_prompt_state(session_id, state).await?;
+            Ok(notice)
         };
         match tokio::time::timeout(CANCELLED_TURN_BOOKKEEPING_LIMIT, bookkeeping).await {
             Ok(recorded) => recorded,
@@ -313,7 +315,7 @@ impl GoslingAcpAgent {
                     session_id,
                     "session store stayed busy; the cancelled turn is closed on its next load or prompt"
                 );
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -518,7 +520,20 @@ impl GoslingAcpAgent {
                         }
                     }
 
-                    if message.role == Role::Assistant {
+                    if let Some(update) = message_projection::progressive_update(
+                        &message,
+                        self.supports_gosling_custom_notifications(),
+                        false,
+                    ) {
+                        cx.send_notification(SessionNotification::new(
+                            args.session_id.clone(),
+                            update,
+                        ))?;
+                    }
+
+                    if message.role == Role::Assistant
+                        && (message.metadata.progressive.is_none() || message.is_agent_visible())
+                    {
                         if let Some(message_id) = stored_message_id.as_ref() {
                             current_assistant_message_ids.insert(message_id.clone());
                         }
@@ -544,6 +559,16 @@ impl GoslingAcpAgent {
                     };
 
                     for content_item in &message.content {
+                        if message.metadata.progressive.is_some()
+                            && matches!(
+                                content_item,
+                                MessageContent::Text(_)
+                                    | MessageContent::Thinking(_)
+                                    | MessageContent::RedactedThinking(_)
+                            )
+                        {
+                            continue;
+                        }
                         policy_denied_tools.observe(content_item);
                         if let Some(error) = prompt_error_from_message_content(content_item) {
                             stream_error = Some(error);
@@ -711,9 +736,18 @@ impl GoslingAcpAgent {
             } else {
                 AcpPromptRunState::Cancelled
             };
-            turn_lease
+            let notice = turn_lease
                 .scope(self.record_cancelled_turn(&session_id, terminal_state, stopped_by_shutdown))
                 .await?;
+            if let Some(update) = notice.as_ref().and_then(|message| {
+                message_projection::progressive_update(
+                    message,
+                    self.supports_gosling_custom_notifications(),
+                    false,
+                )
+            }) {
+                cx.send_notification(SessionNotification::new(args.session_id.clone(), update))?;
+            }
         }
         if stream_error.is_none() && !was_cancelled {
             match research_completion::verify_deep_research_completion(

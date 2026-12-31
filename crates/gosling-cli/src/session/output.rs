@@ -239,7 +239,20 @@ pub fn set_thinking_message(s: &String) {
     }
 }
 
+fn section_title(message: &Message) -> Option<String> {
+    let event = message.metadata.progressive.as_ref()?;
+    let heading = event.heading()?;
+    Some(if event.effort_unsupported {
+        format!("{heading} (reasoning effort control unavailable)")
+    } else {
+        heading.to_owned()
+    })
+}
+
 pub fn render_message(message: &Message, debug: bool) {
+    if let Some(title) = section_title(message) {
+        println!("\n{}", style(title).bold());
+    }
     let theme = get_theme();
 
     for content in &message.content {
@@ -261,6 +274,8 @@ pub fn render_message(message: &Message, debug: bool) {
             MessageContent::Image(image) => {
                 println!("Image: [data: {}, type: {}]", image.data, image.mime_type);
             }
+            MessageContent::Thinking(_) | MessageContent::RedactedThinking(_)
+                if message.metadata.progressive.is_some() => {}
             MessageContent::Thinking(t) => render_thinking(&t.thinking, theme),
             MessageContent::RedactedThinking(_) => {
                 println!("\n{}", style("Thinking:").dim().italic());
@@ -301,6 +316,23 @@ pub fn render_message_streaming(
 ) {
     let theme = get_theme();
 
+    let mut title = section_title(message);
+    if let Some(event) = &message.metadata.progressive {
+        use gosling::conversation::progressive::{AgentRole, Segment};
+        if event.role == AgentRole::Quick {
+            blocks.quick_interruption = true;
+        } else if event.segment == Segment::DetailedAnswer && !message.as_concat_text().is_empty() {
+            if blocks.quick_interruption && !event.section_start {
+                title = Some("Detailed answer (continued)".to_owned());
+            }
+            blocks.quick_interruption = false;
+        }
+    }
+    if let Some(title) = title {
+        flush_markdown_buffer(buffer, theme);
+        blocks.end_line();
+        println!("\n{}", style(title).bold());
+    }
     for content in &message.content {
         if !matches!(content, MessageContent::Thinking(_)) {
             if *thinking_header_shown {
@@ -389,6 +421,7 @@ pub fn render_message_streaming(
 /// one message share its id and continue each other.
 #[derive(Default)]
 pub struct TextBlocks {
+    quick_interruption: bool,
     message_id: Option<String>,
     line_open: bool,
 }
@@ -1884,6 +1917,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::env;
+
+    #[test]
+    fn progressive_titles_do_not_repeat_on_streamed_deltas() {
+        let mut message = Message::assistant().with_text("text");
+        assert_eq!(section_title(&message), None);
+        for (segment, start, title) in [
+            ("quick_answer", false, Some("Quick answer — Preliminary")),
+            ("detailed_answer", true, Some("Detailed answer")),
+            ("detailed_answer", false, None),
+            ("reconciliation", false, Some("Reconciliation")),
+        ] {
+            message.metadata.progressive = Some(serde_json::from_value(json!({
+                "parentTurnId":"turn","sequence":5,"role":"deep","segment":segment,
+                "quick":"complete","deep":"streaming","status":"deep_streaming","sectionStart":start
+            })).unwrap());
+            assert_eq!(section_title(&message).as_deref(), title);
+        }
+    }
 
     #[test]
     fn test_short_paths_unchanged() {

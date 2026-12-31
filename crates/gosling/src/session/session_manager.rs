@@ -1185,6 +1185,7 @@ impl SessionManager {
         self.storage
             .close_unfinished_turn(session_id, turn_closure::TurnClosureTrigger::Reopen)
             .await
+            .map(|(closed, _)| closed)
     }
 
     /// Run when an ACP server starts: reopens, as `session/load` would, every
@@ -1214,11 +1215,12 @@ impl SessionManager {
         self.storage
             .close_unfinished_turn(session_id, turn_closure::TurnClosureTrigger::NextTurn)
             .await
+            .map(|(closed, _)| closed)
     }
 
     /// Closes the caller's cancelled turn with the cancellation notice, unless
     /// a turn in another process has taken the session over since.
-    pub(crate) async fn close_cancelled_turn(&self, session_id: &str) -> Result<bool> {
+    pub async fn close_cancelled_turn(&self, session_id: &str) -> Result<(bool, Option<Message>)> {
         self.storage
             .close_unfinished_turn(session_id, turn_closure::TurnClosureTrigger::Cancel)
             .await
@@ -1231,6 +1233,7 @@ impl SessionManager {
         self.storage
             .close_unfinished_turn(session_id, turn_closure::TurnClosureTrigger::Shutdown)
             .await
+            .map(|(closed, _)| closed)
     }
 
     /// Of the messages a client was shown during a turn, those that are no
@@ -1373,7 +1376,7 @@ impl SessionManager {
         self.storage
             .record_usage(
                 session_id,
-                current_usage,
+                Some(current_usage),
                 accumulated_delta,
                 cost_delta,
                 false,
@@ -1392,7 +1395,7 @@ impl SessionManager {
         self.storage
             .record_usage(
                 session_id,
-                current_usage,
+                Some(current_usage),
                 accumulated_delta,
                 cost_delta,
                 true,
@@ -1411,12 +1414,24 @@ impl SessionManager {
         self.storage
             .record_usage(
                 session_id,
-                Usage::new(Some(tokens), None, Some(tokens)),
+                Some(Usage::new(Some(tokens), None, Some(tokens))),
                 usage,
                 None,
                 true,
                 Some(usage),
             )
+            .await
+    }
+
+    /// Side requests are billable but do not change the main model's context window.
+    pub(crate) async fn record_auxiliary_usage(
+        &self,
+        session_id: &str,
+        usage: Usage,
+        cost: Option<f64>,
+    ) -> Result<()> {
+        self.storage
+            .record_usage(session_id, None, usage, cost, false, None)
             .await
     }
 
@@ -5938,6 +5953,41 @@ mod tests {
         let loaded = sm.get_session("cache_id", false).await.unwrap();
         assert_eq!(loaded.usage, usage);
         assert_eq!(loaded.accumulated_usage, accumulated_usage);
+    }
+
+    #[tokio::test]
+    async fn progressive_auxiliary_usage_preserves_context_and_accumulates_cost() {
+        let temp = TempDir::new().unwrap();
+        let manager = SessionManager::new(temp.path().to_path_buf());
+        let session = manager
+            .create_session(
+                temp.path().into(),
+                "Usage".into(),
+                SessionType::User,
+                GoslingMode::Approve,
+            )
+            .await
+            .unwrap();
+        let deep = Usage::new(Some(20), Some(10), None).with_cache_tokens(Some(2), None);
+        let side = Usage::new(Some(8), Some(2), None).with_cache_tokens(None, Some(3));
+        let (main, quick) = tokio::join!(
+            manager.record_usage(&session.id, deep, deep, Some(0.5)),
+            manager.record_auxiliary_usage(&session.id, side, Some(0.25)),
+        );
+        main.unwrap();
+        quick.unwrap();
+        manager
+            .record_auxiliary_usage(&session.id, side, Some(0.125))
+            .await
+            .unwrap();
+        let saved = manager.get_session(&session.id, false).await.unwrap();
+        assert_eq!(saved.usage, deep);
+        assert_eq!(saved.last_request_tokens, deep.total_tokens);
+        assert_eq!(
+            saved.accumulated_usage,
+            Usage::new(Some(36), Some(14), None).with_cache_tokens(Some(2), Some(6))
+        );
+        assert_eq!(saved.accumulated_cost, Some(0.875));
     }
 
     #[tokio::test]

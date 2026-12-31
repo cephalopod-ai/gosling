@@ -7,6 +7,7 @@ use thiserror::Error;
 use utoipa::ToSchema;
 
 pub mod message;
+pub mod progressive;
 pub mod token_usage;
 mod tool_result_serde;
 
@@ -44,6 +45,35 @@ impl Conversation {
     }
 
     pub fn push(&mut self, message: Message) {
+        // A completed quick answer can arrive between two deltas of the same
+        // deep message. Preserve adjacency so they still merge on replay.
+        if let Some(quick) = message.metadata.progressive.as_deref().filter(|p| {
+            matches!(
+                p.status,
+                progressive::Status::QuickComplete | progressive::Status::QuickFailed
+            )
+        }) {
+            if let Some(existing) = self.0.iter_mut().rev().find(|m| {
+                m.id.is_some()
+                    && m.id == message.id
+                    && m.metadata.progressive.as_ref().is_some_and(|p| {
+                        p.parent_turn_id == quick.parent_turn_id
+                            && p.role == progressive::AgentRole::Quick
+                    })
+            }) {
+                *existing = message;
+                return;
+            }
+            if let Some(index) = self.0.iter().position(|m| {
+                m.metadata.progressive.as_ref().is_some_and(|p| {
+                    p.parent_turn_id == quick.parent_turn_id
+                        && p.segment == progressive::Segment::DetailedAnswer
+                })
+            }) {
+                self.0.insert(index, message);
+                return;
+            }
+        }
         if message.content.is_empty() && message.metadata.inference.is_some() {
             if let Some(existing) = self
                 .0
@@ -61,6 +91,15 @@ impl Conversation {
             .last_mut()
             .filter(|m| m.id.is_some() && m.id == message.id)
         {
+            if let Some(event) = &message.metadata.progressive {
+                let mut current = event.clone();
+                current.section_start |= last
+                    .metadata
+                    .progressive
+                    .as_ref()
+                    .is_some_and(|p| p.section_start);
+                last.metadata.progressive = Some(current);
+            }
             if message.metadata.inference.is_some() {
                 last.metadata.inference = message.metadata.inference.clone();
             }

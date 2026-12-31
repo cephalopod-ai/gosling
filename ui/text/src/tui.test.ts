@@ -6,6 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { appendAgentChunk } from "./responseItems.js";
+import type { Turn } from "./types.js";
 import { interactiveTerminalError } from "./utils.js";
 
 const tuiEntry = fileURLToPath(new URL("./tui.tsx", import.meta.url));
@@ -194,3 +196,31 @@ lines.on('line', line => {
     }
   },
 );
+
+test("a quick answer keeps deep deltas together and preserves tool indexes", () => {
+  let turn: Turn = {
+    userText: "Check this",
+    responseItems: [{ itemType: "tool_call", toolCallId: "check", title: "Check" }],
+    toolCallsById: new Map([["check", 0]]),
+  };
+  for (const [segment, text] of [
+    ["detailed_answer", "Detailed "],
+    ["quick_answer", "Preliminary"],
+    ["detailed_answer", "answer"],
+    ["reconciliation", "Qualified"],
+  ]) {
+    turn = appendAgentChunk(turn, {
+      content: { type: "text", text },
+      _meta: { gosling: { progressive: { segment } } },
+    });
+  }
+  assert.equal(turn.toolCallsById.get("check"), 1);
+  assert.deepEqual(
+    turn.responseItems.map((item) =>
+      item.itemType === "content_chunk" && item.content.type === "text"
+        ? item.content.text
+        : item.itemType,
+    ),
+    ["Preliminary", "tool_call", "Detailed answer", "Qualified"],
+  );
+});

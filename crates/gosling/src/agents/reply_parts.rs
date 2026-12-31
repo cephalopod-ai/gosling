@@ -862,7 +862,11 @@ impl Agent {
         Ok(result.conversation)
     }
 
-    fn estimate_usage_cost(&self, usage: &ProviderUsage, provider_name: &str) -> Option<f64> {
+    pub(crate) fn estimate_usage_cost(
+        &self,
+        usage: &ProviderUsage,
+        provider_name: &str,
+    ) -> Option<f64> {
         if provider_name == crate::providers::muse_code::MUSE_CODE_PROVIDER_NAME {
             return None;
         }

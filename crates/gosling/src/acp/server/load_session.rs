@@ -77,8 +77,17 @@ fn replay_conversation_to_client(
             continue;
         }
 
+        if let Some(update) = message_projection::progressive_update(
+            message,
+            supports_gosling_custom_notifications,
+            true,
+        ) {
+            cx.send_notification(SessionNotification::new(session_id.clone(), update))?;
+        }
         for content_item in &message.content {
             match content_item {
+                MessageContent::Text(_) | MessageContent::Thinking(_)
+                    if message.metadata.progressive.is_some() => {}
                 MessageContent::Text(text) => {
                     let mut tc = TextContent::new(presentation::project_live_text(
                         &text.text,

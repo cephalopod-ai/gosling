@@ -18,7 +18,7 @@ import {
   type AcpSessionNotificationAdapter,
 } from './sessionNotificationAdapter';
 import type { ElicitationStatus } from './adapter/elicitations';
-import { cloneMessage } from './adapter/shared';
+import { cloneMessage, getGoslingMessageMeta } from './adapter/shared';
 import type { AcpElicitationRequest } from './elicitationRequests';
 import type { AcpResumeIntegrity } from './sessions';
 import { discoverBackgroundTasks, type BackgroundTaskReference } from './backgroundTasks';
@@ -697,6 +697,19 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     notification
   ) => {
     const entry = getOrCreateEntry(notification.sessionId);
+    const { progressive, snapshot } = getGoslingMessageMeta(notification.update);
+    if (progressive && !snapshot) {
+      for (let index = entry.messages.length - 1; index >= 0; index--) {
+        const parent = entry.messages[index];
+        if (parent.role !== 'user' || parent.metadata.steer || !parent.id?.startsWith('client_'))
+          continue;
+        if (parent.id !== progressive.parentTurnId) return notify(notification.sessionId, entry);
+        break;
+      }
+      if (entry.activePromptAttemptId && entry.pendingUserInputRequestIds.size === 0) {
+        entry.chatState = ChatState.Thinking;
+      }
+    }
     const changes = entry.adapter.apply(notification);
     applyChatStateChanges(entry, changes);
     const update = notification.update;

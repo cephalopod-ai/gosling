@@ -191,6 +191,49 @@ describe('acpChatSessionStore', () => {
     sessionIds.clear();
   });
 
+  it('keeps progressive turns thinking through review and ignores late output from an older turn', () => {
+    const id = sessionId('progressive');
+    const actions = acpChatSessionActions;
+    actions.setMessages(id, [message('client_current', 'Question')]);
+    actions.startPromptAttempt(id, 'attempt');
+    const event = (parentTurnId: string, status: string) => ({
+      gosling: {
+        messageId: status,
+        progressive: {
+          parentTurnId,
+          sequence: 4,
+          status,
+          segment: status === 'reconciling' ? 'progress' : 'quick_answer',
+          role: status === 'reconciling' ? 'reviewer' : 'quick',
+          quick: 'complete',
+          deep: status === 'reconciling' ? 'complete' : 'running',
+        },
+      },
+    });
+    const send = (turn: string) =>
+      actions.applyAcpSessionNotification({
+        sessionId: id,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Brief' },
+          _meta: event(turn, 'quick_complete'),
+        },
+      });
+    expect(send('client_old').messages).toHaveLength(1);
+    expect(send('client_current').chatState).toBe(ChatState.Thinking);
+    const reviewing = actions.applyAcpSessionNotification({
+      sessionId: id,
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: event('client_current', 'reconciling'),
+      },
+    });
+    expect(reviewing.chatState).toBe(ChatState.Thinking);
+    expect(reviewing.messages).toHaveLength(2);
+    actions.finishPromptAttemptIfCurrent(id, 'attempt');
+    expect(acpChatSessionStore.getSnapshot(id)?.chatState).toBe(ChatState.Idle);
+  });
+
   it('shows the generated title for a session that was opened as a new chat', () => {
     const id = sessionId('titled-session');
     acpChatSessionActions.setSessionMetadata(id, session(id));

@@ -241,6 +241,7 @@ for configuration, trust, and removal guidance.
 
 ## Quick links
 
+- [Progressive dual-agent responses](docs/progressive-dual-agent.md) — opt in to a preliminary answer, a detailed answer and a comparison
 - [Documentation index](documentation/INDEX.md) - user manuals, architecture, publishing, and stewardship
 - [v1.6.0 source changes](docs/logs/session/2026-12-20-upstream-adaptations.md), [v1.5.0 source notes](documentation/docs/release-notes/v1.5.0.md), [v1.4.0 source and build notes](documentation/docs/release-notes/v1.4.0.md), and [release-note archive](documentation/docs/release-notes/)
 - [Website logins](documentation/docs/guides/website-logins.md)

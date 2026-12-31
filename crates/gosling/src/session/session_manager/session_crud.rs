@@ -514,7 +514,7 @@ impl SessionStorage {
     pub(super) async fn record_usage(
         &self,
         session_id: &str,
-        current_usage: Usage,
+        current_usage: Option<Usage>,
         accumulated_delta: Usage,
         cost_delta: Option<f64>,
         current_usage_estimated: bool,
@@ -527,12 +527,12 @@ impl SessionStorage {
         let result = sqlx::query(
             r#"
             UPDATE sessions
-            SET total_tokens = ?,
-                input_tokens = ?,
-                output_tokens = ?,
-                cache_read_tokens = ?,
-                cache_write_tokens = ?,
-                context_usage_estimated = ?,
+            SET total_tokens = CASE WHEN ? THEN total_tokens ELSE ? END,
+                input_tokens = CASE WHEN ? THEN input_tokens ELSE ? END,
+                output_tokens = CASE WHEN ? THEN output_tokens ELSE ? END,
+                cache_read_tokens = CASE WHEN ? THEN cache_read_tokens ELSE ? END,
+                cache_write_tokens = CASE WHEN ? THEN cache_write_tokens ELSE ? END,
+                context_usage_estimated = CASE WHEN ? THEN context_usage_estimated ELSE ? END,
                 last_request_tokens = CASE WHEN ? THEN last_request_tokens ELSE ? END,
                 accumulated_total_tokens = CASE WHEN ? IS NULL THEN accumulated_total_tokens ELSE COALESCE(accumulated_total_tokens, 0) + ? END,
                 accumulated_input_tokens = CASE WHEN ? IS NULL THEN accumulated_input_tokens ELSE COALESCE(accumulated_input_tokens, 0) + ? END,
@@ -544,11 +544,17 @@ impl SessionStorage {
             WHERE id = ?
             "#,
         )
-        .bind(current_usage.total_tokens)
-        .bind(current_usage.input_tokens)
-        .bind(current_usage.output_tokens)
-        .bind(current_usage.cache_read_input_tokens)
-        .bind(current_usage.cache_write_input_tokens)
+        .bind(current_usage.is_none())
+        .bind(current_usage.unwrap_or_default().total_tokens)
+        .bind(current_usage.is_none())
+        .bind(current_usage.unwrap_or_default().input_tokens)
+        .bind(current_usage.is_none())
+        .bind(current_usage.unwrap_or_default().output_tokens)
+        .bind(current_usage.is_none())
+        .bind(current_usage.unwrap_or_default().cache_read_input_tokens)
+        .bind(current_usage.is_none())
+        .bind(current_usage.unwrap_or_default().cache_write_input_tokens)
+        .bind(current_usage.is_none())
         .bind(current_usage_estimated)
         .bind(last_request_usage.is_none())
         .bind(last_request_usage.and_then(|usage| usage.total_tokens))

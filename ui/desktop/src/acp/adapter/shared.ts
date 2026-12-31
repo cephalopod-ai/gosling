@@ -1,6 +1,13 @@
 import type { ToolCall, ToolCallUpdate } from '@agentclientprotocol/sdk';
 import type { TokenState } from '../../types/chat';
-import type { Message, NotificationEvent } from '../../types/message';
+import {
+  type Message,
+  type NotificationEvent,
+  type ProgressiveResponse,
+  comparisonCategories,
+  progressiveStatuses,
+  progressiveWorkers,
+} from '../../types/message';
 import type { PlanUpdate, SessionArtifactDto } from '@repo-makeover/gosling-sdk';
 
 export type AcpChatStateChange =
@@ -23,6 +30,8 @@ export interface AdapterState {
 }
 
 export interface GoslingMessageMeta {
+  progressive?: ProgressiveResponse;
+  snapshot?: boolean;
   messageId?: string;
   created?: number;
   importedUntrusted?: boolean;
@@ -64,6 +73,47 @@ export function cloneMessage(message: Message): Message {
   };
 }
 
+function isReconciliation(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    comparisonCategories.some((c) => c === value.category) &&
+    Array.isArray(value.differences) &&
+    value.differences.every(
+      (item: unknown) =>
+        isRecord(item) &&
+        comparisonCategories.some((c) => c === item.category) &&
+        typeof item.original === 'string' &&
+        typeof item.revised === 'string' &&
+        typeof item.difference === 'string' &&
+        typeof item.evidence === 'string'
+    )
+  );
+}
+
+function isProgressiveResponse(value: unknown): value is ProgressiveResponse {
+  return (
+    isRecord(value) &&
+    typeof value.parentTurnId === 'string' &&
+    Number.isSafeInteger(value.sequence) &&
+    progressiveStatuses.some((status) => status === value.status) &&
+    progressiveWorkers.some((worker) => worker === value.quick) &&
+    progressiveWorkers.some((worker) => worker === value.deep) &&
+    (value.role === 'coordinator' ||
+      value.role === 'quick' ||
+      value.role === 'deep' ||
+      value.role === 'reviewer') &&
+    (value.error === undefined || typeof value.error === 'string') &&
+    (value.effortUnsupported === undefined || typeof value.effortUnsupported === 'boolean') &&
+    (value.sectionStart === undefined || typeof value.sectionStart === 'boolean') &&
+    (value.reconciliation === undefined || isReconciliation(value.reconciliation)) &&
+    (value.segment === 'progress' ||
+      value.segment === 'quick_answer' ||
+      value.segment === 'detailed_answer' ||
+      value.segment === 'reconciliation' ||
+      value.segment === 'notice')
+  );
+}
+
 export function getGoslingMessageMeta(update: { _meta?: unknown }): GoslingMessageMeta {
   if (!isRecord(update._meta)) {
     return {};
@@ -75,6 +125,8 @@ export function getGoslingMessageMeta(update: { _meta?: unknown }): GoslingMessa
   }
 
   return {
+    progressive: isProgressiveResponse(gosling.progressive) ? gosling.progressive : undefined,
+    snapshot: gosling.snapshot === true,
     created: typeof gosling.created === 'number' ? gosling.created : undefined,
     messageId: typeof gosling.messageId === 'string' ? gosling.messageId : undefined,
     importedUntrusted: gosling.importedUntrusted === true ? true : undefined,

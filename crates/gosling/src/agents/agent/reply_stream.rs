@@ -124,7 +124,7 @@ impl Agent {
         }
 
         let primary_provider = self.provider().await?;
-        let inference = Self::inference_metadata_for(&primary_provider, &model_config).await;
+
         let planning_turn = matches!(
             &interaction_policy,
             crate::session::InteractionPolicy::Planning { .. }
@@ -138,9 +138,33 @@ impl Agent {
         );
         let configured_context_side_channels_allowed =
             !bounded_client && configured_context_side_channels_allowed(&interaction_policy);
+        let (turn, mut progressive) = if configured_context_side_channels_allowed {
+            progressive::Turn::prepare(
+                self,
+                &session,
+                implementation_reference.as_deref(),
+                &primary_provider,
+                &model_config,
+                &cancel_token,
+            )
+            .await?
+            .unzip()
+        } else {
+            (None, None)
+        };
+        let (primary_provider, model_config) = if let Some(turn) = &turn {
+            let route = turn.route();
+            (route.provider, route.model_config)
+        } else {
+            (primary_provider, model_config)
+        };
+        let inference = Self::inference_metadata_for(&primary_provider, &model_config).await;
         // A planning turn is bound to the provider captured in its durable
         // generation. A fallback route must never inherit that authority.
-        let failover_target = if planning_turn || bounded_client {
+        let failover_target = if planning_turn
+            || bounded_client
+            || turn.as_ref().is_some_and(|turn| !turn.allows_failover())
+        {
             None
         } else {
             self.provider_failover_target()
@@ -150,7 +174,10 @@ impl Agent {
         // Session naming is itself a provider invocation. Keep it outside the
         // immutable planner turn so a successful review submission has one
         // and only one provider stream and cannot race an ancillary prompt.
-        if configured_context_side_channels_allowed && !self.config.disable_session_naming {
+        if progressive.is_none()
+            && configured_context_side_channels_allowed
+            && !self.config.disable_session_naming
+        {
             let provider = primary_provider.clone();
             let manager_for_spawn = session_manager.clone();
             let session_name_update_tx = self.config.session_name_update_tx.clone();
@@ -192,6 +219,13 @@ impl Agent {
             session.agent_type = "gosling",
         );
         let inner = Box::pin(async_stream::try_stream! {
+            // Dropping a timed-out reply must also signal tools holding cloned tokens.
+            let cancel_token = if progressive.is_some() {
+                Some(cancel_token.unwrap_or_default().child_token())
+            } else {
+                cancel_token
+            };
+            let _cancel_on_drop = progressive.as_ref().and_then(|_| cancel_token.clone()).map(CancellationToken::drop_guard);
             let mut steer_window = (!planning_turn).then(|| self.begin_steer_window(&session_config.id));
             let mut turns_taken = 0u32;
             let max_turns = session_config.max_turns.unwrap_or_else(|| {
@@ -485,6 +519,15 @@ impl Agent {
                     budget,
                     selection,
                 });
+                let provider_messages = Arc::new(provider_messages);
+                let request_model = if let Some(control) = &mut progressive {
+                    control.prepare_request(
+                        active_provider.get_name(), &active_model_config, &provider_system_prompt,
+                        provider_messages.clone(), &tools,
+                    ).await?
+                } else {
+                    active_model_config.clone()
+                };
                 provider_request_started = true;
                 let (retry_notice_tx, mut retry_notices) = tokio::sync::mpsc::unbounded_channel();
                 let mut stream_setup = Box::pin(gosling_providers::retry::with_retry_notices(
@@ -493,7 +536,7 @@ impl Agent {
                     }),
                     Self::stream_response_from_provider(
                         active_provider.clone(),
-                        active_model_config.clone(),
+                        request_model,
                         &session_config.id,
                         &provider_system_prompt,
                         &provider_messages,
@@ -522,6 +565,9 @@ impl Agent {
                         (failed, true)
                     }
                 };
+                if let Some(control) = &progressive {
+                    stream = control.guard_stream(stream).await?;
+                }
                 last_assistant_text.clear();
 
                 let current_turn_tool_count = conversation.messages().iter()
@@ -530,7 +576,7 @@ impl Agent {
                     .count()
                     .saturating_sub(pre_turn_tool_count);
 
-                let tool_pair_summarization_task = if planning_turn || tool_pair_summarization_done {
+                let tool_pair_summarization_task = if progressive.is_some() || planning_turn || tool_pair_summarization_done {
                     None
                 } else {
                     crate::context_mgmt::maybe_summarize_tool_pairs(
@@ -599,6 +645,9 @@ impl Agent {
                             compaction_attempts = 0;
 
                             if let Some(ref usage) = usage {
+                                if let Some(control) = &mut progressive {
+                                    control.observe_usage(usage.usage.output_tokens);
+                                }
                                 if let Some(estimated_tokens) = external_context_tokens.filter(|_| muse_run) {
                                     session_manager.record_run_usage(
                                         &session_config.id,
@@ -662,6 +711,9 @@ impl Agent {
                                     response
                                 };
 
+                                if let Some(control) = &mut progressive {
+                                    control.mark(&mut response, &mut filtered_response);
+                                }
                                 if gosling_mode == GoslingMode::Auto {
                                     let mut permission_request_ids =
                                         take_tool_confirmation_requests(&mut response);
@@ -760,12 +812,16 @@ impl Agent {
                                     .cloned()
                                     .collect();
                                 if !direct_thinking.is_empty() {
-                                    let thinking_msg = Message::new(
+                                    let mut thinking_msg = Message::new(
                                         response.role.clone(),
                                         response.created,
                                         direct_thinking.clone(),
                                     )
                                     .with_id(format!("msg_{}", Uuid::new_v4()));
+                                    if progressive.is_some() {
+                                        thinking_msg = thinking_msg.agent_only();
+                                        thinking_msg.metadata.progressive = response.metadata.progressive.clone();
+                                    }
                                     session_manager
                                         .upsert_message(&session_config.id, &thinking_msg)
                                         .await?;
@@ -798,6 +854,7 @@ impl Agent {
                                 if let Some(inference) = inference.as_ref() {
                                     request_msg = request_msg.with_inference(inference.clone());
                                 }
+                                request_msg.metadata.progressive = response.metadata.progressive.clone();
                                 for thinking in &response_thinking {
                                     request_msg = request_msg.with_content(thinking.clone());
                                 }
@@ -1557,6 +1614,9 @@ impl Agent {
                     // A provider stream can own a running CLI. Stop it before session cleanup awaits.
                     drop(stream);
                 }
+                if let Some(control) = &mut progressive {
+                    control.finish_request(&last_assistant_text).await?;
+                }
                 can_drain_pending_steers = !planning_review_committed;
 
                 // The budget is for consecutive failures. A stream that ran to
@@ -1828,7 +1888,9 @@ impl Agent {
                 self.emit_stop_hook(&session_config.id, &last_assistant_text).await;
             }
 
-            if configured_context_side_channels_allowed {
+            if let Some(control) = progressive {
+                let _ = control.answer.send(last_assistant_text);
+            } else if configured_context_side_channels_allowed {
                 let context_mode = match context_manager_mode() {
                     ContextManagerMode::On if active_provider.capabilities().context_ownership != crate::providers::base::ContextOwnership::Gosling => ContextManagerMode::Shadow,
                     mode => mode,
@@ -1841,6 +1903,9 @@ impl Agent {
                 );
             }
         }.instrument(reply_stream_span));
+        if let Some(turn) = turn {
+            return Ok(turn.run(self, inner));
+        }
         Ok(inner)
     }
 }
